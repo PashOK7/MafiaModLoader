@@ -283,6 +283,11 @@ pub struct Exe {
     pub animRecompileMatrix: usize,
     pub doneVehicleShadowUpdate: usize,
     pub carIsUsable: usize,
+    pub dogAI: usize,
+    pub dogHit: usize,
+    pub dogChooseAction: usize,
+    pub dogSetAnim: usize,
+    pub bloodAdd: usize,
 }
 
 /// LS3DF.dll's, as RVAs (add the module's base; the int members are offsets): game_build.h Ls3dBuild.
@@ -702,6 +707,11 @@ pub static EXE_12: Exe = Exe {
     animRecompileMatrix: 0x40E900,
     doneVehicleShadowUpdate: 0x5A42CC,
     carIsUsable: 0x429850,
+    dogAI: 0x4356E0,
+    dogHit: 0x4352A0,
+    dogChooseAction: 0x436CC0,
+    dogSetAnim: 0x4375B0,
+    bloodAdd: 0x412140,
 };
 
 pub static EXE_10: Exe = Exe {
@@ -982,6 +992,11 @@ pub static EXE_10: Exe = Exe {
     animRecompileMatrix: 0x5AB410,
     doneVehicleShadowUpdate: 0x5DFD16,
     carIsUsable: 0x470D30,
+    dogAI: 0x47C210,
+    dogHit: 0x47BDD0,
+    dogChooseAction: 0x47D7F0,
+    dogSetAnim: 0x47E0E0,
+    bloodAdd: 0x5AE2A0,
 };
 
 pub static LS3D_12: Ls3d = Ls3d {

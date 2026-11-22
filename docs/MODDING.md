@@ -2014,6 +2014,8 @@ std::vector<uint8_t> state;  game::CarStateSave(car.car, &state);  game::CarStat
   ask again every frame, never keep a pointer across `MML_EVENT_MISSION_CLOSE`. For a pointer that may be stale use
   `H->mem_read` (it never faults).
 - The core mod answers the same things to agents: `call car`, `player`, `humans`, `game`, `actors`.
+- `mml/game/effects.h` provides `game::EmitBloodImpact(point, velocity, amount)` on the game thread. The effect
+  uses the native mission gore setting and blood manager. It leaves the actor's damage and reactions to its caller.
 
 ### Files and settings
 

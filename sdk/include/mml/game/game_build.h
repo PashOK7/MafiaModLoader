@@ -532,6 +532,9 @@ struct ExeBuild {
     // C_game::Done: push eax; mov ecx,[eax]; call [ecx+0x18] after releasing the car's fake shadow.
     uintptr_t doneVehicleShadowUpdate;
     uintptr_t carIsUsable; // thiscall(C_car*, uint8_t checks) -> bool in AL, ret 4
+    // C_dog: native AI, damage and animation transitions. BloodManager::AddBlood(pos,velocity,amount,0,0)
+    // produces the visual effect without invoking an actor's damage and AI callbacks.
+    uintptr_t dogAI, dogHit, dogChooseAction, dogSetAnim, bloodAdd;
 };
 
 // LS3DF.dll (relocated: RVAs).
@@ -858,6 +861,7 @@ inline const ExeBuild kExe12 = {
     0x40E900,
     0x5A42CC,
     0x429850,
+    0x4356E0, 0x4352A0, 0x436CC0, 0x4375B0, 0x412140,
 };
 
 inline const ExeBuild kExe10 = {
@@ -1007,6 +1011,7 @@ inline const ExeBuild kExe10 = {
     0x5AB410,
     0x5DFD16,
     0x470D30,
+    0x47C210, 0x47BDD0, 0x47D7F0, 0x47E0E0, 0x5AE2A0,
 };
 
 inline const Ls3dBuild kLs3d12 = {"1.2", 0x62030, 0x1AAE0, 0x313A0, 0x603E0, 0x1C5B0, 0x72100, 0x9C538, 0x3DFF0,
