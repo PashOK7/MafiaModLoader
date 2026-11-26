@@ -12,6 +12,290 @@ pub use sys::MmlDrawShape as DrawShape;
 pub use sys::MmlActorScale as ActorScale;
 /// A capsule in the world's space: the segment a-b and its radius (bullet_shape)
 pub use sys::MmlCapsule as Capsule;
+pub use sys::MmlProjectileSegment as ProjectileSegment;
+pub use sys::MmlProjectileHit as ProjectileHit;
+pub use sys::{MmlDogHit as DogHit, MmlDogState as DogState};
+pub use sys::MmlFrameLocalPose as FrameLocalPose;
+pub use sys::{MmlActorState as ActorState, MmlHumanMotionState as HumanMotionState, MmlPedestrianState as PedestrianState};
+pub struct FrameInfo { pub kind: u32, pub name: String, pub rotation: [f32; 4] }
+pub struct FramePoseWrite<'a> {
+    pub frame: Frame,
+    pub position: Option<&'a crate::Vec3>,
+    pub rotation: Option<&'a [f32; 4]>,
+}
+
+impl Host {
+    pub fn actor_state(&self, actor: Actor) -> Option<ActorState> {
+        let f = host_fn!(self, actor_state)?;
+        let mut state: ActorState = unsafe { core::mem::zeroed() };
+        state.size = core::mem::size_of::<ActorState>() as u32;
+        (unsafe { f(self.module, actor.as_ptr(), &mut state) } != 0).then_some(state)
+    }
+    pub fn actor_world_position(&self, actor: Actor) -> Option<crate::Vec3> {
+        let f = host_fn!(self, actor_world_position)?;
+        let mut world = crate::Vec3 { x: 0., y: 0., z: 0. };
+        (unsafe { f(self.module, actor.as_ptr(), &mut world) } != 0).then_some(world)
+    }
+    pub fn actors(&self, kind: Option<i32>) -> Vec<Actor> {
+        let Some(f) = host_fn!(self, actors_list) else { return Vec::new(); };
+        let kind = kind.unwrap_or(-1);
+        let count = unsafe { f(self.module, kind, ptr::null_mut(), 0) };
+        if count <= 0 { return Vec::new(); }
+        let mut actors = vec![ptr::null_mut(); count as usize];
+        let found = unsafe { f(self.module, kind, actors.as_mut_ptr(), count) };
+        actors.truncate(found.max(0) as usize);
+        actors.into_iter().filter_map(Actor::from_ptr).collect()
+    }
+    pub fn human_motion_state(&self, human: Actor, flags: u32) -> Option<HumanMotionState> {
+        let f = host_fn!(self, human_motion_state)?;
+        let mut state: HumanMotionState = unsafe { core::mem::zeroed() };
+        state.size = core::mem::size_of::<HumanMotionState>() as u32;
+        (unsafe { f(self.module, human.as_ptr(), flags, &mut state) } != 0).then_some(state)
+    }
+    pub fn human_clear_fall_speed(&self, human: Actor) -> bool {
+        host_fn!(self, human_clear_fall_speed).is_some_and(|f| unsafe { f(self.module, human.as_ptr()) != 0 })
+    }
+    pub fn pedestrian_state(&self, element: Actor) -> Option<PedestrianState> {
+        let f = host_fn!(self, pedestrian_state)?;
+        let mut state: PedestrianState = unsafe { core::mem::zeroed() };
+        state.size = core::mem::size_of::<PedestrianState>() as u32;
+        (unsafe { f(self.module, element.as_ptr(), &mut state) } != 0).then_some(state)
+    }
+    pub fn pedestrian_sync_frame_position(&self, element: Actor, position: crate::Vec3) -> bool {
+        host_fn!(self, pedestrian_sync_frame_position).is_some_and(|f| unsafe {
+            f(self.module, element.as_ptr(), &position) != 0
+        })
+    }
+}
+pub use sys::{MmlPedCarImpact as PedCarImpact, MmlPedMotion as PedMotion};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PedMotionPhase { StepSweep, CarSweep, CarHit }
+
+unsafe extern "C-unwind" fn filter_motion<F: Fn(PedMotionPhase, &PedMotion) -> bool, I>(
+    phase: c_int, ped: *const PedMotion, user: *mut c_void,
+) -> c_int {
+    guard("a pedestrian motion filter", || {
+        let phase = match sys::MmlPedMotionPhase(phase) {
+            sys::MmlPedMotionPhase::MML_PED_STEP_SWEEP => PedMotionPhase::StepSweep,
+            sys::MmlPedMotionPhase::MML_PED_CAR_SWEEP => PedMotionPhase::CarSweep,
+            sys::MmlPedMotionPhase::MML_PED_CAR_HIT => PedMotionPhase::CarHit,
+            _ => return 0,
+        };
+        (*(user as *const (F, I))).0(phase, &*ped) as c_int
+    })
+}
+
+unsafe extern "C-unwind" fn observe_impact<F, I: Fn(&PedCarImpact)>(impact: *const PedCarImpact, user: *mut c_void) {
+    guard("a pedestrian car impact observer", || (*(user as *const (F, I))).1(&*impact))
+}
+
+impl Host {
+    /// The filter opts into a native movement correction. The observer sees the native hit before and after.
+    pub fn ped_motion_provider<F, I>(&self, filter: F, impact: I) -> bool
+    where F: Fn(PedMotionPhase, &PedMotion) -> bool + 'static, I: Fn(&PedCarImpact) + 'static {
+        let Some(register) = host_fn!(self, ped_motion_provider) else { return false; };
+        let data = keep((filter, impact));
+        let provider = sys::MmlPedMotionProvider {
+            size: core::mem::size_of::<sys::MmlPedMotionProvider>() as u32,
+            filter: as_c!(filter_motion::<F, I>, c_int, *const PedMotion, *mut c_void; c_int),
+            impact: as_c!(observe_impact::<F, I>, *const PedCarImpact, *mut c_void; ()),
+            user: data,
+        };
+        let ok = unsafe { register(self.module, &provider) != 0 };
+        if ok { slot("ped_motion_provider", data); } else { release(data); }
+        ok
+    }
+
+    pub fn ped_motion_release(&self) -> bool {
+        let Some(register) = host_fn!(self, ped_motion_provider) else { return false; };
+        let ok = unsafe { register(self.module, ptr::null()) != 0 };
+        if ok { slot("ped_motion_provider", ptr::null_mut()); }
+        ok
+    }
+}
+
+impl Host {
+    pub fn frame_parent(&self, frame: Frame) -> Option<Frame> {
+        let f = host_fn!(self, frame_parent)?;
+        Frame::from_ptr(unsafe { f(self.module, frame.as_ptr()) })
+    }
+    pub fn frame_info(&self, frame: Frame) -> Option<FrameInfo> {
+        let f = host_fn!(self, frame_info)?;
+        let mut info: sys::MmlFrameInfo = unsafe { core::mem::zeroed() };
+        info.size = core::mem::size_of::<sys::MmlFrameInfo>() as u32;
+        if unsafe { f(self.module, frame.as_ptr(), &mut info) } == 0 { return None; }
+        Some(FrameInfo { kind: info.type_, name: unsafe { text(info.name) }, rotation: info.rotation })
+    }
+    pub fn frame_find_child(&self, frame: Frame, name: &str) -> Option<Frame> {
+        let f = host_fn!(self, frame_find_child)?;
+        let name = cstring(name);
+        Frame::from_ptr(unsafe { f(self.module, frame.as_ptr(), name.as_ptr()) })
+    }
+    pub fn frame_children(&self, frame: Frame, descendants: bool) -> Vec<Frame> {
+        let Some(f) = host_fn!(self, frame_children) else { return Vec::new(); };
+        let mode = descendants as c_int;
+        let count = unsafe { f(self.module, frame.as_ptr(), mode, ptr::null_mut(), 0) };
+        if count <= 0 { return Vec::new(); }
+        let mut frames = vec![ptr::null_mut(); count as usize];
+        let actual = unsafe { f(self.module, frame.as_ptr(), mode, frames.as_mut_ptr(), count) };
+        frames.truncate(actual.max(0) as usize);
+        frames.into_iter().filter_map(Frame::from_ptr).collect()
+    }
+    pub fn frame_local_scale(&self, frame: Frame, scale: crate::Vec3) -> bool {
+        host_fn!(self, frame_local_scale).is_some_and(|f| unsafe { f(self.module, frame.as_ptr(), &scale) != 0 })
+    }
+    pub fn frame_world_to_parent(&self, frame: Frame, world: crate::Vec3) -> Option<crate::Vec3> {
+        let f = host_fn!(self, frame_world_to_parent)?;
+        let mut local = crate::Vec3 { x: 0., y: 0., z: 0. };
+        (unsafe { f(self.module, frame.as_ptr(), &world, &mut local) } != 0).then_some(local)
+    }
+    pub fn frame_quat_from_matrix(&self, matrix: &[f32; 16]) -> Option<[f32; 4]> {
+        let f = host_fn!(self, frame_quat_from_matrix)?;
+        let mut rotation = [0.; 4];
+        (unsafe { f(self.module, matrix.as_ptr(), rotation.as_mut_ptr()) } != 0).then_some(rotation)
+    }
+    pub fn frame_pose_batch(&self, root: Frame, writes: &[FramePoseWrite<'_>]) -> bool {
+        if writes.is_empty() || writes.len() > 256 { return false; }
+        let Some(f) = host_fn!(self, frame_pose_batch) else { return false; };
+        let raw: Vec<_> = writes.iter().map(|w| sys::MmlFramePoseWrite {
+            frame: w.frame.as_ptr(),
+            position: w.position.map_or(ptr::null(), |p| p),
+            rotation: w.rotation.map_or(ptr::null(), |q| q.as_ptr()),
+        }).collect();
+        unsafe { f(self.module, root.as_ptr(), raw.as_ptr(), raw.len() as c_int) != 0 }
+    }
+    pub fn frame_local_pose(&self, frame: Frame) -> Option<FrameLocalPose> {
+        let f = host_fn!(self, frame_local_pose)?;
+        let mut pose: FrameLocalPose = unsafe { core::mem::zeroed() };
+        pose.size = core::mem::size_of::<FrameLocalPose>() as u32;
+        (unsafe { f(self.module, frame.as_ptr(), &mut pose) } != 0).then_some(pose)
+    }
+    pub fn frame_local_write(&self, frame: Frame, pos: Option<crate::Vec3>, rot: Option<[f32; 4]>) -> bool {
+        let Some(f) = host_fn!(self, frame_local_write) else { return false; };
+        let pos = pos.as_ref().map_or(ptr::null(), |v| v);
+        let rot = rot.as_ref().map_or(ptr::null(), |q| q.as_ptr());
+        unsafe { f(self.module, frame.as_ptr(), pos, rot) != 0 }
+    }
+    pub fn frame_refresh(&self, frame: Frame, parent_changed: bool) -> bool {
+        host_fn!(self, frame_refresh).is_some_and(|f| unsafe {
+            f(self.module, frame.as_ptr(), parent_changed as c_int) != 0
+        })
+    }
+    pub fn frame_is_on(&self, frame: Frame) -> Option<bool> {
+        let f = host_fn!(self, frame_is_on)?;
+        let state = unsafe { f(self.module, frame.as_ptr()) };
+        (state >= 0).then_some(state != 0)
+    }
+    pub fn frame_set_on(&self, frame: Frame, on: bool) -> bool {
+        host_fn!(self, frame_set_on).is_some_and(|f| unsafe { f(self.module, frame.as_ptr(), on as c_int) != 0 })
+    }
+    /// Override visibility for the main view (0) or a scene view owned by this mod.
+    /// None releases this owner's override.
+    pub fn frame_view_on(&self, frame: Frame, view: i32, on: Option<bool>) -> bool {
+        host_fn!(self, frame_view_on).is_some_and(|f| unsafe {
+            f(self.module, frame.as_ptr(), view, on.map_or(-1, c_int::from)) != 0
+        })
+    }
+}
+
+unsafe extern "C-unwind" fn on_dog_step<F: Fn(&DogState, u32) -> bool>(
+    state: *const DogState, elapsed: u32, user: *mut c_void,
+) -> c_int {
+    guard("a dog AI filter", || (*(user as *const F))(&*state, elapsed) as c_int)
+}
+
+impl Host {
+    pub fn dog_ai_filter<F: Fn(&DogState, u32) -> bool + 'static>(&self, filter: F) -> bool {
+        let Some(register) = host_fn!(self, dog_ai_filter) else { return false; };
+        let data = keep(filter);
+        let ok = unsafe { register(self.module, as_c!(on_dog_step::<F>, *const DogState, u32, *mut c_void; c_int), data) != 0 };
+        if ok { slot("dog_ai_filter", data); } else { release(data); }
+        ok
+    }
+    pub fn dog_ai_release(&self) -> bool {
+        let Some(register) = host_fn!(self, dog_ai_filter) else { return false; };
+        let ok = unsafe { register(self.module, None, ptr::null_mut()) != 0 };
+        if ok { slot("dog_ai_filter", ptr::null_mut()); }
+        ok
+    }
+    pub fn dog_state(&self, actor: Actor) -> Option<DogState> {
+        let f = host_fn!(self, dog_state)?;
+        let mut state: DogState = unsafe { core::mem::zeroed() };
+        state.size = core::mem::size_of::<DogState>() as u32;
+        (unsafe { f(self.module, actor.as_ptr(), &mut state) } != 0).then_some(state)
+    }
+    pub fn dog_place(&self, actor: Actor, local_pos: crate::Vec3, local_facing: crate::Vec3) -> bool {
+        host_fn!(self, dog_place).is_some_and(|f| unsafe { f(self.module, actor.as_ptr(), &local_pos, &local_facing) != 0 })
+    }
+    pub fn dog_resume(&self, actor: Actor) -> bool {
+        host_fn!(self, dog_resume).is_some_and(|f| unsafe { f(self.module, actor.as_ptr()) != 0 })
+    }
+    pub fn dog_bullet_hit(&self, actor: Actor, origin: crate::Vec3, direction: crate::Vec3, damage: f32,
+                          attacker: Option<Actor>) -> bool {
+        host_fn!(self, dog_bullet_hit).is_some_and(|f| unsafe {
+            f(self.module, actor.as_ptr(), &origin, &direction, damage, attacker.map_or(ptr::null_mut(), Actor::as_ptr)) != 0
+        })
+    }
+    pub fn blood_impact(&self, at: crate::Vec3, velocity: crate::Vec3, amount: f32) -> bool {
+        host_fn!(self, blood_impact).is_some_and(|f| unsafe { f(self.module, &at, &velocity, amount) != 0 })
+    }
+}
+
+unsafe extern "C-unwind" fn query_projectile<F: Fn(&ProjectileSegment) -> Option<ProjectileHit>, G, E>(
+    segment: *const ProjectileSegment, hit: *mut ProjectileHit, user: *mut c_void,
+) -> c_int {
+    guard("a projectile query", || {
+        if let Some(candidate) = (*(user as *const (F, G, E))).0(&*segment) {
+            *hit = candidate;
+            1
+        } else { 0 }
+    })
+}
+
+unsafe extern "C-unwind" fn impact_projectile<F, G: Fn(&ProjectileSegment, &ProjectileHit) -> bool, E>(
+    segment: *const ProjectileSegment, hit: *const ProjectileHit, user: *mut c_void,
+) -> c_int {
+    guard("a projectile impact", || (*(user as *const (F, G, E))).1(&*segment, &*hit) as c_int)
+}
+
+unsafe extern "C-unwind" fn exclude_projectile<F, G, E: Fn(&mut [*mut c_void]) -> usize>(
+    objects: *mut *mut c_void, capacity: c_int, user: *mut c_void,
+) -> c_int {
+    guard("projectile exclusions", || {
+        let buffer = core::slice::from_raw_parts_mut(objects, capacity as usize);
+        (*(user as *const (F, G, E))).2(buffer).min(buffer.len()) as c_int
+    })
+}
+
+impl Host {
+    /// Contribute one candidate to a moving projectile. Only the closest provider receives the impact.
+    pub fn projectile_trace<F, G, E>(&self, query: F, impact: G, exclude: E) -> bool
+    where
+        F: Fn(&ProjectileSegment) -> Option<ProjectileHit> + 'static,
+        G: Fn(&ProjectileSegment, &ProjectileHit) -> bool + 'static,
+        E: Fn(&mut [*mut c_void]) -> usize + 'static,
+    {
+        let Some(register) = host_fn!(self, projectile_trace) else { return false; };
+        let provider = sys::MmlProjectileProvider {
+            size: core::mem::size_of::<sys::MmlProjectileProvider>() as u32,
+            query: as_c!(query_projectile::<F, G, E>, *const ProjectileSegment, *mut ProjectileHit, *mut c_void; c_int),
+            impact: as_c!(impact_projectile::<F, G, E>, *const ProjectileSegment, *const ProjectileHit, *mut c_void; c_int),
+            exclude: as_c!(exclude_projectile::<F, G, E>, *mut *mut c_void, c_int, *mut c_void; c_int),
+        };
+        let data = keep((query, impact, exclude));
+        let ok = unsafe { register(self.module, &provider, data) != 0 };
+        if ok { slot("projectile_trace", data); } else { release(data); }
+        ok
+    }
+
+    pub fn projectile_trace_release(&self) -> bool {
+        let Some(register) = host_fn!(self, projectile_trace) else { return false; };
+        let ok = unsafe { register(self.module, ptr::null(), ptr::null_mut()) != 0 };
+        if ok { slot("projectile_trace", ptr::null_mut()); }
+        ok
+    }
+}
 
 unsafe extern "C-unwind" fn on_hit<F: Fn(Actor, bool, &mut HumanHit) -> bool>(
     person: *mut c_void,

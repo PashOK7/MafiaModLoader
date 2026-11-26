@@ -35,6 +35,24 @@ pub const MML_PULSE_BEAT: u32 = 0;
 pub const MML_PULSE_SINE: u32 = 1;
 pub const MML_PULSE_BOUNCE: u32 = 2;
 pub const MML_PULSE_SQUASH: u32 = 3;
+pub const MML_TRANSPORT_ROAD: u32 = 1;
+pub const MML_TRANSPORT_RAIL: u32 = 2;
+pub const MML_TRANSPORT_OCCUPANT_PRESENT: u32 = 1;
+pub const MML_TRANSPORT_OCCUPANT_DRIVER: u32 = 2;
+pub const MML_TRANSPORT_OCCUPANT_DYING: u32 = 4;
+pub const MML_TRANSPORT_OCCUPANT_DEAD: u32 = 8;
+pub const MML_DOG_DEATH_ANIMATION: u32 = 1;
+pub const MML_DOG_MODEL_VISIBLE: u32 = 2;
+pub const MML_ROAD_MAX_SEATS: u32 = 8;
+pub const MML_ROAD_CAR: u32 = 1;
+pub const MML_ROAD_TRAFFIC: u32 = 2;
+pub const MML_ROAD_WRECK: u32 = 4;
+pub const MML_HUMAN_MOTION_TRACK: u32 = 1;
+pub const MML_HUMAN_MOTION_VELOCITY: u32 = 2;
+pub const MML_HUMAN_STATE_STAND: u32 = 1;
+pub const MML_HUMAN_STATE_MOVE: u32 = 2;
+pub const MML_HUMAN_STATE_AIR: u32 = 3;
+pub const MML_HUMAN_STATE_RUN_JUMP: u32 = 11;
 pub const MML_GFX_UI_OFF: u32 = 0;
 pub const MML_GFX_UI_TAKE: u32 = 1;
 pub const MML_GFX_UI_HIDE: u32 = 2;
@@ -90,6 +108,12 @@ pub const MML_VEHICLE_CAR: u32 = 4;
 pub const MML_VEHICLE_AIRPLANE: u32 = 22;
 pub const MML_VEHICLES_CARS: u32 = 1;
 pub const MML_VEHICLES_AIRPLANES: u32 = 2;
+pub const MML_CAR_DRIVE_FROM_PASSENGER: u32 = 1;
+pub const MML_CAR_ENTRY_RESOLVED: u32 = 2;
+pub const MML_CAR_SEAT_CHANGE: u32 = 3;
+pub const MML_CAR_ENTRY_FINISH: u32 = 4;
+pub const MML_CAR_EXIT_FINISH: u32 = 5;
+pub const MML_CAR_ENTRY_BUSY: u32 = 1;
 pub const MML_MARKER_SCREEN: u32 = 1;
 pub const MML_MARKER_DISTANCE: u32 = 2;
 pub const MML_MARKER_EDGE: u32 = 4;
@@ -116,6 +140,7 @@ pub const MML_FILE_GAME: u32 = 1;
 pub const MML_ACTOR_PLAYER: u32 = 2;
 pub const MML_ACTOR_CAR: u32 = 4;
 pub const MML_ACTOR_RAILWAY: u32 = 8;
+pub const MML_ACTOR_DOG: u32 = 21;
 pub const MML_ACTOR_AIRPLANE: u32 = 22;
 pub const MML_ACTOR_HUMAN: u32 = 27;
 #[repr(C)]
@@ -267,7 +292,19 @@ impl MmlEventType {
     pub const DEVICE_RESET_END: MmlEventType = MmlEventType(36);
 }
 impl MmlEventType {
-    pub const COUNT_: MmlEventType = MmlEventType(37);
+    pub const TRANSPORT_OCCUPANT_KILL: MmlEventType = MmlEventType(37);
+}
+impl MmlEventType {
+    pub const TRAFFIC_DRIVER_CLONE: MmlEventType = MmlEventType(38);
+}
+impl MmlEventType {
+    pub const TRANSPORT_SHOT: MmlEventType = MmlEventType(39);
+}
+impl MmlEventType {
+    pub const DOG_HIT: MmlEventType = MmlEventType(40);
+}
+impl MmlEventType {
+    pub const COUNT_: MmlEventType = MmlEventType(41);
 }
 #[repr(transparent)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
@@ -711,6 +748,661 @@ const _: () = {
 };
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
+pub struct MmlTransportOccupant {
+    pub size: u32,
+    pub kind: u32,
+    pub flags: u32,
+    pub carrier: *mut ::core::ffi::c_void,
+    pub model: *mut ::core::ffi::c_void,
+    pub identity: *const ::core::ffi::c_void,
+    pub clone: *mut ::core::ffi::c_void,
+    pub carriage: ::core::ffi::c_int,
+    pub shot_id: u32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlTransportOccupant"][::core::mem::size_of::<MmlTransportOccupant>() - 36usize];
+    ["Alignment of MmlTransportOccupant"][::core::mem::align_of::<MmlTransportOccupant>() - 4usize];
+    ["Offset of field: MmlTransportOccupant::size"]
+        [::core::mem::offset_of!(MmlTransportOccupant, size) - 0usize];
+    ["Offset of field: MmlTransportOccupant::kind"]
+        [::core::mem::offset_of!(MmlTransportOccupant, kind) - 4usize];
+    ["Offset of field: MmlTransportOccupant::flags"]
+        [::core::mem::offset_of!(MmlTransportOccupant, flags) - 8usize];
+    ["Offset of field: MmlTransportOccupant::carrier"]
+        [::core::mem::offset_of!(MmlTransportOccupant, carrier) - 12usize];
+    ["Offset of field: MmlTransportOccupant::model"]
+        [::core::mem::offset_of!(MmlTransportOccupant, model) - 16usize];
+    ["Offset of field: MmlTransportOccupant::identity"]
+        [::core::mem::offset_of!(MmlTransportOccupant, identity) - 20usize];
+    ["Offset of field: MmlTransportOccupant::clone"]
+        [::core::mem::offset_of!(MmlTransportOccupant, clone) - 24usize];
+    ["Offset of field: MmlTransportOccupant::carriage"]
+        [::core::mem::offset_of!(MmlTransportOccupant, carriage) - 28usize];
+    ["Offset of field: MmlTransportOccupant::shot_id"]
+        [::core::mem::offset_of!(MmlTransportOccupant, shot_id) - 32usize];
+};
+impl Default for MmlTransportOccupant {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct MmlTransportShot {
+    pub size: u32,
+    pub id: u32,
+    pub kind: u32,
+    pub carrier: *mut ::core::ffi::c_void,
+    pub occupant_model: *mut ::core::ffi::c_void,
+    pub attacker: *mut ::core::ffi::c_void,
+    pub origin: MmlVec3,
+    pub direction: MmlVec3,
+    pub damage: f32,
+    pub human_hit: ::core::ffi::c_int,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlTransportShot"][::core::mem::size_of::<MmlTransportShot>() - 56usize];
+    ["Alignment of MmlTransportShot"][::core::mem::align_of::<MmlTransportShot>() - 4usize];
+    ["Offset of field: MmlTransportShot::size"]
+        [::core::mem::offset_of!(MmlTransportShot, size) - 0usize];
+    ["Offset of field: MmlTransportShot::id"]
+        [::core::mem::offset_of!(MmlTransportShot, id) - 4usize];
+    ["Offset of field: MmlTransportShot::kind"]
+        [::core::mem::offset_of!(MmlTransportShot, kind) - 8usize];
+    ["Offset of field: MmlTransportShot::carrier"]
+        [::core::mem::offset_of!(MmlTransportShot, carrier) - 12usize];
+    ["Offset of field: MmlTransportShot::occupant_model"]
+        [::core::mem::offset_of!(MmlTransportShot, occupant_model) - 16usize];
+    ["Offset of field: MmlTransportShot::attacker"]
+        [::core::mem::offset_of!(MmlTransportShot, attacker) - 20usize];
+    ["Offset of field: MmlTransportShot::origin"]
+        [::core::mem::offset_of!(MmlTransportShot, origin) - 24usize];
+    ["Offset of field: MmlTransportShot::direction"]
+        [::core::mem::offset_of!(MmlTransportShot, direction) - 36usize];
+    ["Offset of field: MmlTransportShot::damage"]
+        [::core::mem::offset_of!(MmlTransportShot, damage) - 48usize];
+    ["Offset of field: MmlTransportShot::human_hit"]
+        [::core::mem::offset_of!(MmlTransportShot, human_hit) - 52usize];
+};
+impl Default for MmlTransportShot {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct MmlProjectileSegment {
+    pub size: u32,
+    pub shooter: *mut ::core::ffi::c_void,
+    pub origin: MmlVec3,
+    pub from: MmlVec3,
+    pub direction: MmlVec3,
+    pub limit: f32,
+    pub damage: f32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlProjectileSegment"][::core::mem::size_of::<MmlProjectileSegment>() - 52usize];
+    ["Alignment of MmlProjectileSegment"][::core::mem::align_of::<MmlProjectileSegment>() - 4usize];
+    ["Offset of field: MmlProjectileSegment::size"]
+        [::core::mem::offset_of!(MmlProjectileSegment, size) - 0usize];
+    ["Offset of field: MmlProjectileSegment::shooter"]
+        [::core::mem::offset_of!(MmlProjectileSegment, shooter) - 4usize];
+    ["Offset of field: MmlProjectileSegment::origin"]
+        [::core::mem::offset_of!(MmlProjectileSegment, origin) - 8usize];
+    ["Offset of field: MmlProjectileSegment::from"]
+        [::core::mem::offset_of!(MmlProjectileSegment, from) - 20usize];
+    ["Offset of field: MmlProjectileSegment::direction"]
+        [::core::mem::offset_of!(MmlProjectileSegment, direction) - 32usize];
+    ["Offset of field: MmlProjectileSegment::limit"]
+        [::core::mem::offset_of!(MmlProjectileSegment, limit) - 44usize];
+    ["Offset of field: MmlProjectileSegment::damage"]
+        [::core::mem::offset_of!(MmlProjectileSegment, damage) - 48usize];
+};
+impl Default for MmlProjectileSegment {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MmlProjectileHit {
+    pub distance: f32,
+    pub kind: u32,
+    pub object: usize,
+    pub part: ::core::ffi::c_int,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlProjectileHit"][::core::mem::size_of::<MmlProjectileHit>() - 16usize];
+    ["Alignment of MmlProjectileHit"][::core::mem::align_of::<MmlProjectileHit>() - 4usize];
+    ["Offset of field: MmlProjectileHit::distance"]
+        [::core::mem::offset_of!(MmlProjectileHit, distance) - 0usize];
+    ["Offset of field: MmlProjectileHit::kind"]
+        [::core::mem::offset_of!(MmlProjectileHit, kind) - 4usize];
+    ["Offset of field: MmlProjectileHit::object"]
+        [::core::mem::offset_of!(MmlProjectileHit, object) - 8usize];
+    ["Offset of field: MmlProjectileHit::part"]
+        [::core::mem::offset_of!(MmlProjectileHit, part) - 12usize];
+};
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MmlProjectileProvider {
+    pub size: u32,
+    pub query: ::core::option::Option<
+        unsafe extern "C" fn(
+            segment: *const MmlProjectileSegment,
+            hit: *mut MmlProjectileHit,
+            user: *mut ::core::ffi::c_void,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub impact: ::core::option::Option<
+        unsafe extern "C" fn(
+            segment: *const MmlProjectileSegment,
+            hit: *const MmlProjectileHit,
+            user: *mut ::core::ffi::c_void,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub exclude: ::core::option::Option<
+        unsafe extern "C" fn(
+            objects: *mut *mut ::core::ffi::c_void,
+            capacity: ::core::ffi::c_int,
+            user: *mut ::core::ffi::c_void,
+        ) -> ::core::ffi::c_int,
+    >,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlProjectileProvider"][::core::mem::size_of::<MmlProjectileProvider>() - 16usize];
+    ["Alignment of MmlProjectileProvider"]
+        [::core::mem::align_of::<MmlProjectileProvider>() - 4usize];
+    ["Offset of field: MmlProjectileProvider::size"]
+        [::core::mem::offset_of!(MmlProjectileProvider, size) - 0usize];
+    ["Offset of field: MmlProjectileProvider::query"]
+        [::core::mem::offset_of!(MmlProjectileProvider, query) - 4usize];
+    ["Offset of field: MmlProjectileProvider::impact"]
+        [::core::mem::offset_of!(MmlProjectileProvider, impact) - 8usize];
+    ["Offset of field: MmlProjectileProvider::exclude"]
+        [::core::mem::offset_of!(MmlProjectileProvider, exclude) - 12usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct MmlDogState {
+    pub size: u32,
+    pub flags: u32,
+    pub actor: *mut ::core::ffi::c_void,
+    pub model: *mut ::core::ffi::c_void,
+    pub volumes: [*mut ::core::ffi::c_void; 2usize],
+    pub health: f32,
+    pub local_pos: MmlVec3,
+    pub local_facing: MmlVec3,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlDogState"][::core::mem::size_of::<MmlDogState>() - 52usize];
+    ["Alignment of MmlDogState"][::core::mem::align_of::<MmlDogState>() - 4usize];
+    ["Offset of field: MmlDogState::size"][::core::mem::offset_of!(MmlDogState, size) - 0usize];
+    ["Offset of field: MmlDogState::flags"][::core::mem::offset_of!(MmlDogState, flags) - 4usize];
+    ["Offset of field: MmlDogState::actor"][::core::mem::offset_of!(MmlDogState, actor) - 8usize];
+    ["Offset of field: MmlDogState::model"][::core::mem::offset_of!(MmlDogState, model) - 12usize];
+    ["Offset of field: MmlDogState::volumes"]
+        [::core::mem::offset_of!(MmlDogState, volumes) - 16usize];
+    ["Offset of field: MmlDogState::health"]
+        [::core::mem::offset_of!(MmlDogState, health) - 24usize];
+    ["Offset of field: MmlDogState::local_pos"]
+        [::core::mem::offset_of!(MmlDogState, local_pos) - 28usize];
+    ["Offset of field: MmlDogState::local_facing"]
+        [::core::mem::offset_of!(MmlDogState, local_facing) - 40usize];
+};
+impl Default for MmlDogState {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct MmlDogHit {
+    pub size: u32,
+    pub type_: ::core::ffi::c_int,
+    pub health_before: f32,
+    pub health_after: f32,
+    pub damage: f32,
+    pub attacker: *mut ::core::ffi::c_void,
+    pub model: *mut ::core::ffi::c_void,
+    pub origin: MmlVec3,
+    pub direction: MmlVec3,
+    pub has_ray: ::core::ffi::c_int,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlDogHit"][::core::mem::size_of::<MmlDogHit>() - 56usize];
+    ["Alignment of MmlDogHit"][::core::mem::align_of::<MmlDogHit>() - 4usize];
+    ["Offset of field: MmlDogHit::size"][::core::mem::offset_of!(MmlDogHit, size) - 0usize];
+    ["Offset of field: MmlDogHit::type_"][::core::mem::offset_of!(MmlDogHit, type_) - 4usize];
+    ["Offset of field: MmlDogHit::health_before"]
+        [::core::mem::offset_of!(MmlDogHit, health_before) - 8usize];
+    ["Offset of field: MmlDogHit::health_after"]
+        [::core::mem::offset_of!(MmlDogHit, health_after) - 12usize];
+    ["Offset of field: MmlDogHit::damage"][::core::mem::offset_of!(MmlDogHit, damage) - 16usize];
+    ["Offset of field: MmlDogHit::attacker"]
+        [::core::mem::offset_of!(MmlDogHit, attacker) - 20usize];
+    ["Offset of field: MmlDogHit::model"][::core::mem::offset_of!(MmlDogHit, model) - 24usize];
+    ["Offset of field: MmlDogHit::origin"][::core::mem::offset_of!(MmlDogHit, origin) - 28usize];
+    ["Offset of field: MmlDogHit::direction"]
+        [::core::mem::offset_of!(MmlDogHit, direction) - 40usize];
+    ["Offset of field: MmlDogHit::has_ray"][::core::mem::offset_of!(MmlDogHit, has_ray) - 52usize];
+};
+impl Default for MmlDogHit {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+pub type MmlDogAiFn = ::core::option::Option<
+    unsafe extern "C" fn(
+        dog: *const MmlDogState,
+        elapsed_ms: u32,
+        user: *mut ::core::ffi::c_void,
+    ) -> ::core::ffi::c_int,
+>;
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MmlFrameLocalPose {
+    pub size: u32,
+    pub pos: MmlVec3,
+    pub scale: MmlVec3,
+    pub rotation: [f32; 4usize],
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlFrameLocalPose"][::core::mem::size_of::<MmlFrameLocalPose>() - 44usize];
+    ["Alignment of MmlFrameLocalPose"][::core::mem::align_of::<MmlFrameLocalPose>() - 4usize];
+    ["Offset of field: MmlFrameLocalPose::size"]
+        [::core::mem::offset_of!(MmlFrameLocalPose, size) - 0usize];
+    ["Offset of field: MmlFrameLocalPose::pos"]
+        [::core::mem::offset_of!(MmlFrameLocalPose, pos) - 4usize];
+    ["Offset of field: MmlFrameLocalPose::scale"]
+        [::core::mem::offset_of!(MmlFrameLocalPose, scale) - 16usize];
+    ["Offset of field: MmlFrameLocalPose::rotation"]
+        [::core::mem::offset_of!(MmlFrameLocalPose, rotation) - 28usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct MmlFrameInfo {
+    pub size: u32,
+    pub type_: u32,
+    pub name: *const ::core::ffi::c_char,
+    pub rotation: [f32; 4usize],
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlFrameInfo"][::core::mem::size_of::<MmlFrameInfo>() - 28usize];
+    ["Alignment of MmlFrameInfo"][::core::mem::align_of::<MmlFrameInfo>() - 4usize];
+    ["Offset of field: MmlFrameInfo::size"][::core::mem::offset_of!(MmlFrameInfo, size) - 0usize];
+    ["Offset of field: MmlFrameInfo::type_"][::core::mem::offset_of!(MmlFrameInfo, type_) - 4usize];
+    ["Offset of field: MmlFrameInfo::name"][::core::mem::offset_of!(MmlFrameInfo, name) - 8usize];
+    ["Offset of field: MmlFrameInfo::rotation"]
+        [::core::mem::offset_of!(MmlFrameInfo, rotation) - 12usize];
+};
+impl Default for MmlFrameInfo {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct MmlFramePoseWrite {
+    pub frame: *mut ::core::ffi::c_void,
+    pub position: *const MmlVec3,
+    pub rotation: *const f32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlFramePoseWrite"][::core::mem::size_of::<MmlFramePoseWrite>() - 12usize];
+    ["Alignment of MmlFramePoseWrite"][::core::mem::align_of::<MmlFramePoseWrite>() - 4usize];
+    ["Offset of field: MmlFramePoseWrite::frame"]
+        [::core::mem::offset_of!(MmlFramePoseWrite, frame) - 0usize];
+    ["Offset of field: MmlFramePoseWrite::position"]
+        [::core::mem::offset_of!(MmlFramePoseWrite, position) - 4usize];
+    ["Offset of field: MmlFramePoseWrite::rotation"]
+        [::core::mem::offset_of!(MmlFramePoseWrite, rotation) - 8usize];
+};
+impl Default for MmlFramePoseWrite {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+impl MmlPedMotionPhase {
+    pub const MML_PED_STEP_SWEEP: MmlPedMotionPhase = MmlPedMotionPhase(1);
+}
+impl MmlPedMotionPhase {
+    pub const MML_PED_CAR_SWEEP: MmlPedMotionPhase = MmlPedMotionPhase(2);
+}
+impl MmlPedMotionPhase {
+    pub const MML_PED_CAR_HIT: MmlPedMotionPhase = MmlPedMotionPhase(3);
+}
+#[repr(transparent)]
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub struct MmlPedMotionPhase(pub ::core::ffi::c_int);
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct MmlPedMotion {
+    pub size: u32,
+    pub element: *mut ::core::ffi::c_void,
+    pub model: *mut ::core::ffi::c_void,
+    pub position: MmlVec3,
+    pub model_position: MmlVec3,
+    pub animation: ::core::ffi::c_int,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlPedMotion"][::core::mem::size_of::<MmlPedMotion>() - 40usize];
+    ["Alignment of MmlPedMotion"][::core::mem::align_of::<MmlPedMotion>() - 4usize];
+    ["Offset of field: MmlPedMotion::size"][::core::mem::offset_of!(MmlPedMotion, size) - 0usize];
+    ["Offset of field: MmlPedMotion::element"]
+        [::core::mem::offset_of!(MmlPedMotion, element) - 4usize];
+    ["Offset of field: MmlPedMotion::model"][::core::mem::offset_of!(MmlPedMotion, model) - 8usize];
+    ["Offset of field: MmlPedMotion::position"]
+        [::core::mem::offset_of!(MmlPedMotion, position) - 12usize];
+    ["Offset of field: MmlPedMotion::model_position"]
+        [::core::mem::offset_of!(MmlPedMotion, model_position) - 24usize];
+    ["Offset of field: MmlPedMotion::animation"]
+        [::core::mem::offset_of!(MmlPedMotion, animation) - 36usize];
+};
+impl Default for MmlPedMotion {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct MmlPedCarImpact {
+    pub size: u32,
+    pub id: u32,
+    pub ped: MmlPedMotion,
+    pub applied_to_sweep: ::core::ffi::c_int,
+    pub after: ::core::ffi::c_int,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlPedCarImpact"][::core::mem::size_of::<MmlPedCarImpact>() - 56usize];
+    ["Alignment of MmlPedCarImpact"][::core::mem::align_of::<MmlPedCarImpact>() - 4usize];
+    ["Offset of field: MmlPedCarImpact::size"]
+        [::core::mem::offset_of!(MmlPedCarImpact, size) - 0usize];
+    ["Offset of field: MmlPedCarImpact::id"][::core::mem::offset_of!(MmlPedCarImpact, id) - 4usize];
+    ["Offset of field: MmlPedCarImpact::ped"]
+        [::core::mem::offset_of!(MmlPedCarImpact, ped) - 8usize];
+    ["Offset of field: MmlPedCarImpact::applied_to_sweep"]
+        [::core::mem::offset_of!(MmlPedCarImpact, applied_to_sweep) - 48usize];
+    ["Offset of field: MmlPedCarImpact::after"]
+        [::core::mem::offset_of!(MmlPedCarImpact, after) - 52usize];
+};
+impl Default for MmlPedCarImpact {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+pub type MmlPedMotionFn = ::core::option::Option<
+    unsafe extern "C" fn(
+        phase: ::core::ffi::c_int,
+        ped: *const MmlPedMotion,
+        user: *mut ::core::ffi::c_void,
+    ) -> ::core::ffi::c_int,
+>;
+pub type MmlPedCarImpactFn = ::core::option::Option<
+    unsafe extern "C" fn(impact: *const MmlPedCarImpact, user: *mut ::core::ffi::c_void),
+>;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct MmlPedMotionProvider {
+    pub size: u32,
+    pub filter: MmlPedMotionFn,
+    pub impact: MmlPedCarImpactFn,
+    pub user: *mut ::core::ffi::c_void,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlPedMotionProvider"][::core::mem::size_of::<MmlPedMotionProvider>() - 16usize];
+    ["Alignment of MmlPedMotionProvider"][::core::mem::align_of::<MmlPedMotionProvider>() - 4usize];
+    ["Offset of field: MmlPedMotionProvider::size"]
+        [::core::mem::offset_of!(MmlPedMotionProvider, size) - 0usize];
+    ["Offset of field: MmlPedMotionProvider::filter"]
+        [::core::mem::offset_of!(MmlPedMotionProvider, filter) - 4usize];
+    ["Offset of field: MmlPedMotionProvider::impact"]
+        [::core::mem::offset_of!(MmlPedMotionProvider, impact) - 8usize];
+    ["Offset of field: MmlPedMotionProvider::user"]
+        [::core::mem::offset_of!(MmlPedMotionProvider, user) - 12usize];
+};
+impl Default for MmlPedMotionProvider {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct MmlRoadSeat {
+    pub origin: MmlVec3,
+    pub usable: ::core::ffi::c_int,
+    pub door: ::core::ffi::c_int,
+    pub owner: *mut ::core::ffi::c_void,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlRoadSeat"][::core::mem::size_of::<MmlRoadSeat>() - 24usize];
+    ["Alignment of MmlRoadSeat"][::core::mem::align_of::<MmlRoadSeat>() - 4usize];
+    ["Offset of field: MmlRoadSeat::origin"][::core::mem::offset_of!(MmlRoadSeat, origin) - 0usize];
+    ["Offset of field: MmlRoadSeat::usable"]
+        [::core::mem::offset_of!(MmlRoadSeat, usable) - 12usize];
+    ["Offset of field: MmlRoadSeat::door"][::core::mem::offset_of!(MmlRoadSeat, door) - 16usize];
+    ["Offset of field: MmlRoadSeat::owner"][::core::mem::offset_of!(MmlRoadSeat, owner) - 20usize];
+};
+impl Default for MmlRoadSeat {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct MmlActorState {
+    pub size: u32,
+    pub kind: ::core::ffi::c_int,
+    pub alive: ::core::ffi::c_int,
+    pub class_token: usize,
+    pub frame: *mut ::core::ffi::c_void,
+    pub local_position: MmlVec3,
+    pub facing: MmlVec3,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlActorState"][::core::mem::size_of::<MmlActorState>() - 44usize];
+    ["Alignment of MmlActorState"][::core::mem::align_of::<MmlActorState>() - 4usize];
+    ["Offset of field: MmlActorState::size"][::core::mem::offset_of!(MmlActorState, size) - 0usize];
+    ["Offset of field: MmlActorState::kind"][::core::mem::offset_of!(MmlActorState, kind) - 4usize];
+    ["Offset of field: MmlActorState::alive"]
+        [::core::mem::offset_of!(MmlActorState, alive) - 8usize];
+    ["Offset of field: MmlActorState::class_token"]
+        [::core::mem::offset_of!(MmlActorState, class_token) - 12usize];
+    ["Offset of field: MmlActorState::frame"]
+        [::core::mem::offset_of!(MmlActorState, frame) - 16usize];
+    ["Offset of field: MmlActorState::local_position"]
+        [::core::mem::offset_of!(MmlActorState, local_position) - 20usize];
+    ["Offset of field: MmlActorState::facing"]
+        [::core::mem::offset_of!(MmlActorState, facing) - 32usize];
+};
+impl Default for MmlActorState {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct MmlHumanMotionState {
+    pub size: u32,
+    pub state: ::core::ffi::c_int,
+    pub clip: ::core::ffi::c_int,
+    pub time_ms: ::core::ffi::c_int,
+    pub length_ms: ::core::ffi::c_int,
+    pub vehicle: *mut ::core::ffi::c_void,
+    pub local_velocity: MmlVec3,
+    pub world_velocity: MmlVec3,
+    pub fall_speed: f32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlHumanMotionState"][::core::mem::size_of::<MmlHumanMotionState>() - 52usize];
+    ["Alignment of MmlHumanMotionState"][::core::mem::align_of::<MmlHumanMotionState>() - 4usize];
+    ["Offset of field: MmlHumanMotionState::size"]
+        [::core::mem::offset_of!(MmlHumanMotionState, size) - 0usize];
+    ["Offset of field: MmlHumanMotionState::state"]
+        [::core::mem::offset_of!(MmlHumanMotionState, state) - 4usize];
+    ["Offset of field: MmlHumanMotionState::clip"]
+        [::core::mem::offset_of!(MmlHumanMotionState, clip) - 8usize];
+    ["Offset of field: MmlHumanMotionState::time_ms"]
+        [::core::mem::offset_of!(MmlHumanMotionState, time_ms) - 12usize];
+    ["Offset of field: MmlHumanMotionState::length_ms"]
+        [::core::mem::offset_of!(MmlHumanMotionState, length_ms) - 16usize];
+    ["Offset of field: MmlHumanMotionState::vehicle"]
+        [::core::mem::offset_of!(MmlHumanMotionState, vehicle) - 20usize];
+    ["Offset of field: MmlHumanMotionState::local_velocity"]
+        [::core::mem::offset_of!(MmlHumanMotionState, local_velocity) - 24usize];
+    ["Offset of field: MmlHumanMotionState::world_velocity"]
+        [::core::mem::offset_of!(MmlHumanMotionState, world_velocity) - 36usize];
+    ["Offset of field: MmlHumanMotionState::fall_speed"]
+        [::core::mem::offset_of!(MmlHumanMotionState, fall_speed) - 48usize];
+};
+impl Default for MmlHumanMotionState {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct MmlPedestrianState {
+    pub size: u32,
+    pub ped: MmlPedestrian,
+    pub animation: ::core::ffi::c_int,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlPedestrianState"][::core::mem::size_of::<MmlPedestrianState>() - 44usize];
+    ["Alignment of MmlPedestrianState"][::core::mem::align_of::<MmlPedestrianState>() - 4usize];
+    ["Offset of field: MmlPedestrianState::size"]
+        [::core::mem::offset_of!(MmlPedestrianState, size) - 0usize];
+    ["Offset of field: MmlPedestrianState::ped"]
+        [::core::mem::offset_of!(MmlPedestrianState, ped) - 4usize];
+    ["Offset of field: MmlPedestrianState::animation"]
+        [::core::mem::offset_of!(MmlPedestrianState, animation) - 40usize];
+};
+impl Default for MmlPedestrianState {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MmlCarDynamics {
+    pub size: u32,
+    pub center: MmlVec3,
+    pub velocity: MmlVec3,
+    pub angular_velocity: MmlVec3,
+    pub mass: f32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlCarDynamics"][::core::mem::size_of::<MmlCarDynamics>() - 44usize];
+    ["Alignment of MmlCarDynamics"][::core::mem::align_of::<MmlCarDynamics>() - 4usize];
+    ["Offset of field: MmlCarDynamics::size"]
+        [::core::mem::offset_of!(MmlCarDynamics, size) - 0usize];
+    ["Offset of field: MmlCarDynamics::center"]
+        [::core::mem::offset_of!(MmlCarDynamics, center) - 4usize];
+    ["Offset of field: MmlCarDynamics::velocity"]
+        [::core::mem::offset_of!(MmlCarDynamics, velocity) - 16usize];
+    ["Offset of field: MmlCarDynamics::angular_velocity"]
+        [::core::mem::offset_of!(MmlCarDynamics, angular_velocity) - 28usize];
+    ["Offset of field: MmlCarDynamics::mass"]
+        [::core::mem::offset_of!(MmlCarDynamics, mass) - 40usize];
+};
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MmlRailwayMotionState {
+    pub size: u32,
+    pub speed: f32,
+    pub target_speed: f32,
+    pub phase: ::core::ffi::c_int,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlRailwayMotionState"][::core::mem::size_of::<MmlRailwayMotionState>() - 16usize];
+    ["Alignment of MmlRailwayMotionState"]
+        [::core::mem::align_of::<MmlRailwayMotionState>() - 4usize];
+    ["Offset of field: MmlRailwayMotionState::size"]
+        [::core::mem::offset_of!(MmlRailwayMotionState, size) - 0usize];
+    ["Offset of field: MmlRailwayMotionState::speed"]
+        [::core::mem::offset_of!(MmlRailwayMotionState, speed) - 4usize];
+    ["Offset of field: MmlRailwayMotionState::target_speed"]
+        [::core::mem::offset_of!(MmlRailwayMotionState, target_speed) - 8usize];
+    ["Offset of field: MmlRailwayMotionState::phase"]
+        [::core::mem::offset_of!(MmlRailwayMotionState, phase) - 12usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct MmlEvent {
     pub size: u32,
     pub type_: MmlEventType,
@@ -733,10 +1425,13 @@ pub struct MmlEvent {
     pub item: *const MmlItemChange,
     pub value: ::core::ffi::c_int,
     pub change: ::core::ffi::c_int,
+    pub transport_occupant: *const MmlTransportOccupant,
+    pub transport_shot: *const MmlTransportShot,
+    pub dog_hit: *const MmlDogHit,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of MmlEvent"][::core::mem::size_of::<MmlEvent>() - 84usize];
+    ["Size of MmlEvent"][::core::mem::size_of::<MmlEvent>() - 96usize];
     ["Alignment of MmlEvent"][::core::mem::align_of::<MmlEvent>() - 4usize];
     ["Offset of field: MmlEvent::size"][::core::mem::offset_of!(MmlEvent, size) - 0usize];
     ["Offset of field: MmlEvent::type_"][::core::mem::offset_of!(MmlEvent, type_) - 4usize];
@@ -760,6 +1455,11 @@ const _: () = {
     ["Offset of field: MmlEvent::item"][::core::mem::offset_of!(MmlEvent, item) - 72usize];
     ["Offset of field: MmlEvent::value"][::core::mem::offset_of!(MmlEvent, value) - 76usize];
     ["Offset of field: MmlEvent::change"][::core::mem::offset_of!(MmlEvent, change) - 80usize];
+    ["Offset of field: MmlEvent::transport_occupant"]
+        [::core::mem::offset_of!(MmlEvent, transport_occupant) - 84usize];
+    ["Offset of field: MmlEvent::transport_shot"]
+        [::core::mem::offset_of!(MmlEvent, transport_shot) - 88usize];
+    ["Offset of field: MmlEvent::dog_hit"][::core::mem::offset_of!(MmlEvent, dog_hit) - 92usize];
 };
 impl Default for MmlEvent {
     fn default() -> Self {
@@ -2885,6 +3585,54 @@ pub type MmlVehicleFn = ::core::option::Option<
 pub type MmlVehicleSupportFn = ::core::option::Option<
     unsafe extern "C" fn(car: *mut ::core::ffi::c_void, user: *mut ::core::ffi::c_void) -> u32,
 >;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct MmlCarInteraction {
+    pub size: u32,
+    pub phase: u32,
+    pub flags: u32,
+    pub human: *mut ::core::ffi::c_void,
+    pub car: *mut ::core::ffi::c_void,
+    pub seat: ::core::ffi::c_int,
+    pub source_seat: ::core::ffi::c_int,
+    pub alternate: ::core::ffi::c_int,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlCarInteraction"][::core::mem::size_of::<MmlCarInteraction>() - 32usize];
+    ["Alignment of MmlCarInteraction"][::core::mem::align_of::<MmlCarInteraction>() - 4usize];
+    ["Offset of field: MmlCarInteraction::size"]
+        [::core::mem::offset_of!(MmlCarInteraction, size) - 0usize];
+    ["Offset of field: MmlCarInteraction::phase"]
+        [::core::mem::offset_of!(MmlCarInteraction, phase) - 4usize];
+    ["Offset of field: MmlCarInteraction::flags"]
+        [::core::mem::offset_of!(MmlCarInteraction, flags) - 8usize];
+    ["Offset of field: MmlCarInteraction::human"]
+        [::core::mem::offset_of!(MmlCarInteraction, human) - 12usize];
+    ["Offset of field: MmlCarInteraction::car"]
+        [::core::mem::offset_of!(MmlCarInteraction, car) - 16usize];
+    ["Offset of field: MmlCarInteraction::seat"]
+        [::core::mem::offset_of!(MmlCarInteraction, seat) - 20usize];
+    ["Offset of field: MmlCarInteraction::source_seat"]
+        [::core::mem::offset_of!(MmlCarInteraction, source_seat) - 24usize];
+    ["Offset of field: MmlCarInteraction::alternate"]
+        [::core::mem::offset_of!(MmlCarInteraction, alternate) - 28usize];
+};
+impl Default for MmlCarInteraction {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+pub type MmlCarInteractionFn = ::core::option::Option<
+    unsafe extern "C" fn(
+        interaction: *const MmlCarInteraction,
+        user: *mut ::core::ffi::c_void,
+    ) -> ::core::ffi::c_int,
+>;
 pub type MmlZoneFn = ::core::option::Option<
     unsafe extern "C" fn(
         zone: ::core::ffi::c_int,
@@ -4517,10 +5265,412 @@ pub struct MmlHost {
             max: ::core::ffi::c_int,
         ) -> ::core::ffi::c_int,
     >,
+    pub camera_provider: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            priority: ::core::ffi::c_int,
+            fn_: MmlViewFn,
+            user: *mut ::core::ffi::c_void,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub camera_action_capture: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            slot: ::core::ffi::c_int,
+            on: ::core::ffi::c_int,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub car_interaction_hook: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            fn_: MmlCarInteractionFn,
+            user: *mut ::core::ffi::c_void,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub car_entry_can: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            human: *mut ::core::ffi::c_void,
+            car: *mut ::core::ffi::c_void,
+            seat: ::core::ffi::c_int,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub car_entry_resume: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            human: *mut ::core::ffi::c_void,
+            car: *mut ::core::ffi::c_void,
+            seat: ::core::ffi::c_int,
+            alternate: ::core::ffi::c_int,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub car_pull_occupant: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            human: *mut ::core::ffi::c_void,
+            car: *mut ::core::ffi::c_void,
+            seat: ::core::ffi::c_int,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub car_entry_reserved: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            human: *mut ::core::ffi::c_void,
+            car: *mut ::core::ffi::c_void,
+            seat: ::core::ffi::c_int,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub car_entry_cancel: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            human: *mut ::core::ffi::c_void,
+            car: *mut ::core::ffi::c_void,
+            seat: ::core::ffi::c_int,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub transport_occupant_flags: ::core::option::Option<
+        unsafe extern "C" fn(mod_: *mut MmlMod, occupant: *const MmlTransportOccupant) -> u32,
+    >,
+    pub railway_carriage_at: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            railway: *mut ::core::ffi::c_void,
+            world: *const MmlVec3,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub railway_carriage_frame: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            railway: *mut ::core::ffi::c_void,
+            carriage: ::core::ffi::c_int,
+            speed: *mut f32,
+        ) -> *mut ::core::ffi::c_void,
+    >,
+    pub railway_cabin_ray: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            railway: *mut ::core::ffi::c_void,
+            carriage: ::core::ffi::c_int,
+            from: *const MmlVec3,
+            to: *const MmlVec3,
+            point: *mut MmlVec3,
+            normal: *mut MmlVec3,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub railway_passenger: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            human: *mut ::core::ffi::c_void,
+            carriage: *mut ::core::ffi::c_int,
+        ) -> *mut ::core::ffi::c_void,
+    >,
+    pub railway_set_passenger: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            human: *mut ::core::ffi::c_void,
+            railway: *mut ::core::ffi::c_void,
+            carriage: ::core::ffi::c_int,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub projectile_trace: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            provider: *const MmlProjectileProvider,
+            user: *mut ::core::ffi::c_void,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub dog_ai_filter: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            filter: MmlDogAiFn,
+            user: *mut ::core::ffi::c_void,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub dog_state: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            actor: *mut ::core::ffi::c_void,
+            state: *mut MmlDogState,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub dog_place: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            actor: *mut ::core::ffi::c_void,
+            local_pos: *const MmlVec3,
+            local_facing: *const MmlVec3,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub dog_resume: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            actor: *mut ::core::ffi::c_void,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub dog_bullet_hit: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            actor: *mut ::core::ffi::c_void,
+            origin: *const MmlVec3,
+            direction: *const MmlVec3,
+            damage: f32,
+            attacker: *mut ::core::ffi::c_void,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub blood_impact: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            position: *const MmlVec3,
+            velocity: *const MmlVec3,
+            amount: f32,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub frame_parent: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            frame: *mut ::core::ffi::c_void,
+        ) -> *mut ::core::ffi::c_void,
+    >,
+    pub frame_local_pose: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            frame: *mut ::core::ffi::c_void,
+            pose: *mut MmlFrameLocalPose,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub frame_local_write: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            frame: *mut ::core::ffi::c_void,
+            position: *const MmlVec3,
+            rotation: *const f32,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub frame_refresh: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            frame: *mut ::core::ffi::c_void,
+            parent_changed: ::core::ffi::c_int,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub frame_is_on: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            frame: *mut ::core::ffi::c_void,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub frame_set_on: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            frame: *mut ::core::ffi::c_void,
+            on: ::core::ffi::c_int,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub frame_view_on: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            frame: *mut ::core::ffi::c_void,
+            view: ::core::ffi::c_int,
+            state: ::core::ffi::c_int,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub ped_motion_provider: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            provider: *const MmlPedMotionProvider,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub road_car_flags: ::core::option::Option<
+        unsafe extern "C" fn(mod_: *mut MmlMod, car: *mut ::core::ffi::c_void) -> u32,
+    >,
+    pub road_seats: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            car: *mut ::core::ffi::c_void,
+            out: *mut MmlRoadSeat,
+            capacity: ::core::ffi::c_int,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub road_seat_of: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            human: *mut ::core::ffi::c_void,
+            seat: *mut ::core::ffi::c_int,
+        ) -> *mut ::core::ffi::c_void,
+    >,
+    pub road_seat_attach: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            human: *mut ::core::ffi::c_void,
+            car: *mut ::core::ffi::c_void,
+            seat: ::core::ffi::c_int,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub road_seat_move: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            human: *mut ::core::ffi::c_void,
+            car: *mut ::core::ffi::c_void,
+            source: ::core::ffi::c_int,
+            destination: ::core::ffi::c_int,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub road_seat_detach: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            human: *mut ::core::ffi::c_void,
+            car: *mut ::core::ffi::c_void,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub actor_sync_frame_position: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            actor: *mut ::core::ffi::c_void,
+            world: *const MmlVec3,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub frame_info: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            frame: *mut ::core::ffi::c_void,
+            info: *mut MmlFrameInfo,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub frame_find_child: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            frame: *mut ::core::ffi::c_void,
+            name: *const ::core::ffi::c_char,
+        ) -> *mut ::core::ffi::c_void,
+    >,
+    pub frame_children: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            frame: *mut ::core::ffi::c_void,
+            descendants: ::core::ffi::c_int,
+            out: *mut *mut ::core::ffi::c_void,
+            capacity: ::core::ffi::c_int,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub frame_local_scale: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            frame: *mut ::core::ffi::c_void,
+            scale: *const MmlVec3,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub frame_quat_from_matrix: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            matrix: *const f32,
+            quat: *mut f32,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub frame_pose_batch: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            root: *mut ::core::ffi::c_void,
+            writes: *const MmlFramePoseWrite,
+            count: ::core::ffi::c_int,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub actor_state: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            actor: *mut ::core::ffi::c_void,
+            state: *mut MmlActorState,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub actor_world_position: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            actor: *mut ::core::ffi::c_void,
+            world: *mut MmlVec3,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub human_motion_state: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            human: *mut ::core::ffi::c_void,
+            flags: u32,
+            state: *mut MmlHumanMotionState,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub human_clear_fall_speed: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            human: *mut ::core::ffi::c_void,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub pedestrian_state: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            element: *mut ::core::ffi::c_void,
+            state: *mut MmlPedestrianState,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub pedestrian_sync_frame_position: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            element: *mut ::core::ffi::c_void,
+            world: *const MmlVec3,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub car_dynamics: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            car: *mut ::core::ffi::c_void,
+            state: *mut MmlCarDynamics,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub car_add_velocity: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            car: *mut ::core::ffi::c_void,
+            linear: *const MmlVec3,
+            angular: *const MmlVec3,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub car_wheel_index: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            car: *mut ::core::ffi::c_void,
+            visual: *mut ::core::ffi::c_void,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub actors_list: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            kind: ::core::ffi::c_int,
+            out: *mut *mut ::core::ffi::c_void,
+            capacity: ::core::ffi::c_int,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub frame_world_to_parent: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            frame: *mut ::core::ffi::c_void,
+            world: *const MmlVec3,
+            local: *mut MmlVec3,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub prop_disable_shadow_receivers: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            prop: *mut ::core::ffi::c_void,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub railway_motion_state: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            railway: *mut ::core::ffi::c_void,
+            state: *mut MmlRailwayMotionState,
+        ) -> ::core::ffi::c_int,
+    >,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of MmlHost"][::core::mem::size_of::<MmlHost>() - 920usize];
+    ["Size of MmlHost"][::core::mem::size_of::<MmlHost>() - 1140usize];
     ["Alignment of MmlHost"][::core::mem::align_of::<MmlHost>() - 4usize];
     ["Offset of field: MmlHost::size"][::core::mem::offset_of!(MmlHost, size) - 0usize];
     ["Offset of field: MmlHost::api_version"]
@@ -4922,6 +6072,114 @@ const _: () = {
         [::core::mem::offset_of!(MmlHost, vehicle_support_hook) - 912usize];
     ["Offset of field: MmlHost::actor_meshes_ex"]
         [::core::mem::offset_of!(MmlHost, actor_meshes_ex) - 916usize];
+    ["Offset of field: MmlHost::camera_provider"]
+        [::core::mem::offset_of!(MmlHost, camera_provider) - 920usize];
+    ["Offset of field: MmlHost::camera_action_capture"]
+        [::core::mem::offset_of!(MmlHost, camera_action_capture) - 924usize];
+    ["Offset of field: MmlHost::car_interaction_hook"]
+        [::core::mem::offset_of!(MmlHost, car_interaction_hook) - 928usize];
+    ["Offset of field: MmlHost::car_entry_can"]
+        [::core::mem::offset_of!(MmlHost, car_entry_can) - 932usize];
+    ["Offset of field: MmlHost::car_entry_resume"]
+        [::core::mem::offset_of!(MmlHost, car_entry_resume) - 936usize];
+    ["Offset of field: MmlHost::car_pull_occupant"]
+        [::core::mem::offset_of!(MmlHost, car_pull_occupant) - 940usize];
+    ["Offset of field: MmlHost::car_entry_reserved"]
+        [::core::mem::offset_of!(MmlHost, car_entry_reserved) - 944usize];
+    ["Offset of field: MmlHost::car_entry_cancel"]
+        [::core::mem::offset_of!(MmlHost, car_entry_cancel) - 948usize];
+    ["Offset of field: MmlHost::transport_occupant_flags"]
+        [::core::mem::offset_of!(MmlHost, transport_occupant_flags) - 952usize];
+    ["Offset of field: MmlHost::railway_carriage_at"]
+        [::core::mem::offset_of!(MmlHost, railway_carriage_at) - 956usize];
+    ["Offset of field: MmlHost::railway_carriage_frame"]
+        [::core::mem::offset_of!(MmlHost, railway_carriage_frame) - 960usize];
+    ["Offset of field: MmlHost::railway_cabin_ray"]
+        [::core::mem::offset_of!(MmlHost, railway_cabin_ray) - 964usize];
+    ["Offset of field: MmlHost::railway_passenger"]
+        [::core::mem::offset_of!(MmlHost, railway_passenger) - 968usize];
+    ["Offset of field: MmlHost::railway_set_passenger"]
+        [::core::mem::offset_of!(MmlHost, railway_set_passenger) - 972usize];
+    ["Offset of field: MmlHost::projectile_trace"]
+        [::core::mem::offset_of!(MmlHost, projectile_trace) - 976usize];
+    ["Offset of field: MmlHost::dog_ai_filter"]
+        [::core::mem::offset_of!(MmlHost, dog_ai_filter) - 980usize];
+    ["Offset of field: MmlHost::dog_state"][::core::mem::offset_of!(MmlHost, dog_state) - 984usize];
+    ["Offset of field: MmlHost::dog_place"][::core::mem::offset_of!(MmlHost, dog_place) - 988usize];
+    ["Offset of field: MmlHost::dog_resume"]
+        [::core::mem::offset_of!(MmlHost, dog_resume) - 992usize];
+    ["Offset of field: MmlHost::dog_bullet_hit"]
+        [::core::mem::offset_of!(MmlHost, dog_bullet_hit) - 996usize];
+    ["Offset of field: MmlHost::blood_impact"]
+        [::core::mem::offset_of!(MmlHost, blood_impact) - 1000usize];
+    ["Offset of field: MmlHost::frame_parent"]
+        [::core::mem::offset_of!(MmlHost, frame_parent) - 1004usize];
+    ["Offset of field: MmlHost::frame_local_pose"]
+        [::core::mem::offset_of!(MmlHost, frame_local_pose) - 1008usize];
+    ["Offset of field: MmlHost::frame_local_write"]
+        [::core::mem::offset_of!(MmlHost, frame_local_write) - 1012usize];
+    ["Offset of field: MmlHost::frame_refresh"]
+        [::core::mem::offset_of!(MmlHost, frame_refresh) - 1016usize];
+    ["Offset of field: MmlHost::frame_is_on"]
+        [::core::mem::offset_of!(MmlHost, frame_is_on) - 1020usize];
+    ["Offset of field: MmlHost::frame_set_on"]
+        [::core::mem::offset_of!(MmlHost, frame_set_on) - 1024usize];
+    ["Offset of field: MmlHost::frame_view_on"]
+        [::core::mem::offset_of!(MmlHost, frame_view_on) - 1028usize];
+    ["Offset of field: MmlHost::ped_motion_provider"]
+        [::core::mem::offset_of!(MmlHost, ped_motion_provider) - 1032usize];
+    ["Offset of field: MmlHost::road_car_flags"]
+        [::core::mem::offset_of!(MmlHost, road_car_flags) - 1036usize];
+    ["Offset of field: MmlHost::road_seats"]
+        [::core::mem::offset_of!(MmlHost, road_seats) - 1040usize];
+    ["Offset of field: MmlHost::road_seat_of"]
+        [::core::mem::offset_of!(MmlHost, road_seat_of) - 1044usize];
+    ["Offset of field: MmlHost::road_seat_attach"]
+        [::core::mem::offset_of!(MmlHost, road_seat_attach) - 1048usize];
+    ["Offset of field: MmlHost::road_seat_move"]
+        [::core::mem::offset_of!(MmlHost, road_seat_move) - 1052usize];
+    ["Offset of field: MmlHost::road_seat_detach"]
+        [::core::mem::offset_of!(MmlHost, road_seat_detach) - 1056usize];
+    ["Offset of field: MmlHost::actor_sync_frame_position"]
+        [::core::mem::offset_of!(MmlHost, actor_sync_frame_position) - 1060usize];
+    ["Offset of field: MmlHost::frame_info"]
+        [::core::mem::offset_of!(MmlHost, frame_info) - 1064usize];
+    ["Offset of field: MmlHost::frame_find_child"]
+        [::core::mem::offset_of!(MmlHost, frame_find_child) - 1068usize];
+    ["Offset of field: MmlHost::frame_children"]
+        [::core::mem::offset_of!(MmlHost, frame_children) - 1072usize];
+    ["Offset of field: MmlHost::frame_local_scale"]
+        [::core::mem::offset_of!(MmlHost, frame_local_scale) - 1076usize];
+    ["Offset of field: MmlHost::frame_quat_from_matrix"]
+        [::core::mem::offset_of!(MmlHost, frame_quat_from_matrix) - 1080usize];
+    ["Offset of field: MmlHost::frame_pose_batch"]
+        [::core::mem::offset_of!(MmlHost, frame_pose_batch) - 1084usize];
+    ["Offset of field: MmlHost::actor_state"]
+        [::core::mem::offset_of!(MmlHost, actor_state) - 1088usize];
+    ["Offset of field: MmlHost::actor_world_position"]
+        [::core::mem::offset_of!(MmlHost, actor_world_position) - 1092usize];
+    ["Offset of field: MmlHost::human_motion_state"]
+        [::core::mem::offset_of!(MmlHost, human_motion_state) - 1096usize];
+    ["Offset of field: MmlHost::human_clear_fall_speed"]
+        [::core::mem::offset_of!(MmlHost, human_clear_fall_speed) - 1100usize];
+    ["Offset of field: MmlHost::pedestrian_state"]
+        [::core::mem::offset_of!(MmlHost, pedestrian_state) - 1104usize];
+    ["Offset of field: MmlHost::pedestrian_sync_frame_position"]
+        [::core::mem::offset_of!(MmlHost, pedestrian_sync_frame_position) - 1108usize];
+    ["Offset of field: MmlHost::car_dynamics"]
+        [::core::mem::offset_of!(MmlHost, car_dynamics) - 1112usize];
+    ["Offset of field: MmlHost::car_add_velocity"]
+        [::core::mem::offset_of!(MmlHost, car_add_velocity) - 1116usize];
+    ["Offset of field: MmlHost::car_wheel_index"]
+        [::core::mem::offset_of!(MmlHost, car_wheel_index) - 1120usize];
+    ["Offset of field: MmlHost::actors_list"]
+        [::core::mem::offset_of!(MmlHost, actors_list) - 1124usize];
+    ["Offset of field: MmlHost::frame_world_to_parent"]
+        [::core::mem::offset_of!(MmlHost, frame_world_to_parent) - 1128usize];
+    ["Offset of field: MmlHost::prop_disable_shadow_receivers"]
+        [::core::mem::offset_of!(MmlHost, prop_disable_shadow_receivers) - 1132usize];
+    ["Offset of field: MmlHost::railway_motion_state"]
+        [::core::mem::offset_of!(MmlHost, railway_motion_state) - 1136usize];
 };
 pub type MmlModLoadFn = ::core::option::Option<
     unsafe extern "C" fn(host: *const MmlHost, mod_: *mut MmlMod) -> ::core::ffi::c_int,

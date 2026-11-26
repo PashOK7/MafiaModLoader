@@ -487,6 +487,48 @@ json Describe(void *actor) {
 }
 } // namespace
 
+int ActorState(void *actor, MmlActorState *state) {
+    if (!game::g_exe || !actor || !state) return 0;
+    __try {
+        if (state->size < sizeof *state) return 0;
+        *state = {sizeof *state, game::at<int>(actor, game::kActorType), game::at<uint8_t>(actor, game::kActorAlive) != 0,
+                  game::at<uintptr_t>(actor, 0), game::at<void *>(actor, game::kActorFrame),
+                  game::at<MmlVec3>(actor, game::kActorPos), game::at<MmlVec3>(actor, game::kActorFacing)};
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+int ActorWorldPosition(void *actor, MmlVec3 *world) {
+    if (!game::g_exe || !actor || !world) return 0;
+    __try {
+        const V3 p = game::ActorWorldPos(actor);
+        *world = {p.x, p.y, p.z};
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+int ActorsList(int kind, void **out, int capacity) {
+    if (!game::g_exe || capacity < 0 || (!out && capacity)) return 0;
+    thread_local std::vector<void *> actors;
+    actors.clear();
+    int count = 0;
+    auto read = [&] {
+        game::ListActors(&actors);
+        if (kind < 0 || kind == MML_ACTOR_CAR) {
+            game::ListTrafficCars(&actors);
+            if (void *vehicle = game::PlayerCar()) actors.push_back(vehicle);
+        }
+        if (kind < 0 || kind == MML_ACTOR_PLAYER)
+            if (void *player = game::Player()) actors.push_back(player);
+        if (kind >= 0) std::erase_if(actors, [kind](void *actor) { return game::at<int>(actor, game::kActorType) != kind; });
+        std::sort(actors.begin(), actors.end(), std::less<void *>{});
+        const auto end = std::unique(actors.begin(), actors.end());
+        count = static_cast<int>(end - actors.begin());
+        if (capacity) std::copy_n(actors.begin(), std::min(count, capacity), out);
+    };
+    return Guarded(read) ? 0 : count;
+}
+
 bool WorldMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok) {
     if (method.compare(0, 6, "world.") != 0) return false;
     *ok = false;

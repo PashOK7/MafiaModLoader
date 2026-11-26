@@ -147,14 +147,16 @@ def test_same_mission_load_releases_ragdoll(g):
     name = 'ragdoll_load_' + uuid4().hex
     g.tool('restore', save=name)
     g.later('restore.delete', name=name)
-    x, y, z = before['pos']
-    g.call('world.teleport', actor='player', to=[x + 4, y, z])
+    g.tool('input', steps=[{'turn': 90}, {'action': 'Forwards', 'ms': 2300}])
     g.sleep(140)
+    walked = g.player()['pos']
+    assert math.dist(walked, before['pos']) > 2, (walked, before['pos'])
     g.call('ragdoll.start', actor=before['actor'])
     g.sleep(140)
     bodies = g.call('ragdoll.state')['ragdolls']
-    assert any(b['actor'] == before['actor'] for b in bodies), bodies
-    assert math.dist(g.player()['pos'], before['pos']) > 2, 'the physical pose did not leave the saved position'
+    body = next((b for b in bodies if b['actor'] == before['actor']), None)
+    assert body is not None, bodies
+    assert math.dist(body['pelvis'], before['pos']) > 2, (body['pelvis'], before['pos'])
     seq = g.latest()
     g.tool('restore', load=name)
     g.sleep(250)

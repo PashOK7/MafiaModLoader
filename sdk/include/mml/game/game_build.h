@@ -535,6 +535,18 @@ struct ExeBuild {
     // C_dog: native AI, damage and animation transitions. BloodManager::AddBlood(pos,velocity,amount,0,0)
     // produces the visual effect without invoking an actor's damage and AI callbacks.
     uintptr_t dogAI, dogHit, dogChooseAction, dogSetAnim, bloodAdd;
+    uintptr_t blastProjectorReady; // CreateTrackEffect_Grenade after CreateTrackEffect, EAX is the projector or null
+    uintptr_t noShadowFrame; // C_actor::NoShadowFrame, thiscall(root): clear native shadow reception on the subtree
+    uintptr_t carSetSeatOwner, humanForceExitCar;
+    int carSeatSlots; // C_car's native begin/end pair for 0xA0-byte seat records
+    // thiscall(menu, current id[, reserved]) -> selectable control by ID (Up/Down) or by creation order.
+    // 1.2 returns with ret 4, 1.0 with ret 8.
+    uintptr_t menuFocusUp, menuFocusDown, menuFocusPrev, menuFocusNext;
+    uintptr_t carEntryResolved, carEntryAbort, carChoiceAppend, carChoiceSkip;
+    uintptr_t carFinishEntry, carSlideSeat, carChoiceSeat, carUseActor, carCanEnter, carPullOccupant, carLockForEntry;
+    uintptr_t trafficOccupantKill, railOccupantKill, trafficDriverClone;
+    int trafficDriverDead;
+    uintptr_t carReceiveHit, railwayReceiveHit;
 };
 
 // LS3DF.dll (relocated: RVAs).
@@ -731,6 +743,7 @@ struct Ls3dBuild {
     // I3D_frame's base destructor, thiscall(frame), plain ret. Native destruction can inline Release and
     // bypass frameRelease; this is the common pre-free boundary (1.2: 1A9A0, 1.0: 1A760).
     uintptr_t frameDestroy;
+    uintptr_t projectorCollect, projectorReceiverCount; // MakeProjection's thiscall frame visitor and receiver count
 };
 
 inline const ExeBuild kExe12 = {
@@ -862,6 +875,14 @@ inline const ExeBuild kExe12 = {
     0x5A42CC,
     0x429850,
     0x4356E0, 0x4352A0, 0x436CC0, 0x4375B0, 0x412140,
+    0x5B1D43,
+    0x407D10,
+    0x41D810, 0x581220, 0x21CC,
+    0x5EB320, 0x5EB3C0, 0x5EB460, 0x5EB4E0,
+    0x5822C5, 0x58354F, 0x55E29F, 0x55E2C5,
+    0x5716D0, 0x581EB0, 0x41C790, 0x582180, 0x5808C0, 0x587D70, 0x4CD600,
+    0x4BADD0, 0x484230, 0x5882B9, 0x2131,
+    0x423600, 0x490B40,
 };
 
 inline const ExeBuild kExe10 = {
@@ -1012,6 +1033,14 @@ inline const ExeBuild kExe10 = {
     0x5DFD16,
     0x470D30,
     0x47C210, 0x47BDD0, 0x47D7F0, 0x47E0E0, 0x5AE2A0,
+    0x5ED9C3,
+    0x44D710,
+    0x4647C0, 0x4A1770, 0x210C,
+    0x56F480, 0x56F510, 0x56F5A0, 0x56F610,
+    0x4A2815, 0x4A3A9F, 0x61C06F, 0x61C095,
+    0x491B50, 0x4A2400, 0x463740, 0x4A26D0, 0x4A0E10, 0x4A82E0, 0x519650,
+    0x506C00, 0x4D5160, 0x4A8829, 0x2071,
+    0x46A670, 0x4E1D90,
 };
 
 inline const Ls3dBuild kLs3d12 = {"1.2", 0x62030, 0x1AAE0, 0x313A0, 0x603E0, 0x1C5B0, 0x72100, 0x9C538, 0x3DFF0,
@@ -1051,7 +1080,8 @@ inline const Ls3dBuild kLs3d12 = {"1.2", 0x62030, 0x1AAE0, 0x313A0, 0x603E0, 0x1
                                   0x4E390, 0x685D0,
                                   0x6E1A0, 0x1C55CC, 0x1C52C0, 0x4A9C0,
                                   0x697E0, 0x1C5014, 0x5B960, 0x1B50F8,
-                                  0x529C0, 0x7C1F0, 0x73FE0, 0x735D0, 0x1A9A0};
+                                  0x529C0, 0x7C1F0, 0x73FE0, 0x735D0, 0x1A9A0,
+                                  0x483E0, 0x1B4608};
 // LS3D 3.84.5 (31.7.2002): the vertex buffer has no flags word, everything after +0x04 sits 4 bytes lower.
 inline const Ls3dBuild kLs3d10 = {"1.0", 0x5ED80, 0x1A8A0, 0x305B0, 0x5D070, 0x1C350, 0x6E580, 0, 0,
                                   0x1AE00, 0x1BD60, 0x1C030, 0x2B540, 0x04, 0x14, 0x18,
@@ -1093,7 +1123,8 @@ inline const Ls3dBuild kLs3d10 = {"1.0", 0x5ED80, 0x1A8A0, 0x305B0, 0x5D070, 0x1
                                   0x4BE00, 0x65180,
                                   0x6A8A0, 0x1C156C, 0x1C1260, 0x48520,
                                   0x66250, 0x1C0FC4, 0x58960, 0x1B10B8,
-                                  0x502B0, 0x77E30, 0x6FF40, 0x6FA10, 0x1A760};
+                                  0x502B0, 0x77E30, 0x6FF40, 0x6FA10, 0x1A760,
+                                  0x45F00, 0x1B05D0};
 
 // The builds found (null until Detect succeeds).
 inline const ExeBuild *g_exe;

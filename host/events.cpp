@@ -127,6 +127,32 @@ void EventsFromDispatch(const MmlEvent &ev) {
         d["rounds"] = ev.item->rounds;
     }
     if (ev.type == MML_EVENT_MONEY_CHANGED) { d["money"] = ev.value; d["change"] = ev.change; }
+    if (ev.dog_hit) {
+        d["hit_type"] = ev.dog_hit->type;
+        d["damage"] = ev.dog_hit->damage;
+        d["health_before"] = ev.dog_hit->health_before;
+        d["health_after"] = ev.dog_hit->health_after;
+    }
+    if (ev.transport_occupant) {
+        const auto &occupant = *ev.transport_occupant;
+        d["carrier"] = Hex(occupant.carrier);
+        d["model"] = Hex(occupant.model);
+        d["kind"] = occupant.kind == MML_TRANSPORT_RAIL ? "rail" : "road";
+        d["driver"] = (occupant.flags & MML_TRANSPORT_OCCUPANT_DRIVER) != 0;
+        d["carriage"] = occupant.carriage;
+        if (occupant.clone) d["clone"] = Hex(occupant.clone);
+        if (occupant.shot_id) d["shot_id"] = occupant.shot_id;
+    }
+    if (ev.transport_shot) {
+        const auto &shot = *ev.transport_shot;
+        d["carrier"] = Hex(shot.carrier);
+        if (shot.occupant_model) d["model"] = Hex(shot.occupant_model);
+        if (shot.attacker) d["attacker"] = Hex(shot.attacker);
+        d["kind"] = shot.kind == MML_TRANSPORT_RAIL ? "rail" : "road";
+        d["shot_id"] = shot.id;
+        d["human_hit"] = shot.human_hit != 0;
+        d["damage"] = shot.damage;
+    }
     if (ev.type == MML_EVENT_DEVICE_RESET_BEGIN || ev.type == MML_EVENT_DEVICE_RESET_END) {
         d["device"] = Hex(ev.device);
         if (ev.type == MML_EVENT_DEVICE_RESET_END) d["success"] = ev.value != 0;

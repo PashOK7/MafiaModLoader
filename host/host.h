@@ -632,15 +632,54 @@ inline MmlMod *const kLoaderOwner = reinterpret_cast<MmlMod *>(static_cast<uintp
 // a second owner of the loader's for the game's menus: its pages go one an owner, and the mods' settings (panel.cpp)
 // put a mod's page over the list of mods as the game puts Audio and Video over Options
 inline MmlMod *const kLoaderPage = reinterpret_cast<MmlMod *>(static_cast<uintptr_t>(2));
-inline bool LoaderOwned(const MmlMod *m) { return m == kLoaderOwner || m == kLoaderPage; }
+inline MmlMod *const kLoaderVisibility = reinterpret_cast<MmlMod *>(static_cast<uintptr_t>(3));
+inline bool LoaderOwned(const MmlMod *m) { return m == kLoaderOwner || m == kLoaderPage || m == kLoaderVisibility; }
 bool KeyCapture(MmlMod *mod, int key, bool on);
-bool ActionCapture(MmlMod *mod, int slot, bool on);
+bool ActionCapture(MmlMod *mod, int slot, bool on, bool camera = false);
+void CameraCapturesRemove(MmlMod *mod);
 void CapturesRemove(MmlMod *mod);
 int PlayerLock(MmlMod *mod, int on);
 int VehicleHook(MmlMod *mod, MmlVehicleFn fn, void *user);
 int VehicleBody(void *car, MmlVehicleBody *read, const MmlVehicleBody *write);
 int VehicleKinds(MmlMod *mod, unsigned kinds);   // which vehicles the hook is told of (MML_VEHICLES_*)
 int VehicleSupportHook(MmlMod *mod, MmlVehicleSupportFn fn, void *user);
+int CarInteractionHook(MmlMod *mod, MmlCarInteractionFn fn, void *user);
+void CarInteractionModGone(MmlMod *mod);
+int CarEntryCan(void *human, void *car, int seat);
+int CarEntryResume(void *human, void *car, int seat, int alternate);
+int CarPullOccupant(void *human, void *car, int seat);
+int CarEntryReserved(void *human, void *car, int seat);
+int CarEntryCancel(void *human, void *car, int seat);
+bool TrafficHasCar(void *car);
+uint32_t RoadCarFlags(void *car);
+int RoadSeats(void *car, MmlRoadSeat *out, int capacity);
+void *RoadSeatOf(void *human, int *seat);
+int RoadSeatAttach(void *human, void *car, int seat);
+int RoadSeatMove(void *human, void *car, int source, int destination);
+int RoadSeatDetach(void *human, void *car);
+int ActorSyncFramePosition(void *actor, const MmlVec3 *world);
+int ActorState(void *actor, MmlActorState *state);
+int ActorWorldPosition(void *actor, MmlVec3 *world);
+int HumanMotionState(void *human, uint32_t flags, MmlHumanMotionState *state);
+int HumanClearFallSpeed(void *human);
+int PedestrianState(void *element, MmlPedestrianState *state);
+int PedestrianSyncFramePosition(void *element, const MmlVec3 *world);
+int CarDynamics(void *car, MmlCarDynamics *state);
+int CarAddVelocity(void *car, const MmlVec3 *linear, const MmlVec3 *angular);
+int CarWheelIndex(void *car, void *visual);
+int ActorsList(int kind, void **out, int capacity);
+int FrameWorldToParent(void *frame, const MmlVec3 *world, MmlVec3 *local);
+int PropDisableShadowReceivers(MmlMod *mod, void *prop);
+int RailwayMotionState(void *railway, MmlRailwayMotionState *state);
+bool EnsureTransportHook(MmlEventType type, std::string *error);
+void TransportObserveHumanHit();
+uint32_t TransportOccupantFlags(const MmlTransportOccupant *occupant);
+int RailwayCarriageAt(void *railway, const MmlVec3 *world);
+void *RailwayCarriageFrame(void *railway, int carriage, float *speed);
+int RailwayCabinRay(void *railway, int carriage, const MmlVec3 *from, const MmlVec3 *to,
+                   MmlVec3 *point, MmlVec3 *normal);
+void *RailwayPassenger(void *human, int *carriage);
+int RailwaySetPassenger(void *human, void *railway, int carriage);
 void ControlModGone(MmlMod *mod);         // (its unload) its vehicle hook dropped, its lock let go
 void ControlMissionClose();               // (the mission closes) the lock forgotten
 bool ControlMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok);
@@ -730,6 +769,15 @@ bool HitsInPedBullet(void *element, MmlHumanHit *hit);       // pedBulletHit fil
 int HitFilterSet(MmlMod *mod, MmlHitFilterFn fn, void *user);
 int HumanHitCall(void *person, const MmlHumanHit *hit, std::string *err);
 void HitsModGone(MmlMod *mod);
+int ProjectileTrace(MmlMod *mod, const MmlProjectileProvider *provider, void *user, std::string *error);
+bool EnsureDogHooks(std::string *error);
+int DogAiFilter(MmlMod *mod, MmlDogAiFn filter, void *user, std::string *error);
+void DogModGone(MmlMod *mod);
+int DogState(void *actor, MmlDogState *state);
+int DogPlace(void *actor, const MmlVec3 *position, const MmlVec3 *facing);
+int DogResume(void *actor);
+int DogBulletHit(void *actor, const MmlVec3 *origin, const MmlVec3 *direction, float damage, void *attacker);
+int BloodImpact(const MmlVec3 *position, const MmlVec3 *velocity, float amount);
 void HitsActorGone(void *actor);
 void HitsMissionClose();
 int HitsShapeOf(void *person, MmlHumanHit *hit); // consumes the matching bullet contact, 1 + capsule index
@@ -740,6 +788,8 @@ std::vector<void *> PedestrianElements();
 bool PedestrianKnown(void *element);
 void *PedestrianOfFrame(void *model);     // the element whose model frame it is, or null
 bool PedestrianRead(void *element, MmlPedestrian *out);
+int PedMotionProvider(MmlMod *mod, const MmlPedMotionProvider *provider, std::string *error);
+void PedMotionModGone(MmlMod *mod);
 float PedestrianHealth(void *element);
 bool PedestriansMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok);
 // a frame's release told (framelife.cpp): LS3D's frames' and meshes' Release hooked once something is watched
@@ -885,6 +935,22 @@ void GfxViewsShowNow();                   // (render.cpp) the frame's stage 1
 int ViewAdd(MmlMod *mod, int w, int h, MmlViewFn fn, void *user, std::string *err);   // mml.h scene_view
 void ViewRemove(MmlMod *mod, int handle);   // handle 0: all the mod's
 using RenderFn = int(__stdcall *)(void *driver, void *scene);
+void *FrameParent(void *frame);
+int FrameLocalPose(void *frame, MmlFrameLocalPose *pose);
+int FrameInfo(void *frame, MmlFrameInfo *info);
+void *FrameFindChild(void *frame, const char *name);
+int FrameChildren(void *frame, bool descendants, void **out, int capacity);
+int FrameLocalScale(void *frame, const MmlVec3 *scale);
+int FrameQuatFromMatrix(const float matrix[16], float quat[4]);
+int FramePoseBatch(void *root, const MmlFramePoseWrite *writes, int count);
+int FrameLocalWrite(void *frame, const MmlVec3 *position, const float rotation[4]);
+int FrameRefresh(void *frame, bool parentChanged);
+int FrameIsOn(void *frame);
+int FrameSetOn(void *frame, bool on);
+bool ViewOwns(MmlMod *mod, int handle);
+int FrameViewOn(MmlMod *mod, void *frame, int view, int state, std::string *error);
+void FrameViewRemove(MmlMod *mod, int view);
+int RenderWithVisibility(int view, RenderFn draw, void *driver, void *scene);
 void ViewsDraw(void *driver, void *scene, RenderFn render);   // (render.cpp) before the world's own Render
 void RenderViewWorld(int handle);         // (render.cpp) MML_EVENT_VIEW_WORLD sent, the device's state kept
 bool ViewMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok);
@@ -901,6 +967,10 @@ void ShadersShadowEnd();   // give the game's borrowed shaders back before the f
 void ShadersShadowStats(unsigned *draws, unsigned *faces, unsigned *skipped, unsigned *cut, float viewProj[16], std::string *why);
 // the frame's camera overridden (view.cpp): camera_override; camera.state, camera.set, camera.release
 int CameraOverride(MmlMod *mod, MmlViewFn fn, void *user);
+int CameraProvider(MmlMod *mod, int priority, MmlViewFn fn, void *user);
+int CameraActionCapture(MmlMod *mod, int slot, bool on);
+bool CameraProviderActive(MmlMod *mod);
+void FrameCameraMissionClosed();
 void FrameCameraBegin(void *scene);       // (render.cpp) before the views and the frame's own drawing
 void FrameCameraEnd();                    // ... after the frame's drawing: the game's camera back
 bool FrameCameraEye(float eye[3]);        // the eye a mod's camera (or camera.set's) was drawn from in the last 0.5 s

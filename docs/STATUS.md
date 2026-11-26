@@ -1,16 +1,41 @@
 # Current project status
 
+The November 26 source update adds shared SDK services for cameras, physical
+actors and transport, fixes native menu navigation, and adds the opt-in Story
+Reset example. Vehicle traces record heading and steering. The trajectory
+benchmarks run offline. See [vehicle prediction](VEHICLE_PREDICTION.md) and
+[ragdoll interoperability](RAGDOLL_INTEROP.md) for the validated use cases.
+The existing player archives and the separate ragdoll release have their own
+version and validation history.
+
+Both native labs passed the update's targeted checks, and the offline and MCP
+suites passed. The broader game run retained failures in water, shadow and 1.0
+cursor fixtures. The [validation journal](JOURNAL.md) records the follow-up and
+the comparison with the published host.
+
+The local 2026-11-25 SDK migration is installed in Mafia10Fixes with ragdoll 0.1.71.
+Both game builds passed the 90-check integration suite and the separate dog,
+pedestrian handover and transport projectile fixtures. The owner installation
+was verified by hash. Windows requires elevation to launch that copy (error 740).
+See the [validation journal](JOURNAL.md) and [interoperability audit](RAGDOLL_INTEROP.md).
+
 Snapshot: 2026-11-18. This handoff describes the cumulative source update and local incident follow-up. Read [AGENTS.md](../AGENTS.md)
 for project instructions and [the documentation map](README.md) for the complete set of guides/notes.
 Historical test counts and installed hashes elsewhere are dated receipts, not the status of a fresh checkout.
 
 The separate ragdoll mod's player release (`A20F181B…`) includes the railway fix and registers no manual
-fall hotkey. Both labs and the owner's Mafia10Fixes have this DLL. The two [player downloads](https://github.com/PashOK7/mafia-ragdoll-mml/releases/tag/v0.1.0) are
+fall hotkey. Both labs, the owner's Mafia10Fixes and the supplied Community Modpack copy subsequently received the local 0.1.2 dead-driver update (`108F1D95…`). The two public [player downloads](https://github.com/PashOK7/mafia-ragdoll-mml/releases/tag/v0.1.0) are
 mod-only for existing loaders and a single-extraction ZIP with MML 0.1 for clean games. The clean base passed 38 assertions
 per game build without FFmpeg, a graphics wrapper or the x64 sidecar. MML also has a full player
 runtime and a separately installable FFmpeg package. The full and add-on installations both played
 the same H.264 test clip in game.
 [Ragdoll audit and incident notes](../knowledge/notes/ragdoll-audit-20261118.md).
+
+Local bundles place `MafiaModLoader.asi` in `scripts/`. Each lab passed 16 driver extraction checks across the freeride car and a Bolt-Thrower. The supplied Mafia 1.0 Community Modpack loaded MML with its original ASI loader, dgVoodoo, widescreen fix, ReShade, Patcher and countryside map. The carjack passed there too. Adding the external Fusion Fix ASI to that copy caused a startup exit both with and without the old widescreen ASI. A 1.2 lab loaded external Fusion Fix alongside MML. The 1.0 lab also ran the bundled MML port of Fusion Fix alongside the ragdoll.
+
+In that historical run the bridge smoke suite passed. The offline name check
+flagged the C runtime deallocator in the November 15 incident note. The current
+checker recognises that Windows UCRT name.
 
 ## Publication and artifacts
 

@@ -30,6 +30,7 @@
 //                            the freeride, a chase on). Its `cmp byte ptr [eax], 0; jz <next>` jumps to a stub that
 //                            takes an empty slot as an inactive car (the same `jz`), and else does the same.
 #include "host.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -270,6 +271,92 @@ void VehicleShadowCleanup(const game::ExeBuild &e) {
         HLOG("fixes: vehicle shadow receivers checked during scene cleanup");
     else HWARN("fixes: vehicle shadow cleanup: not installed (%s)", error.c_str());
 }
+
+using CollectProjectorReceiverFn = void(__thiscall *)(void *);
+CollectProjectorReceiverFn oCollectProjectorReceiver;
+const uint32_t *g_projectorReceiverCount;
+bool g_bakingBlastScorch;
+
+constexpr int kVisualKind = 0x1D4;
+constexpr uint32_t kVisualFrame = 1;
+constexpr uint32_t kSingleMesh = 0x4D474E53;   // SNGM
+constexpr uint32_t kSingleMorph = 0x524D4D53;  // SMMR
+constexpr uint32_t kMorph = 0x4850524D;        // MRPH
+
+void __fastcall CollectProjectorReceiver(void *frame, void *) {
+    if (g_bakingBlastScorch) {
+        // The engine warns at capacity but continues writing into the 512-entry receiver list.
+        if (*g_projectorReceiverCount >= 512) return;
+        if (game::at<uint32_t>(frame, game::kFrameType) == kVisualFrame) {
+            const auto kind = game::at<uint32_t>(frame, kVisualKind);
+            if (kind == kSingleMesh || kind == kSingleMorph || kind == kMorph) return;
+        }
+    }
+    oCollectProjectorReceiver(frame);
+}
+
+void BakeBlastScorch(MmlMidContext *context, void *) {
+    void *projector = reinterpret_cast<void *>(context->eax);
+    constexpr uint32_t kProjector = 0x4A4F5250;  // PROJ
+    if (!projector || game::at<uint32_t>(projector, kVisualKind) != kProjector) return;
+    const auto *vtable = *static_cast<void ***>(projector);
+    using UpdateFn = void(__stdcall *)(void *);
+    using MakeProjectionFn = void(__stdcall *)(void *, unsigned, void *);
+
+    // The native effect points down and starts one metre above the blast. An in-car blast
+    // can leave the stock volume above the road. Extend only to a nearby static floor.
+    auto &depth = game::at<float>(projector, game::kFrameScale + 2 * sizeof(float));
+    const auto *world = game::WorldMatrix(projector);
+    const float *origin = world + 12;
+    const float reach = depth * 2.f;
+    const float below[] = {origin[0], origin[1] - reach, origin[2]};
+    MmlHit ground{};
+    if (WorldRay(origin, below, MML_WORLD_STATIC, nullptr, &ground) && ground.normal[1] > .25f) {
+        const float floorDepth = std::min(reach, origin[1] - ground.pos[1] + .15f);
+        if (!game::IsWaterSurface(ground.flags) && floorDepth > depth) {
+            depth = floorDepth;
+            auto &flags = game::at<uint32_t>(projector, game::kFrameFlags);
+            flags &= ~(game::kFlagScaled | game::kFlagLocalBuilt | game::kFlagWorldValid | game::kFlagBoundValid);
+            flags |= game::kFlagConstructed;
+            reinterpret_cast<UpdateFn>(vtable[0x18 / 4])(projector);
+        }
+    }
+
+    // Bake once using the scene hierarchy. The render-time default instead freezes the
+    // currently visible posed vertices in world space, leaving a duplicate after they move.
+    g_bakingBlastScorch = true;
+    reinterpret_cast<MakeProjectionFn>(vtable[0x90 / 4])(projector, 0, nullptr);
+    g_bakingBlastScorch = false;
+}
+
+void InstallBlastScorchFix(const game::ExeBuild &e) {
+    if (!game::g_ls3d || !e.blastProjectorReady) return;
+    const auto &ls = game::Ls3d();
+    const uintptr_t base = ModuleBase("LS3DF.dll"), collect = base + ls.projectorCollect;
+    constexpr uint8_t callAndReturn[] = {0xE8,0x1D,0xEE,0xFF,0xFF,0x5E,0x83,0xC4,0x24,0xC2,0x04,0x00};
+    constexpr uint8_t visitor[] = {0x56,0x8B,0xF1,0xF6,0x86,0xAC,0,0,0,1};
+    uint8_t site[sizeof callAndReturn], start[sizeof visitor];
+    if (!ls.projectorCollect || !ls.projectorReceiverCount ||
+        !MemRead(e.blastProjectorReady - 5, site, sizeof site) || memcmp(site, callAndReturn, sizeof site) ||
+        !MemRead(collect, start, sizeof start) || memcmp(start, visitor, sizeof start)) {
+        HWARN("fixes: blast scorch: native code differs, not installed");
+        return;
+    }
+    g_projectorReceiverCount = reinterpret_cast<const uint32_t *>(base + ls.projectorReceiverCount);
+    std::string error;
+    if (!HookAdd(nullptr, collect, reinterpret_cast<void *>(&CollectProjectorReceiver),
+                 reinterpret_cast<void **>(&oCollectProjectorReceiver), &error)) {
+        HWARN("fixes: blast scorch receiver hook: %s", error.c_str());
+        return;
+    }
+    if (!HookMid(nullptr, e.blastProjectorReady, BakeBlastScorch, nullptr, &error)) {
+        HookRemove(nullptr, collect);
+        HWARN("fixes: blast scorch creation hook: %s", error.c_str());
+        return;
+    }
+    HLOG("fixes: blast scorch baked without animated meshes");
+}
+
 // The native shadow updater already unlinks a shadow when its texture update fails. The rasterizer
 // trusts every 16-bit index as an offset into the projected vertices.
 using ShadowTextureFn = bool(__fastcall *)(void *, void *);
@@ -430,6 +517,7 @@ void FixesInit() {
     PathDetours(e);
     IndexOwnersAtShutdown();
     VehicleShadowCleanup(e);
+    InstallBlastScorchFix(e);
     InstallShadowTextureGuard();
     InstallSoundAllocationPolicy();
     OggFixInit();

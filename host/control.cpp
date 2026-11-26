@@ -451,6 +451,48 @@ int VehicleBody(void *car, MmlVehicleBody *read, const MmlVehicleBody *write) {
     return Guarded(f) ? 0 : 1;
 }
 
+int CarDynamics(void *car, MmlCarDynamics *state) {
+    if (!game::g_exe || !car || !state) return 0;
+    __try {
+        if (state->size < sizeof *state || KindOf(car) != MML_VEHICLE_CAR || !BodyKnown()) return 0;
+        const game::Car body(car);
+        const auto center = body.v<MmlVec3>(game::Exe().vehCentre);
+        const auto v = body.Velocity(), w = body.AngularVelocity();
+        *state = {sizeof *state, center, {v.x, v.y, v.z}, {-w.x, -w.y, -w.z}, body.v<float>(game::Exe().vehMass)};
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+int CarAddVelocity(void *car, const MmlVec3 *linear, const MmlVec3 *angular) {
+    if (!game::g_exe || !car || (!linear && !angular)) return 0;
+    __try {
+        if (KindOf(car) != MML_VEHICLE_CAR || !BodyKnown()) return 0;
+        const game::Car body(car);
+        auto &nativeV = body.v<V3>(game::Exe().vehVelocity);
+        auto &nativeW = body.v<V3>(game::Exe().vehTurn);
+        const V3 v = linear ? nativeV + V3{linear->x, linear->y, linear->z} : nativeV;
+        const V3 w = angular ? nativeW - V3{angular->x, angular->y, angular->z} : nativeW;
+        if (!std::isfinite(Dot(v, v)) || !std::isfinite(Dot(w, w))) return 0;
+        nativeV = v;
+        nativeW = w;
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+int CarWheelIndex(void *car, void *visual) {
+    if (!game::g_exe || !car || !visual) return -1;
+    __try {
+        if (KindOf(car) != MML_VEHICLE_CAR) return -1;
+        const game::Car native(car);
+        const int count = std::clamp(native.WheelCount(), 0, 32);
+        for (int i = 0; i < count; ++i) {
+            void *wheel = native.Wheel(i);
+            if (wheel && game::at<void *>(wheel, game::kWheelFrame) == visual) return i;
+        }
+        return -1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
 int VehicleSupportHook(MmlMod *mod, MmlVehicleSupportFn fn, void *user) {
     if (!fn) {
         if (g_support.mod == mod) g_support = {};

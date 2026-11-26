@@ -557,6 +557,28 @@ impl Host {
         slot("camera", ptr::null_mut());
         ok
     }
+    /// Register this owner's prioritized main-camera provider. False in the callback tries the next owner.
+    /// Registration returns false on an older loader. Use `camera_provider_release` to remove it.
+    pub fn camera_provider<F: Fn(&mut ViewCamera) -> bool + 'static>(&self, priority: i32, f: F) -> bool {
+        let Some(register) = host_fn!(self, camera_provider) else { return false; };
+        let user = keep(f);
+        let ok = unsafe {
+            register(self.module, priority, as_c!(on_view::<F>, *mut sys::MmlViewCamera, *mut c_void; c_int), user) != 0
+        };
+        if ok { slot("camera_provider", user) } else { release(user) }
+        ok
+    }
+    pub fn camera_provider_release(&self) -> bool {
+        let Some(register) = host_fn!(self, camera_provider) else { return false; };
+        let ok = unsafe { register(self.module, 0, None, ptr::null_mut()) != 0 };
+        if ok { slot("camera_provider", ptr::null_mut()); }
+        ok
+    }
+    /// Capture both bindings only while this owner provides the main-world camera.
+    pub fn camera_action_capture(&self, action: i32, on: bool) -> bool {
+        let Some(capture) = host_fn!(self, camera_action_capture) else { return false; };
+        unsafe { capture(self.module, action, on as c_int) != 0 }
+    }
     /// The ray through a screen point (800x600 units): its origin and unit direction
     pub fn camera_ray(&self, x: f32, y: f32) -> Option<([f32; 3], [f32; 3])> {
         let (mut o, mut d) = ([0f32; 3], [0f32; 3]);

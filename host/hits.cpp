@@ -43,6 +43,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 #include "json.hpp"
@@ -98,6 +99,31 @@ Last g_last;                 // the capsule the last bullet stretch was given (t
 struct Repeat { V3 from, delta; void *obj; int n; };
 Repeat g_repeat;
 unsigned g_stretches, g_shapeHits, g_partMisses, g_excluded, g_repeats, g_rayFaults, g_nativeCorpseSkips;
+
+struct ProjectileProvider {
+    MmlMod *owner;
+    MmlProjectileProvider callbacks;
+    void *user;
+    uint64_t revision;
+};
+using ProjectileProviders = std::vector<ProjectileProvider>;
+std::shared_ptr<const ProjectileProviders> g_projectiles;
+uint64_t g_projectileRevision;
+bool g_projectilePost;
+
+bool ProviderCurrent(const std::shared_ptr<const ProjectileProviders> &snapshot, const ProjectileProvider &p) {
+    return snapshot == g_projectiles || (g_projectiles && std::any_of(g_projectiles->begin(), g_projectiles->end(),
+        [&](const ProjectileProvider &current) { return p.revision == current.revision; }));
+}
+
+void ProjectileRemove(MmlMod *owner) {
+    if (!g_projectiles || std::none_of(g_projectiles->begin(), g_projectiles->end(),
+            [&](const ProjectileProvider &p) { return p.owner == owner; })) return;
+    auto providers = std::make_shared<ProjectileProviders>(*g_projectiles);
+    std::erase_if(*providers, [&](const ProjectileProvider &p) { return p.owner == owner; });
+    if (providers->empty()) g_projectiles.reset();
+    else g_projectiles = std::move(providers);
+}
 
 bool AliveFlag(void *human);
 
@@ -274,14 +300,143 @@ void *SafeBullet(void *coll, void *r, void *edx, const V3 *from, const V3 *delta
     }
 }
 
-void *__fastcall hkRay(void *coll, void *edx, const V3 *from, const V3 *delta, V3 *hit, V3 *normal, int flag) {
-    void *r = oRay(coll, edx, from, delta, hit, normal, flag);
-    if (reinterpret_cast<uintptr_t>(_ReturnAddress()) != E().bulletRay) return r;
-    g_last = {};
-    if (!g_shapes.empty() && from && delta && hit && normal) r = SafeBullet(coll, r, edx, from, delta, hit, normal, flag);
-    // The inner event hook returns to us, so it cannot see the game's bullet return address.
-    ReportBulletRay(r, from, delta, hit, normal);
+struct ExcludeCall {
+    const ProjectileProvider &provider;
+    void **objects;
+    int capacity, count;
+};
+void ExcludeProjectile(void *data) {
+    auto &call = *static_cast<ExcludeCall *>(data);
+    call.count = call.provider.callbacks.exclude(call.objects, call.capacity, call.provider.user);
+}
+
+int ProjectileExclusions(void **objects, int count, int capacity) {
+    const auto snapshot = g_projectiles;
+    if (!snapshot) return count;
+    void *added[256];
+    for (const auto &p : *snapshot) {
+        const int room = capacity - count;
+        if (!room) break;
+        if (!p.callbacks.exclude || !ProviderCurrent(snapshot, p)) continue;
+        ExcludeCall call{p, added, room, 0};
+        std::fill_n(added, room, nullptr);
+        if (!ModCall(p.owner, ExcludeProjectile, &call, "its projectile exclusions") ||
+            call.count < 0 || call.count > room) continue;
+        for (int i = 0; i < call.count; ++i)
+            if (added[i] && std::find(objects, objects + count, added[i]) == objects + count)
+                objects[count++] = added[i];
+    }
+    return count;
+}
+
+void *CastProjectile(void *coll, void *edx, const V3 *from, const V3 *delta, V3 *hit, V3 *normal, int flag) {
+    // Stepping a bullet always arrives with the engine's own shooter exclusions in place.
+    void **saved = game::at<void **>(coll, kExclArray);
+    const int count = game::at<int>(coll, kExclCount), mode = game::at<int>(coll, kExclThird);
+    void *objects[256];
+    int extended = count;
+    if (g_projectiles && count >= 0 && count < 256 && (count == 0 || saved)) {
+        if (count) memcpy(objects, saved, count * sizeof(void *));
+        extended = ProjectileExclusions(objects, count, 256);
+    }
+    if (extended != count) {
+        game::at<void **>(coll, kExclArray) = objects;
+        game::at<int>(coll, kExclCount) = extended;
+    }
+    void *r;
+    __try {
+        r = oRay(coll, edx, from, delta, hit, normal, flag);
+        g_last = {};
+        if (!g_shapes.empty() && from && delta && hit && normal) r = SafeBullet(coll, r, edx, from, delta, hit, normal, flag);
+    } __finally {
+        if (extended != count) {
+            game::at<void **>(coll, kExclArray) = saved;
+            game::at<int>(coll, kExclCount) = count;
+            game::at<int>(coll, kExclThird) = mode;
+        }
+    }
     return r;
+}
+
+void *__fastcall hkRay(void *coll, void *edx, const V3 *from, const V3 *delta, V3 *hit, V3 *normal, int flag) {
+    if (reinterpret_cast<uintptr_t>(_ReturnAddress()) != E().bulletRay) return oRay(coll, edx, from, delta, hit, normal, flag);
+    void *r = CastProjectile(coll, edx, from, delta, hit, normal, flag);
+    if (!g_projectilePost) ReportBulletRay(r, from, delta, hit, normal);
+    return r;
+}
+
+struct ProjectileCall {
+    const ProjectileProvider &provider;
+    const MmlProjectileSegment &segment;
+    MmlProjectileHit hit{};
+    bool impact;
+    int answer{};
+};
+void InvokeProjectile(void *data) {
+    auto &c = *static_cast<ProjectileCall *>(data);
+    c.answer = c.impact ? c.provider.callbacks.impact(&c.segment, &c.hit, c.provider.user) :
+                         c.provider.callbacks.query(&c.segment, &c.hit, c.provider.user);
+}
+
+MmlVec3 ApiVec(V3 v) { return {v.x, v.y, v.z}; }
+
+bool ResolveProjectile(MmlMidContext *ctx, void *stack, const V3 &from, const V3 &delta, const V3 &nativeHit) {
+    const auto snapshot = g_projectiles;
+    if (!snapshot) return false;
+    void *engine = reinterpret_cast<void *>(ctx->ebp);
+    auto begin = reinterpret_cast<uintptr_t>(game::at<void *>(engine, game::kGameShots));
+    auto end = reinterpret_cast<uintptr_t>(game::at<void *>(engine, game::kGameShots + 4));
+    const unsigned index = game::at<unsigned>(stack, 0x38);
+    if (!begin || end <= begin || index >= (end - begin) / game::kShotSize) return false;
+    auto *shot = reinterpret_cast<void *>(begin + index * game::kShotSize);
+    const float length = Len(delta), damage = game::at<float>(shot, game::kShotDamage);
+    if (!(length > 0.0001f && damage > 0 && std::isfinite(length) && std::isfinite(damage))) return false;
+    const V3 axis = delta * (1.f / length);
+    float limit = ctx->eax ? std::min(length, Dot(nativeHit - from, axis)) : length;
+    if (game::at<uint8_t>(shot, game::kShotHits))
+        limit = std::min(limit, Dot(game::at<V3>(shot, game::kShotHitPos) - from, axis));
+    if (!(limit > 0)) return false;
+    const V3 origin = game::at<V3>(shot, game::kShotFrom);
+    const MmlProjectileSegment segment{sizeof(MmlProjectileSegment), game::at<void *>(shot, game::kShotShooter),
+                                       ApiVec(origin), ApiVec(from), ApiVec(axis), limit, damage};
+    const ProjectileProvider *winner = nullptr;
+    MmlProjectileHit closest{limit};
+    for (const auto &p : *snapshot) {
+        if (!ProviderCurrent(snapshot, p)) continue;
+        ProjectileCall query{p, segment, {limit}, false};
+        if (ModCall(p.owner, InvokeProjectile, &query, "its projectile query") && query.answer &&
+            query.hit.distance >= 0 && query.hit.distance < closest.distance) {
+            closest = query.hit;
+            winner = &p;
+        }
+    }
+    if (!winner || !ProviderCurrent(snapshot, *winner)) return false;
+    ProjectileCall impact{*winner, segment, closest, true};
+    if (!ModCall(winner->owner, InvokeProjectile, &impact, "its projectile impact") || !impact.answer) return false;
+    if (game::at<uintptr_t>(engine, game::kGameShots) != begin ||
+        game::at<uintptr_t>(engine, game::kGameShots + 4) != end) return false;
+
+    const V3 point = from + axis * closest.distance;
+    const V3 way = point - origin;
+    game::at<V3>(shot, game::kShotWay) = way;
+    game::at<V3>(shot, game::kShotNow) = point;
+    game::at<void *>(shot, game::kShotPrim) = nullptr;
+    game::at<uint8_t>(shot, game::kShotHits) = 0;
+    game::at<V3>(stack, 0xBC) = point;
+    game::at<float>(stack, 0x14C) = Dot(way, way);
+    ctx->eax = 0;
+    g_last = {};
+    return true;
+}
+
+void ProjectilePost(MmlMidContext *ctx, void *) {
+    auto *stack = reinterpret_cast<void *>(ctx->esp);
+    const auto &from = game::at<V3>(stack, 0x40), &delta = game::at<V3>(stack, 0x18);
+    const auto &hit = game::at<V3>(stack, 0xB0), &normal = game::at<V3>(stack, 0xF4);
+    bool consumed = false;
+    auto resolve = [&] { consumed = ResolveProjectile(ctx, stack, from, delta, hit); };
+    Guarded(resolve);
+    if (!consumed) ReportBulletRay(reinterpret_cast<void *>(ctx->eax), &from, &delta, &hit, &normal);
 }
 
 // The native final-stretch check discards human hits within 1 m of the endpoint, including hands on the ground.
@@ -549,7 +704,38 @@ int HumanHitCall(void *person, const MmlHumanHit *hit, std::string *err) {
 
 void HitsModGone(MmlMod *mod) {
     HitFilterSet(mod, nullptr, nullptr);
+    ProjectileRemove(mod);
     g_shapes.erase(std::remove_if(g_shapes.begin(), g_shapes.end(), [&](const Shape &s) { return s.mod == mod; }), g_shapes.end());
+}
+
+int ProjectileTrace(MmlMod *mod, const MmlProjectileProvider *provider, void *user, std::string *error) {
+    if (!provider) { ProjectileRemove(mod); return 1; }
+    if (provider->size < sizeof *provider || !provider->query || !provider->impact) {
+        *error = "missing projectile callbacks";
+        return 0;
+    }
+    if (!EnsureRay(error)) return 0;
+    if (!g_projectilePost) {
+        uint8_t site[8]{};
+        int32_t offset = 0;
+        if (MemRead(E().bulletRay - 5, site, sizeof site)) memcpy(&offset, site + 1, sizeof offset);
+        if (site[0] != 0xE8 || E().bulletRay + offset != E().collRayTest ||
+            site[5] != 0x53 || site[6] != 0x53 || site[7] != 0xB9) {
+            *error = "native projectile return site differs";
+            return 0;
+        }
+        if (!HookMid(nullptr, E().bulletRay, ProjectilePost, nullptr, error)) return 0;
+        g_projectilePost = true;
+    }
+    auto providers = g_projectiles ? std::make_shared<ProjectileProviders>(*g_projectiles) :
+                                     std::make_shared<ProjectileProviders>();
+    auto existing = std::find_if(providers->begin(), providers->end(),
+        [&](const ProjectileProvider &p) { return p.owner == mod; });
+    const ProjectileProvider next{mod, *provider, user, ++g_projectileRevision};
+    if (existing == providers->end()) providers->push_back(next);
+    else *existing = next;
+    g_projectiles = std::move(providers);
+    return 1;
 }
 
 bool HitsMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok) {

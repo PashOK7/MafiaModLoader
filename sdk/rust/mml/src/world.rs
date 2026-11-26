@@ -99,6 +99,12 @@ impl Host {
     pub fn prop_remove(&self, prop: Frame) -> bool {
         unsafe { f!(self, prop_remove)(self.module, prop.as_ptr()) != 0 }
     }
+    /// Disable native shadow projection on a prop owned by this mod.
+    pub fn prop_disable_shadow_receivers(&self, prop: Frame) -> bool {
+        host_fn!(self, prop_disable_shadow_receivers).is_some_and(|f| unsafe {
+            f(self.module, prop.as_ptr()) != 0
+        })
+    }
     /// An animation of anims\ played on the prop's model (flags sys::MML_PROP_ANIM_LOOP; weight <= 0: 1): its
     /// length in ms, 0 no such file, -1 refused
     pub fn prop_anim_play(&self, prop: Frame, anim: &str, flags: u32, weight: f32) -> i32 {

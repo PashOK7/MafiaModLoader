@@ -8,8 +8,8 @@
 //
 // An item (mml.h menu_item): GM_Menu::Create is hooked; when a menu a mod asked for has been made, the item is
 // added with the game's own GM_Menu::PridejComponentPod, the function its profile and save lists grow by: a copy
-// of a control put right under it, the window grown, what is below moved down. The copy gets an id between its
-// neighbours' (the keyboard walks a menu by rising id) and its text by the control's own SetText. So that the
+// of a control put right under it, the window grown, what is below moved down. The copy has its own command ID
+// and keyboard traversal follows its insertion point. Its text is set with the control's own SetText. So that the
 // click reaches the mod, the menu object gets a copy of its class's vtable whose command slot is the loader's:
 // ids that are items' go to their mods, every other one to the class's own handler.
 //
@@ -32,6 +32,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include "json.hpp"
 #include "menus_shared.h"
@@ -118,6 +119,7 @@ struct Shown { int id; int handle; };
 struct LiveMenu {
     std::string name;
     std::vector<Shown> items;   // the mods' items in this menu object
+    std::vector<MenuPlacement> placements;
     Page *page = nullptr;
 };
 std::map<uintptr_t, LiveMenu> g_live;   // by menu object
@@ -180,13 +182,84 @@ VTable *Ours(uintptr_t vptr) {
     return nullptr;
 }
 
-std::vector<uintptr_t> Controls(uintptr_t menu) {
+std::vector<uintptr_t> Controls(uintptr_t menu, int begin = kMenuComps, int end = kMenuCompsEnd) {
     std::vector<uintptr_t> out;
-    uintptr_t b = R32(menu + kMenuComps), e = R32(menu + kMenuCompsEnd);
+    uintptr_t b = R32(menu + begin), e = R32(menu + end);
     if (!b || e < b || (e - b) / 4 > 4096) return out;
     out.resize((e - b) / 4);
     if (!out.empty() && !MemRead(b, out.data(), out.size() * 4)) out.clear();
     return out;
+}
+
+using FocusFn = uintptr_t(__fastcall *)(uintptr_t menu, void *edx, uint32_t id);
+using Focus10Fn = uintptr_t(__fastcall *)(uintptr_t menu, void *edx, uint32_t id, uint32_t reserved);
+enum FocusDirection { Up, Down, Previous, Next };
+FocusFn oFocus[4];
+Focus10Fn oFocus10[4];
+
+template <FocusDirection direction>
+std::optional<uintptr_t> PlacedFocus(uintptr_t menu, uint32_t id, bool old) {
+    const std::vector<MenuPlacement> *placements = nullptr;
+    if (old) placements = m10::Placements(menu);
+    else if (auto live = g_live.find(menu); live != g_live.end()) placements = &live->second.placements;
+    if (!placements || placements->empty()) return std::nullopt;
+
+    struct Row { uintptr_t control; uint32_t id; };
+    std::vector<Row> rows;
+    const auto controls = old ? Controls(menu, 0x20, 0x24) : Controls(menu);
+    rows.reserve(controls.size());
+    for (uintptr_t c : controls) rows.push_back({c, R32(c + kCtlId)});
+    constexpr bool byId = direction == Up || direction == Down;
+    constexpr bool reverse = direction == Up || direction == Previous;
+    if constexpr (byId)
+        std::stable_sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) { return a.id < b.id; });
+    auto find = [&](uint32_t target) {
+        return std::find_if(rows.begin(), rows.end(), [&](const Row &row) { return row.id == target; });
+    };
+    for (const auto &placement : *placements) {
+        const auto src = find(placement.id), anchor = find(placement.after);
+        if (src == rows.end() || anchor == rows.end() || src == anchor) continue;
+        if (src < anchor) std::rotate(src, src + 1, anchor + 1);
+        else std::rotate(anchor + 1, src, src + 1);
+    }
+    const auto current = find(id);
+    // Native callers also use these helpers to look up an arbitrary command ID.
+    if (current == rows.end()) return std::nullopt;
+    const uint32_t selectable = old ? 1u : 0x8030u;
+    const size_t count = rows.size();
+    size_t index = current - rows.begin();
+    for (size_t step = 1; step < count; ++step) {
+        index = reverse ? (index == 0 ? count - 1 : index - 1) : (index + 1) % count;
+        const uintptr_t control = rows[index].control;
+        if ((R32(control + kCtlFlags) & selectable) == selectable) return control;
+    }
+    return byId && (R32(current->control + kCtlFlags) & selectable) == selectable ? current->control : 0;
+}
+
+template <FocusDirection direction>
+uintptr_t __fastcall MenuFocus(uintptr_t menu, void *edx, uint32_t id) {
+    const auto target = PlacedFocus<direction>(menu, id, false);
+    return target ? *target : oFocus[direction](menu, edx, id);
+}
+
+template <FocusDirection direction>
+uintptr_t __fastcall MenuFocus10(uintptr_t menu, void *edx, uint32_t id, uint32_t reserved) {
+    const auto target = PlacedFocus<direction>(menu, id, true);
+    return target ? *target : oFocus10[direction](menu, edx, id, reserved);
+}
+
+void HookMenuFocus(const game::ExeBuild &e) {
+    const uintptr_t native[] = {e.menuFocusUp, e.menuFocusDown, e.menuFocusPrev, e.menuFocusNext};
+    const FocusFn hooks[] = {MenuFocus<Up>, MenuFocus<Down>, MenuFocus<Previous>, MenuFocus<Next>};
+    const Focus10Fn hooks10[] = {MenuFocus10<Up>, MenuFocus10<Down>, MenuFocus10<Previous>, MenuFocus10<Next>};
+    for (size_t i = 0; i < std::size(native); ++i) {
+        std::string error;
+        const bool installed = e.m10Tick
+            ? HookAdd(nullptr, native[i], reinterpret_cast<void *>(hooks10[i]), reinterpret_cast<void **>(&oFocus10[i]), &error)
+            : HookAdd(nullptr, native[i], reinterpret_cast<void *>(hooks[i]), reinterpret_cast<void **>(&oFocus[i]), &error);
+        if (!installed)
+            HWARN("menus: cannot hook keyboard traversal at %08X: %s", static_cast<unsigned>(native[i]), error.c_str());
+    }
 }
 
 std::string DefNameOf(uintptr_t menu) {
@@ -287,7 +360,7 @@ void AddItems(uintptr_t menu, LiveMenu *live) {
             HWARN("menu: '%s' has no control %d: the item '%s' of %s is not added", reg.menu.c_str(), reg.after, reg.text, ModIdOf(reg.mod));
             continue;
         }
-        // An id between the control's and the next one in use: the keyboard walks a menu by rising id.
+        // Allocate a command ID independently of the row's keyboard placement.
         uint32_t srcId = R32(src + kCtlId), next = 0xFFFFFFFF, highest = 0;
         for (uintptr_t c : controls) {
             uint32_t id = R32(c + kCtlId);
@@ -295,8 +368,6 @@ void AddItems(uintptr_t menu, LiveMenu *live) {
             if (id > highest) highest = id;
         }
         uint32_t newId = next - srcId >= 2 ? srcId + 1 : highest + 1;
-        if (newId != srcId + 1)
-            HWARN("menu: '%s' has no free id after %u: the item '%s' gets %u (the keyboard reaches it last)", reg.menu.c_str(), srcId, reg.text, newId);
         // What grows and what moves: the control's parent (the window), and its siblings below it. The game's
         // function puts the copy at the control's bottom and moves by its height; rows may be closer than their
         // height (the main menu's buttons: 30 high, 25 or 26 apart), so the copy goes one row's pitch down and
@@ -334,6 +405,7 @@ void AddItems(uintptr_t menu, LiveMenu *live) {
         W32(added + kCtlFlags, R32(added + kCtlFlags) & 0x7FFFFFFF);   // the copy of a focused control is not focused
         SetText(added, reg.text);
         live->items.push_back({static_cast<int>(newId), reg.handle});
+        live->placements.push_back({newId, srcId});
         placed[reg.after] = static_cast<int>(newId);
     }
     if (live->items.empty() || Ours(R32(menu))) return;
@@ -344,6 +416,7 @@ int __fastcall hkMenuCreate(uintptr_t menu, void *edx) {
     int r = oMenuCreate(menu, edx);
     LiveMenu &live = g_live[menu];
     live.items.clear();
+    live.placements.clear();
     live.name = DefNameOf(menu);
     if (!live.name.empty()) AddItems(menu, &live);
     return r;
@@ -892,6 +965,7 @@ bool MenuItemByHandle(int handle, MenuItemInfo *out) {
 }
 
 void MenusInit() {
+    if (game::g_exe) HookMenuFocus(game::Exe());
     if (game::g_exe && game::Exe().m10Tick) { m10::Init(); return; }   // 1.0's screens (menus10.cpp)
     if (!game::g_exe || !game::Exe().menuCreate) return;
     const game::ExeBuild &e = game::Exe();
@@ -1273,7 +1347,11 @@ void MenusResolutionChanged() {
         g_creating = previous;
         if (ex) { HWARN("menu: resolution exchange faulted (%08X)", unsigned(ex)); break; }
         auto live = g_live.find(menu);
-        if (live != g_live.end() && !live->second.page) { live->second.items.clear(); AddItems(menu, &live->second); }
+        if (live != g_live.end() && !live->second.page) {
+            live->second.items.clear();
+            live->second.placements.clear();
+            AddItems(menu, &live->second);
+        }
     }
 }
 

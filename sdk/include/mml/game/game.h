@@ -66,6 +66,10 @@ constexpr int kHumanInventory = 0x480;
 // air; each frame the fall's speed +0x418 (m/s, down) grows by 9.81 t; on landing the state turns 1 and a speed of 8
 // or more hurts him (a hit of type 6, (speed - 2) * 10).
 constexpr int kHumanFallSpeed = 0x418, kHumanStateAir = 3;
+// humanActions dispatches to MovementIntern in these states. Other states can still move
+// the actor through animation tracks, so its rendered or native position is not a velocity source.
+constexpr int kHumanStateStand = 1, kHumanStateMove = 2, kHumanStateRunJump = 11;
+constexpr int kHumanMoveVector = 0x420, kHumanPreviousMoveVector = 0x430, kHumanMoveBlend = 0x43C;
 // PersonAnim (1.2 0x573E50, 1.0 0x4942C0) stores the sampled end-of-track lift at this +0x1DC.
 // Disassembly: EBP=this+0xBC, FSTP [EBP+0x120]. A physical body's get-up must not climb that remote sample.
 constexpr int kHumanTrackLift = 0x1DC;
@@ -112,6 +116,18 @@ constexpr int kGameShots = 0x1D8, kShotSize = 0x5C, kShotFrom = 0x00, kShotWay =
               kShotShooter = 0x2C, kShotPrim = 0x34, kShotHitPos = 0x38, kShotHitNormal = 0x44, kShotHits = 0x50, kShotSurface = 0x58;
 
 template <class T> inline T &at(void *p, int off) { return *reinterpret_cast<T *>(reinterpret_cast<uint8_t *>(p) + off); }
+
+inline V3 HumanMovementVelocity(void *human, int state) {
+    if (state != kHumanStateStand && state != kHumanStateMove &&
+        state != kHumanStateAir && state != kHumanStateRunJump) return {};
+    V3 v = at<V3>(human, kHumanMoveVector);
+    // MovementIntern uses the decaying previous input after a locomotion input has ended.
+    if (Dot(v, v) < 1e-16f)
+        v = at<V3>(human, kHumanPreviousMoveVector) * at<float>(human, kHumanMoveBlend);
+    if (state == kHumanStateAir || state == kHumanStateRunJump)
+        v.y -= at<float>(human, kHumanFallSpeed);
+    return v;
+}
 
 inline void *Mission() { return *reinterpret_cast<void **>(Exe().missionPtr); }
 inline void *Collision() { return reinterpret_cast<void *>(Exe().collision); }
@@ -169,6 +185,13 @@ inline void EnumFramesDeep(void *root, std::vector<void *> *out, int depth = 0) 
     std::vector<void *> kids;
     EnumFrames(root, &kids);
     for (void *k : kids) { out->push_back(k); EnumFramesDeep(k, out, depth + 1); }
+}
+
+// The native receiver policy for dropped inventory models. The engine leaves lights and
+// texture projectors enabled while excluding every visual in this subtree from shadow projection.
+inline void DisableFrameShadowReceivers(void *root) {
+    using Fn = void(__thiscall *)(void *);
+    reinterpret_cast<Fn>(Exe().noShadowFrame)(root);
 }
 
 inline const float *WorldMatrix(void *frame) {
@@ -350,6 +373,38 @@ constexpr int kPlaneState = 0xB4;   // int: 0 idle, 1 flying its route, 2 the ta
 constexpr int kPlaneSpeed = 0xB8;   // float, m/s along the facing (kActorFacing)
 constexpr int kPlaneRot   = 0xD0;   // Q {w, x, y, z}: what Update gives the model frame (its local rotation)
 constexpr int kHumanVehicle = 0x98;   // C_human: the vehicle he is in (a car, a tram), or null
+constexpr int kHumanLastVehicle = 0xA0;
+constexpr int kHumanSeat = 0xAC;
+constexpr int kHumanWeight = 0x678;
+
+struct CarSeatSlot {
+    V3 origin; // vehicle-local root position of the native sitting animation
+    uint8_t usable;
+    uint8_t door;
+    uint16_t reserved;
+    void *owner;
+    uint8_t other[0x8C];
+};
+static_assert(sizeof(CarSeatSlot) == 0xA0);
+
+inline const CarSeatSlot *CarSeats(void *car, int *count) {
+    const auto begin = at<uintptr_t>(car, Exe().carSeatSlots);
+    const auto end = at<uintptr_t>(car, Exe().carSeatSlots + sizeof(uintptr_t));
+    *count = begin && end >= begin && end - begin <= 8 * sizeof(CarSeatSlot) &&
+             (end - begin) % sizeof(CarSeatSlot) == 0
+        ? static_cast<int>((end - begin) / sizeof(CarSeatSlot)) : 0;
+    return reinterpret_cast<const CarSeatSlot *>(begin);
+}
+
+inline bool SetCarSeatOwner(void *car, void *human, int seat, float mass) {
+    using Fn = bool(__thiscall *)(void *, void *, int, float);
+    return reinterpret_cast<Fn>(Exe().carSetSeatOwner)(car, human, seat, mass);
+}
+
+inline void ForceExitCar(void *human) {
+    using Fn = void(__thiscall *)(void *);
+    reinterpret_cast<Fn>(Exe().humanForceExitCar)(human);
+}
 
 // The car the player sits in now; null on foot (or in a tram).
 inline void *PlayerCar() {

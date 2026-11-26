@@ -99,6 +99,8 @@ new binary and reconnect the native client afterwards.
 - The user's game and the labs are distinct. Use only configured folders; verify the exact folder and PID before
   closing a process. An owner's request to develop/fix a copy authorizes its necessary close/install/restart
   cycles, including that configured player copy (AGENTS.md, owner clarification 2026-11-08).
+  The owner also grants standing permission to install local project updates in their configured game without
+  asking. Prefer hot reload, back up the replaced files and verify the loaded version (AGENTS.md, 2026-11-22).
   Reproduce a tester's report in their configured player copy, not a clean lab. Restore the original default lab
   and lab mode after changes. Drive the game through its bridge, never the user's mouse or keyboard.
 - Shared loader, SDK, MCP and shipped-mod changes finish with tests in both 1.2 and 1.0. Read both builds' code

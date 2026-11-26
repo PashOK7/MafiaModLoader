@@ -3,7 +3,13 @@ MafiaModLoader player runtime for Mafia: The City of Lost Heaven (2002), 1.0 and
 For a clean installation, extract the full ZIP beside Game.exe and start the game.
 The full runtime includes the stock core mod, the graphics wrapper, the optional
 FFmpeg player and the x64 sidecar. Basic game fixes are in MafiaModLoader.asi.
+The ASI host goes in scripts/MafiaModLoader.asi. Keep the mml folder beside Game.exe.
 Install individual mods into their own folders under mml/mods.
+
+If Fusion Fix or a modpack already provides an ASI loader, extract the existing-ASI
+package beside Game.exe. It uses the existing loader and graphics wrapper. For an
+upgrade from the old root layout, close the game and move the old MafiaModLoader.asi
+outside the game directory before installing the new host. Keep a single host copy.
 
 Use mml/base-version.txt to identify the supplied host build. When a mod offers a
 mod-only ZIP, use it with your existing compatible loader. Upgrade the shared

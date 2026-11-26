@@ -1,0 +1,23 @@
+# Worn headwear and the close camera
+
+The owner reproduced the visible hat in `mise09-mesto` on native Direct3D 8 in Mafia 1.0. Tommy was standing by a wall at approximately `(-1754.724, -5.959, 9.426)`. The camera was at `(-1754.694, -4.093, 9.446)`. The player model and `Tommy.rdhat_tommycoathat_scalp` both had their frame on bit set, but the native body opacity was 0 and the hat visual's opacity was 1. The hat's brown brim crossed the viewport. Setting only that visual's opacity to zero removed it from the frame and matched the manual visibility test. The loose hat list was empty.
+
+On both builds `C_player::SetAlpha` (1.0 `0x4CD7A0`, 1.2 `0x595E10`) updates the skin at player `+0xAB4` and the cached object list at `+0xAC4..+0xAC8`. `C_player::intern_ChangeModel` (1.0 `0x4CCF00`, 1.2 `0x595570`) rebinds the skin and clears the list. The owner instance's list was empty. `I3D_object::SetTransparency` (1.0 `LS3DF+0x368C0`, 1.2 `LS3DF+0x37DD0`, vtable byte slot `0x84`) writes the opacity at `+0x214` and invalidates the corresponding LOD data as needed.
+
+Ragdoll 0.1.36 reads the current skin opacity and applies it as an upper bound to the generated hat under Tommy's neck for the duration of the world render. It restores the visual's original opacity after the render. This handles model swaps without changing the game's alpha list, ignores released props and preserves a hat that was already hidden during the physical release.
+
+Both lab render tests switched to `TommyCoatHat`, cleared the native registration like the model-change path and stepped the native skin opacity through 1, 0.5, 0 and 1 with the same camera. At zero opacity the old builds differed from the manually hidden reference by 2832 and 3076 hat pixels. Both updated builds matched that reference exactly. The halfway draw was blended, and the restored full-opacity frame matched its initial one. Hiding the independent loose prop in the zero-opacity fixture still changed 3494 pixels in each lab.
+
+Hot-reloaded the tested version in the owner's Mafia10Fixes PID 9332 and captured the close camera with opacity 0. The hat was absent. The original and updated owner captures, controlled lab captures and rollback files are under `build/hat-camera-0136/`.
+
+## Opacity left on a worn visual after loading a mission
+
+The owner caught a translucent TommyDelnik cap in `mise18-mesto` on the same native 1.0 process. The player and skin opacity fields both held 1.0. The separately rendered cap read 0.249 and the player's alpha object list was empty. The previous render override could lower a cap's opacity for a draw and then restore its original value. It left an already translucent cap untouched at full skin opacity.
+
+Ragdoll 0.1.37 replaces the mounted visual with a joint under the neck. The hat's face groups are part of the original body's skin at every LOD. One identity joint under the skin carries vertices from the existing rigid tail in their original positions. The hat joint consumes appended neck-space vertices and preserves the original face and morph indices. LS3D applies its own per-skin visibility and opacity to the mounted cap, including loading and model changes. The previous render callbacks have been removed.
+
+At release the mod creates the lined world prop at the drawn joint transform and parks the old faces inside the scalp with a small positive scale. LS3D normalizes the joint matrix when it skins vertex normals, so a singular scale would be unsafe. The aux joint is restored on pool reuse and mod unload. Both lab outputs are recorded in `build/hat-skin-0137/`.
+
+`tests/check_player_hat_visibility.py` exercises the native skin fade at 1, 0.25 and 0 and compares repeated renders with the cap geometry collapsed. Both builds had zero cap contribution at zero opacity, faded cap contrast at 0.25, returned to the original opaque draw, and rendered an independent loose prop with the player hidden. The fixture repeats the sweep after loading an engine restore point and reselecting the cap outfit.
+
+Both full headwear suites passed. The generator prepared 114 wearers and the checks read 212 LODs per build. The owner restore inside PID 9332 reused the old type-1 cap visual. A fresh elevated launch into the same mission on PID 5976 loaded the new type-10 neck joint. Restored the saved location, heading and health via `headwear_before_0137_9332`, then returned the game to its pause menu. The owner resumed and confirmed the result. The loaded DLL matches the tested SHA-256 `29a2dedd545f688cfddeb43394fbec38252993e4e9553b7459b516c06d10f86f`. The user's two mod configuration files retain their pre-install hashes.

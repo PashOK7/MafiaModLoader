@@ -6,6 +6,10 @@ def test_atmosphere(g):
     mods = g.call('mods.list')
     if isinstance(mods, dict):
         mods = mods['mods']
+    # Keep capturing fresh graphics frames after the atmosphere releases its only request.
+    if not any(m['id'] == 'depth_pulse' and m.get('loaded') for m in mods):
+        g.call('mod.load', id='depth_pulse')
+        g.later('mod.unload', id='depth_pulse')
     wasLoaded = any(m['id'] == 'atmosphere' and m.get('loaded') for m in mods)
     if not wasLoaded:
         g.call('mod.load', id='atmosphere')
@@ -27,6 +31,9 @@ def test_atmosphere(g):
     try:
         g.call('atmosphere.set', on=False)
         g.call('render.set', fog_mode=0)
+        put('on', False)
+        g.call('camera.set', eye=[-1490,200,20], dir=[-100,-10,-45], ms=120000)
+        native_reference = frame()['world']['fog']
         g.call('camera.set', eye=[-1490,30,20], dir=[-100,-40,-45], ms=120000)
         for key,value in dict(start=0,distance=700,density=0.7,height=70,base=-10,sun=0.6,tint=0,on=True).items():
             put(key,value)
@@ -63,10 +70,13 @@ def test_atmosphere(g):
         else:
             g.check('SDK atmosphere works without upscaler',not gfx['upscale']['mod'] and gfx['state']=='on')
         put('density',0)
-        g.check('zero-density request clears atmosphere without native double fog',frame()['world']['atmosphere']['density']==0)
+        empty = frame()
+        g.check('zero-density request clears atmosphere without native double fog',empty['world']['atmosphere']['density']==0)
         g.call('mod.unload',id='atmosphere')
         native=frame()
-        g.check('unloading policy restores native fog',not native['world']['atmosphere']['on'] and native['world']['fog']['on'],native['world'])
+        g.check('unloading policy restores the native fog captured at the same camera',
+                native['frames'] > empty['frames'] and not native['world']['atmosphere']['on'] and
+                native['world']['fog'] == native_reference, (native['world']['fog'], native_reference))
         g.check('unload removes SDK request',g.call('atmosphere.state')['request_count']==0)
         g.call('mod.load',id='atmosphere')
     finally:

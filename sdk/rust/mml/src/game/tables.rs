@@ -288,6 +288,32 @@ pub struct Exe {
     pub dogChooseAction: usize,
     pub dogSetAnim: usize,
     pub bloodAdd: usize,
+    pub blastProjectorReady: usize,
+    pub noShadowFrame: usize,
+    pub carSetSeatOwner: usize,
+    pub humanForceExitCar: usize,
+    pub carSeatSlots: i32,
+    pub menuFocusUp: usize,
+    pub menuFocusDown: usize,
+    pub menuFocusPrev: usize,
+    pub menuFocusNext: usize,
+    pub carEntryResolved: usize,
+    pub carEntryAbort: usize,
+    pub carChoiceAppend: usize,
+    pub carChoiceSkip: usize,
+    pub carFinishEntry: usize,
+    pub carSlideSeat: usize,
+    pub carChoiceSeat: usize,
+    pub carUseActor: usize,
+    pub carCanEnter: usize,
+    pub carPullOccupant: usize,
+    pub carLockForEntry: usize,
+    pub trafficOccupantKill: usize,
+    pub railOccupantKill: usize,
+    pub trafficDriverClone: usize,
+    pub trafficDriverDead: i32,
+    pub carReceiveHit: usize,
+    pub railwayReceiveHit: usize,
 }
 
 /// LS3DF.dll's, as RVAs (add the module's base; the int members are offsets): game_build.h Ls3dBuild.
@@ -411,6 +437,8 @@ pub struct Ls3d {
     pub oggThreadProc: usize,
     pub oggFillBuffer: usize,
     pub frameDestroy: usize,
+    pub projectorCollect: usize,
+    pub projectorReceiverCount: usize,
 }
 
 /// The race of mission 6: racing.h RacingLayout.
@@ -712,6 +740,32 @@ pub static EXE_12: Exe = Exe {
     dogChooseAction: 0x436CC0,
     dogSetAnim: 0x4375B0,
     bloodAdd: 0x412140,
+    blastProjectorReady: 0x5B1D43,
+    noShadowFrame: 0x407D10,
+    carSetSeatOwner: 0x41D810,
+    humanForceExitCar: 0x581220,
+    carSeatSlots: 0x21CC,
+    menuFocusUp: 0x5EB320,
+    menuFocusDown: 0x5EB3C0,
+    menuFocusPrev: 0x5EB460,
+    menuFocusNext: 0x5EB4E0,
+    carEntryResolved: 0x5822C5,
+    carEntryAbort: 0x58354F,
+    carChoiceAppend: 0x55E29F,
+    carChoiceSkip: 0x55E2C5,
+    carFinishEntry: 0x5716D0,
+    carSlideSeat: 0x581EB0,
+    carChoiceSeat: 0x41C790,
+    carUseActor: 0x582180,
+    carCanEnter: 0x5808C0,
+    carPullOccupant: 0x587D70,
+    carLockForEntry: 0x4CD600,
+    trafficOccupantKill: 0x4BADD0,
+    railOccupantKill: 0x484230,
+    trafficDriverClone: 0x5882B9,
+    trafficDriverDead: 0x2131,
+    carReceiveHit: 0x423600,
+    railwayReceiveHit: 0x490B40,
 };
 
 pub static EXE_10: Exe = Exe {
@@ -997,6 +1051,32 @@ pub static EXE_10: Exe = Exe {
     dogChooseAction: 0x47D7F0,
     dogSetAnim: 0x47E0E0,
     bloodAdd: 0x5AE2A0,
+    blastProjectorReady: 0x5ED9C3,
+    noShadowFrame: 0x44D710,
+    carSetSeatOwner: 0x4647C0,
+    humanForceExitCar: 0x4A1770,
+    carSeatSlots: 0x210C,
+    menuFocusUp: 0x56F480,
+    menuFocusDown: 0x56F510,
+    menuFocusPrev: 0x56F5A0,
+    menuFocusNext: 0x56F610,
+    carEntryResolved: 0x4A2815,
+    carEntryAbort: 0x4A3A9F,
+    carChoiceAppend: 0x61C06F,
+    carChoiceSkip: 0x61C095,
+    carFinishEntry: 0x491B50,
+    carSlideSeat: 0x4A2400,
+    carChoiceSeat: 0x463740,
+    carUseActor: 0x4A26D0,
+    carCanEnter: 0x4A0E10,
+    carPullOccupant: 0x4A82E0,
+    carLockForEntry: 0x519650,
+    trafficOccupantKill: 0x506C00,
+    railOccupantKill: 0x4D5160,
+    trafficDriverClone: 0x4A8829,
+    trafficDriverDead: 0x2071,
+    carReceiveHit: 0x46A670,
+    railwayReceiveHit: 0x4E1D90,
 };
 
 pub static LS3D_12: Ls3d = Ls3d {
@@ -1118,6 +1198,8 @@ pub static LS3D_12: Ls3d = Ls3d {
     oggThreadProc: 0x73FE0,
     oggFillBuffer: 0x735D0,
     frameDestroy: 0x1A9A0,
+    projectorCollect: 0x483E0,
+    projectorReceiverCount: 0x1B4608,
 };
 
 pub static LS3D_10: Ls3d = Ls3d {
@@ -1239,6 +1321,8 @@ pub static LS3D_10: Ls3d = Ls3d {
     oggThreadProc: 0x6FF40,
     oggFillBuffer: 0x6FA10,
     frameDestroy: 0x1A760,
+    projectorCollect: 0x45F00,
+    projectorReceiverCount: 0x1B05D0,
 };
 
 pub static RACING_12: Racing = Racing {
@@ -1352,6 +1436,12 @@ pub const kHumanHealthMax: i32 = 0x604;
 pub const kHumanInventory: i32 = 0x480;
 pub const kHumanFallSpeed: i32 = 0x418;
 pub const kHumanStateAir: i32 = 3;
+pub const kHumanStateStand: i32 = 1;
+pub const kHumanStateMove: i32 = 2;
+pub const kHumanStateRunJump: i32 = 11;
+pub const kHumanMoveVector: i32 = 0x420;
+pub const kHumanPreviousMoveVector: i32 = 0x430;
+pub const kHumanMoveBlend: i32 = 0x43C;
 pub const kHumanTrackLift: i32 = 0x1DC;
 pub const kAnimTrack: i32 = 0x2C;
 pub const kAnimPreviousTrack: i32 = 0x80;
@@ -1448,6 +1538,9 @@ pub const kPlaneState: i32 = 0xB4;
 pub const kPlaneSpeed: i32 = 0xB8;
 pub const kPlaneRot: i32 = 0xD0;
 pub const kHumanVehicle: i32 = 0x98;
+pub const kHumanLastVehicle: i32 = 0xA0;
+pub const kHumanSeat: i32 = 0xAC;
+pub const kHumanWeight: i32 = 0x678;
 pub const kVehAwake: u32 = 1;
 pub const kVehCalm: u32 = 2;
 pub const kVehAirborne: u32 = 8;

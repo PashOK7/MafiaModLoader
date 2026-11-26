@@ -48,9 +48,102 @@ Historical owner PIDs and installed hashes are receipts, not instructions to con
 
 ## Done
 
+- **Native motion SDK (2026-11-25).** Ragdoll 0.1.71 delegates game-build detection,
+  actor and pedestrian state, clip timing, car velocity and wheel mapping, railway
+  motion, and owned prop shadow policy to the host. The mod source no longer
+  reads its own memory layouts or installs game hooks. C, C++ and Rust builds passed.
+
+- **Frame tree and batched poses (2026-11-25).** Public C and Rust callers can enumerate
+  frames, query metadata, set scale and apply grouped local transforms. Ragdoll 0.1.70
+  uses the host for live skeletal transforms, headwear, vehicle frames and scene names.
+
+- **Road vehicle seat SDK (2026-11-25).** Ragdoll 0.1.69 uses the shared seat snapshot,
+  traffic classification and native ownership operations. Both builds passed the Rust
+  transaction fixture, player driver extraction and passenger menu checks.
+
+- **Pedestrian motion SDK (2026-11-25).** Ragdoll 0.1.68 uses shared callbacks for dodge
+  sweeps, car collision and pre-hit pose capture. Independent C and Rust filters ran
+  in both game builds. The railway projectile regression also checks the native floor grid.
+
+- **Frame poses and per-view visibility (2026-11-25).** The host exposes parent-space poses,
+  cache refresh and per-view frame visibility. Two extra views and the main view passed
+  the restoration test in both builds, alongside the native railway recovery suite.
+
+- **Dog lifecycle and damage SDK (2026-11-25).** Both builds passed the Motel Clark replay
+  for live and dead dogs, nonlethal recovery, car impact and game save/load. Ragdoll 0.1.66
+  uses shared AI filters, native damage events, motion reset and collision handles.
+
+- **Shared projectile trace providers (2026-11-25).** Native moving and static hits bound each
+  procedural query. The host arbitrates by distance and scopes exclusions to the native cast and
+  its retries. An independent C and Rust provider pair passed on both builds, including a faulted
+  query. Ragdoll 0.1.65 consumes the service.
+
+- **Correlated transport shot events (2026-11-25).** The loader observes the native car and railway
+  shot response, links its simplified occupant event to that response and reports human hits within
+  the call. Ragdoll 0.1.64 consumes the C ABI and both game builds passed the transport replay.
+
+- **Native railway cabin SDK (2026-11-25).** The shared functions expose carriage geometry,
+  carriage-local walking collision and native passenger attachment. The SDK updates the model's
+  descendant pose caches after a railway link changes. The railway and Rust SDK fixtures passed
+  32 checks on each build, including recovery, first-person visibility and the rear-car exit.
+
+- **Transport occupant model events (2026-11-25).** Mods can observe the native death posing of
+  traffic, tram and train occupants and the traffic driver model handover. A game-thread query
+  revalidates the opaque roster identity. Both builds verified these events with ragdoll v0.1.62.
+
+- **Player car interaction SDK (2026-11-25).** C/C++ and Rust mods can filter the passenger-door driver
+  choice, resolved entry, front-seat switches and native completion. The host owns the reservation
+  and extraction operations. Ragdoll v0.1.61 consumes the shared service. The rest of the migration is
+  tracked in [Ragdoll interoperability](RAGDOLL_INTEROP.md).
+
+- **Prioritized main-camera providers and scoped input (2026-11-25).** The C/C++ and Rust SDKs expose
+  owner priority, per-frame fallback and input capture only for the applied provider. Both labs verified
+  two owners, release, unload, faults and the published ragdoll's legacy camera.
+
+- **Injected menu focus order (2026-11-25).** Added controls follow their placement in keyboard traversal
+  on both game builds. Contiguous stock command IDs and existing native navigation remain intact.
+  `tests/game/menu_navigation.py` covers the main menu with three controls after one anchor, wraparound and reload.
+
+- **Story Reset example (2026-11-25).** The optional main-menu action archives the selected profile's story
+  checkpoints and slot companions. Both builds verified profile and Free Ride preservation, rollback on a
+  locked file and the native New Game intro. [Usage and recovery](../mods/examples/story_reset/README.md).
+
+- **Unified ragdoll headwear release (2026-11-21).** The separate port uses a single fitted band for gunfire, vehicle impacts and unforced falls. Version 0.1.35 moves the mounted mesh through the band's slide and starts free motion from its visible world transform and measured velocity. Both labs passed the headwear suite. See the port's journal.
+
+- **Loose-headwear shadow reception (2026-11-22).** Version 0.1.49 applies the native dropped-item receiver policy to every released hat. Both builds verified the loose visual flags, worn visibility and the Phantom's retained ground shadow. [Incident notes](../knowledge/notes/headwear-dark-20261121.md).
+
 - **Railway ragdoll recovery (2026-11-18).** The port uses the carriage's native walkable floor for
   the get-up and the engine's railway exit for a stranded falling passenger. Both labs exercised
   first person, open-air falls and surface recovery. The owner's paused incident was recovered live.
+
+- **Railway passenger motion (2026-11-21).** Physical passengers inherit the signed carrier speed along their
+  own carriage's direction. Their physics pose is temporary for rendering, and their bodies can use the cabin
+  immediately. Both builds compared native acceleration and braking with physics and with the same passenger
+  death handled by the native game. On the tested tram and trailing train carriage, final native speeds
+  differed by at most 0.06 m/s in that run. A subsequent 1.0 tram run took different native route braking states
+  and differed by 0.56 m/s. See `build/ragdoll-dog-shots-0142/`. [Engine notes](../knowledge/notes/dog-physics-20261121.md).
+
+- **Stock dog ragdoll interactions (2026-11-21).** Heavy nonlethal hits use the physical rig and blend back into
+  the native stand animation. Repeat shots produce the native blood effect and blasts act on the segments.
+  Save companions carry the rig pose. Both builds exercised wheel contact, and both archive models floated
+  near the surface in the Little Italy river.
+
+- **Dog muzzle contact and neck limits (2026-11-22).** The port fits the head collider to both stock skins and
+  limits upward extension at both neck joints. Both labs checked muzzle clearance and direct head hits in the
+  prison yard. See `build/dog-head-0143/` and the port journal.
+
+- **Human and dog bullet impulse balance (2026-11-22).** Port 0.1.53 restores the earlier human impulse defaults.
+  Fatal and repeat shots on dogs share their own stronger impulse curve and bounded shotgun budget. Both builds
+  passed the Motel Clark dog fixture and the city comparison on resting human bodies.
+
+- **Station barriers in the shared physics scene (2026-11-22).** The port omits upright pedestrian barriers
+  at scenery import for every simulated body. The native game keeps the platform restrictions. Occupied
+  carriages use their moving geometry without a static duplicate. See `build/shared-barriers-0146/` and the
+  port journal.
+
+- **Elevated-train end panels (2026-11-22).** The trailing `metro` cabin uses solid fixed end panels with the
+  model's openings. Both builds confirmed the new collision geometry and station passage. See
+  `build/rail-panel-0145/`.
 
 - **Ragdoll player distribution (2026-11-18).** Removed the temporary J testing bind for the
   player release. The mod-only ZIP writes to the ragdoll directory. For a clean game, one extraction
@@ -133,7 +226,8 @@ Historical owner PIDs and installed hashes are receipts, not instructions to con
   attribution prevents self-induced knockdowns while preserving independent incoming impacts. Final port
   ECB39D43... passes 43 assertions per build serially and a physical 9 m/s positive-impact check in each.
   Installed in both labs and native-D3D8 Mafia10Fixes; native anatomy/contact/install checks passed.
-  Evidence and limits: docs/RAGDOLL_PORT_REVIEW.md. Rare car hard-stop/get-up outlier remain tracked below.
+  Evidence and limits: docs/RAGDOLL_PORT_REVIEW.md. The owner deprioritized the rare car hard-stop and get-up
+  observations on 2026-11-22.
 
 - **Foreground mouse confinement** (2026-11-08): owner-selected fix for wheel input leaking to background
   windows under the hidden system cursor. Windowed primary windows include the resize frame in their clip;
@@ -1097,6 +1191,35 @@ Historical owner PIDs and installed hashes are receipts, not instructions to con
 The entries in this block retain their investigation dates and explicit fixed/open status. They are not
 all pending work. Current priorities follow under "Next"; STATUS.md records the cumulative handoff.
 
+- **Car explosion occupant handover (2026-11-22, fixed for native seats):** the charred skin
+  binds to its current bones, using the native death pose for new bodies. An existing seated
+  rig carries its pose, motion and seat anchor into the wreck. Both labs passed the front-seat
+  Bolt-Thrower and Masseur Taxi fixtures. The owner accepted the small remaining taxi sill-edge artifact.
+  Port 0.1.51 extends the native handover to bodies landing on a seat. Bodies in the footwell still lack
+  a native seat.
+  See [the handover investigation](../knowledge/notes/car-explosion-live-occupants-20261122.md).
+- **Convertible seat transitions (2026-11-22):** with port 0.1.51 a dead native human frees the seat on
+  physical exit and can claim a free seat after settling on it. The engine reads that seat for explosion and
+  Action. Both labs covered the four combinations on an open Lassiter V16 Roadster. Traffic roster drivers
+  and pedestrian models still use their existing paths. Those paths need native actor ownership before they
+  can participate in these transitions.
+- **Body across a car door (2026-11-22):** port 0.1.52 checks the physical torso along the entry path.
+  The same Action uses the existing physical pull, then seats Tommy once the body is clear. Both labs
+  verified the police Tudor doorway and a body beside the car outside the entry path.
+- **Human animation-to-physics handover (2026-11-22):** port 0.1.55 reads bulk speed from native
+  locomotion, fall and carrier channels. Animated position differences cannot add whole-body speed.
+  Both builds checked consecutive hits during car exit, running, falling and a moving car.
+- **Body across both front seats (2026-11-22):** port 0.1.55 checks the two doorway paths independently
+  of the victim's assigned native seat. Lab replays passed. The owner then reported entering occupied
+  seats through both doors in live play. See the open car-entry issues below.
+- **Dead traffic driver disappears in a car explosion (2026-11-22, fixed):** native pooled traffic
+  frames disappear with the old car. The port keeps the simulated body and uses a charred prop
+  driven at its physical joint positions. The same body serial survived in both labs.
+  See [the traffic case](../knowledge/notes/car-explosion-live-occupants-20261122.md#traffic-drivers).
+- **Frozen silhouette in blast scorch (2026-11-22, fixed):** the loader's native blast bake excludes
+  deformable meshes and reaches nearby dry ground. Both builds verified the static-only geometry and
+  retained the ragdoll through a full traffic-car explosion.
+  See [the scorch investigation](../knowledge/notes/car-explosion-live-occupants-20261122.md#frozen-silhouette-in-the-blast-scorch).
 - **Airport shotgun misses (fixed 2026-11-09):** the capsule terminal mid-hook's entry altered EFLAGS before
   saving them. The native branch rejected living candidates after any capsule registration. Reserving the
   return slot with LEA preserves the flags. Same-save replay went from zero hits with active capsules to
@@ -1106,6 +1229,9 @@ all pending work. Current priorities follow under "Next"; STATUS.md records the 
   sweep results, including world obstacles near moving cars. The dedicated car-hit correction and animated
   proxy fallback remain. Verified drive with zero mod delta on a clear path and real reaction on body contact
   in both builds. Installed and restored the live airport mission in W:/Mafia10Fixes.
+- **Softer car response to loose bodies (2026-11-22):** port 0.1.50 kept solid contacts and reduced
+  upward and angular reaction on the car proxy. The generic grounded-body and moderate truck fixtures
+  passed. Installed live in Mafia10Fixes. The owner is testing their high-speed Thunderbird case.
 - **Sideways pedestrian seed after a crowd strike (fixed 2026-11-09):** overall velocity now comes from
   consecutive samples of the native pedestrian position. Bone animation only contributes relative motion,
   with zero net linear momentum. A 20 cm pose jump no longer seeds a 12 m/s launch. Both builds passed the
@@ -1115,10 +1241,10 @@ all pending work. Current priorities follow under "Next"; STATUS.md records the 
   mod, so the next native blast left him alive and `detector_energy` never armed the car transfer. Living NPCs
   keep native blast reactions. The original script now transfers `forVfor4` with Tommy seated in the 1.0 replay.
   A quiet supported knockdown can hand off to native get-up even while Jolt is awake. Verified in both builds.
-- **Rare ragdoll car hard stop during dodge (owner, 2026-11-08; open):** reported once at low speed. Controlled
+- **Rare ragdoll car hard stop during dodge (owner, 2026-11-08; deprioritized 2026-11-22):** reported once at low speed. Controlled
   free-street dodge/strike did not reproduce it; a separate apparent reproduction was the native curb, confirmed
-  without the mod. New bounded hard-stop telemetry records native speed change, Jolt contribution and nearby
-  pedestrian animation/proxy gap. Preserve the next real incident before choosing a collision policy change.
+  without the mod. Bounded hard-stop telemetry records native speed change, Jolt contribution and nearby
+  pedestrian animation/proxy gap if it recurs.
 - **Get-up root-motion continuity (fixed 2026-11-08):** reproduced nearly four metres of visible displacement
   after a successful one-frame fit. Rebase the native cached TCK trajectory and discard the obsolete fall's
   root-track cross-fade; expanded 20-assertion block passed in both builds. docs/RAGDOLL_PORT_REVIEW.md.
@@ -1142,9 +1268,18 @@ V VR, F fishing, K skateboard, P airplane, C achievements, A the agents themselv
 
 ## Next, by importance
 
+- **Driving telemetry and assistance.** The [trajectory baseline](VEHICLE_PREDICTION.md) covers both builds and
+  measures short-horizon error around acceleration, braking, steering and a vehicle impact. Extend coverage across
+  cars and speeds. For a manual-gear advisor, verify native ratios against real upshifts and downshifts, then compare
+  recommendations offline. For a steering advisor, add road geometry and measure fast cornering and contact cases
+  before exposing a runtime forecast to mods.
+
 The November cumulative update is published. Active follow-up covers the captured allocator hang,
 the local lifetime/read repairs and the explicitly open issues in STATUS.md.
 The original service roadmap below retains its completed markers and longer-term dependencies.
+
+The [ragdoll interoperability audit](RAGDOLL_INTEROP.md) records camera and input adoption in ragdoll 0.1.60.
+It tracks shared vehicle and rail boundaries, hit and pose composition, and per-view visibility.
 
 **The order of work** (the owner, 2026-10-16; one block at a time, each seen in both labs): the functions themselves
 matter, not example mods for them (no "fishing" example for items 15 and 16).
@@ -1607,6 +1742,29 @@ merged, sorted by importance):
 
 ## Known gaps
 
+
+- **Ragdoll test ordering after an in-place load (2026-11-25).** The teleport setup for
+  `getup.same_mission_load_releases_ragdoll` passes on a fresh freeride. After a preceding case and the
+  runner's in-place restore, the teleport reports the requested position while the puppet starts near
+  the saved pose. This reproduced with the previous loader and with the camera SDK update.
+
+- **Ragdoll at the sill and trailing limbs during extraction (2026-11-22):** port 0.1.58 extends
+  the physical grip through the end of a blocked pull while the palms stay within reach. Both builds
+  cleared the Wright Coupe Gangster's front passenger entrance with the body across the seats and
+  either state of the opposite door. A separate passenger-only body was extracted before the
+  original drive-from-passenger choice moved Tommy behind the wheel, also on both builds.
+  The 0.1.57 owner report retained the completed entry and inspection after exit. Its Action-time
+  state remains unknown. Body contact with a moving door remains open. See the loader journal and
+  local `build/ragdoll-cross-seat-0158/` traces.
+  Port 0.1.59 checks the resolved native vehicle before reservation and rechecks the path during
+  the animation and at completion. In both labs a body entering after reservation triggered
+  cancellation and extraction before Tommy completed entry. The paused Falconer incident and
+  replay are recorded in the loader journal and `build/ragdoll-native-entry-0159/`.
+  A 1.0 Wright passenger-to-driver run on 0.1.59 still left a lower leg and foot caught in the
+  bodywork after the grip released. Tommy remained outside. The trace is in the same folder.
+
+- The supplied Mafia 1.0 Community Modpack passed its carjack with all four original ASIs, MML and ragdoll. Investigate the separate external Fusion Fix startup exit on this build. Its ASI exited both with and without the old widescreen plugin, and its full upstream package also exited in a separate 1.0 lab without MML. The MML Fusion Fix port ran in the 1.0 lab.
+
 - **Vehicle skid-model cleanup crash (2026-11-16):** owner PID22132 on validated host A795A2FA...
   faults at native1.0 Game+111AA4 while closing mise19-pauli. Wheel index1 retains a shlaif01.i3d
   model whose vtable is zero; its virtual Release reads address zero. Dump, log and matching binaries
@@ -1762,11 +1920,10 @@ merged, sorted by importance):
   was written. This is a separate failure from the solved 1.0 Jolt destructor access violation. The normal
   game-menu exit has not been shown to reproduce this lab-only observation.
 
-- **Intermittent get-up continuity sample** (2026-11-08): one repeated 1.0 check recorded a 0.721 m
+- **Intermittent get-up continuity sample** (2026-11-08, deprioritized 2026-11-22): one repeated 1.0 check recorded a 0.721 m
   horizontal step; the earlier and final runs passed. A timestamped follow-up trace had a largest step of
-  0.063 m and a correctly fitted native trajectory. The failing run did not retain timestamps/state for that
-  step, so neither sampling delay nor a real intermittent displacement has been established. Preserve a full
-  trace on the next failure; do not claim all get-up discontinuities eliminated. Evidence: build/ragdoll-joints-20261108.
+  0.063 m and a correctly fitted native trajectory. The failing run did not retain timestamps or state for that
+  step. Its cause remains unknown. Evidence: build/ragdoll-joints-20261108.
 - **Native D3D8 screenshot with RTSS** (2026-11-08): the owner's active Mafia10Fixes process continued ticking
   and answering memory queries while MCP screenshot timed out waiting for Present. Native D3D8 capture exists
   in host/screenshot.cpp; the overlay/hook interaction is unconfirmed. Use provided images and memory for the

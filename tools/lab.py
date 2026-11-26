@@ -122,10 +122,20 @@ def sha(path):
     return hashlib.sha256(open(path, 'rb').read()).hexdigest() if os.path.exists(path) else None
 
 
+def host_dir(game):
+    scripts = os.path.join(game, 'scripts')
+    name = 'MafiaModLoader.asi'
+    if os.path.isfile(os.path.join(scripts, name)):
+        return scripts
+    if not os.path.isfile(os.path.join(game, name)) and os.path.isfile(os.path.join(game, 'mml_lab', name + '.scripts.off')):
+        return scripts
+    return game
+
+
 def status(game):
     ijoy, orig = os.path.join(game, 'IJoy.dll'), os.path.join(game, 'IJoy_orig.dll')
     host_in = os.path.exists(orig) and os.path.exists(ijoy) and not filecmp.cmp(ijoy, orig, shallow=False)
-    asi_in = os.path.exists(os.path.join(game, 'MafiaModLoader.asi'))
+    asi_in = os.path.isfile(os.path.join(host_dir(game), 'MafiaModLoader.asi'))
     ual = sha(os.path.join(game, 'dinput8.dll'))
     labs = {}
     if os.path.exists(CFG):
@@ -211,9 +221,11 @@ def loose_json(text):
 def install(game):
     if not os.path.exists(os.path.join(OUT, 'MafiaModLoader.asi')):
         sys.exit('nothing built: cmake --build --preset x86-release')
+    folder = host_dir(game)
+    os.makedirs(folder, exist_ok=True)
     for f in ('MafiaModLoader.asi', 'MafiaModLoader.pdb'):
         if os.path.exists(os.path.join(OUT, f)):
-            shutil.copy2(os.path.join(OUT, f), os.path.join(game, f))
+            shutil.copy2(os.path.join(OUT, f), os.path.join(folder, f))
     mods = os.path.join(OUT, 'mml', 'mods')
     listed = os.path.join(OUT, 'mml', 'build_mods.txt')   # the mods the build defines (CMake writes it at configure)
     if not os.path.exists(listed):
@@ -294,7 +306,8 @@ def mode(game, which):
         sys.exit('the game is running: close it first')
     backup_saves(game)
     ijoy, orig = os.path.join(game, 'IJoy.dll'), os.path.join(game, 'IJoy_orig.dll')
-    asi = os.path.join(game, 'MafiaModLoader.asi')
+    folder = host_dir(game)
+    asi = os.path.join(folder, 'MafiaModLoader.asi')
     if which == 'loader':
         if st['ragdoll_host_in']:
             shutil.copy2(ijoy, keep(game, 'IJoy.ragdoll-host.dll'))
@@ -311,8 +324,10 @@ def mode(game, which):
         install(game)
     elif which == 'ragdoll':
         if os.path.exists(asi):
-            shutil.move(asi, keep(game, 'MafiaModLoader.asi.off'))
-            print('loader out (kept in mml_lab\\MafiaModLoader.asi.off)')
+            name = 'MafiaModLoader.asi.off' if folder == game else 'MafiaModLoader.asi.scripts.off'
+            destination = keep(game, name)
+            shutil.move(asi, destination)
+            print('loader out (kept in %s)' % destination)
         host = keep(game, 'IJoy.ragdoll-host.dll')
         if os.path.exists(host):
             shutil.copy2(host, ijoy)

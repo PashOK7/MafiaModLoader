@@ -349,10 +349,13 @@ pub fn deploy(only: Option<&[String]>, running: bool) -> Result<Deployed, String
         if running {
             d.skipped.push("MafiaModLoader.asi (the game is running: game_close, then deploy again)".into());
         } else {
+            let scripts = game.join("scripts");
+            let host_dir = if scripts.join("MafiaModLoader.asi").is_file() { &scripts } else { &game };
             for f in ["MafiaModLoader.asi", "MafiaModLoader.pdb"] {
                 let src = out.join(f);
-                if src.exists() && put_file(&src, &game.join(f))? {
-                    d.copied.push(game.join(f).display().to_string());
+                let dst = host_dir.join(f);
+                if src.exists() && put_file(&src, &dst)? {
+                    d.copied.push(dst.display().to_string());
                 }
             }
         }

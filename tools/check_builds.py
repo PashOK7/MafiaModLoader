@@ -1408,6 +1408,13 @@ def main(a):
             first = gexe.insn(exe['menuFreeComps']-gexe.base)
             check(first.mnemonic == 'push' and first.op_str == 'esi' and b'\xc3' in gexe.at(exe['menuFreeComps']-gexe.base, 68),
                   f'{name} menuFreeComps frees controls without deleting the screen')
+        for field in ('menuFocusUp', 'menuFocusDown', 'menuFocusPrev', 'menuFocusNext'):
+            address = exe[field]
+            code = gexe.md.disasm(gexe.at(address - gexe.base, 150), address)
+            ret = next((op for op in code if op.mnemonic == 'ret'), None)
+            expected = 8 if exe['m10Tick'] else 4
+            check(ret is not None and ret.op_str == str(expected),
+                  f'{name} {field} returns with ret {expected}')
     print('ALL PASSED' if not fails else f'{fails} FAILED')
     return 1 if fails else 0
 

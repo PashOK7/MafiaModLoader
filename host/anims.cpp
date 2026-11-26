@@ -464,6 +464,41 @@ int HumanAnimReplace(MmlMod *mod, void *human, const char *own, const char *with
     return 1;
 }
 
+int HumanMotionState(void *human, uint32_t flags, MmlHumanMotionState *state) {
+    if (!game::g_exe || !human || !state) return 0;
+    __try {
+        const auto type = game::at<int>(human, game::kActorType);
+        if (state->size < sizeof *state || (type != MML_ACTOR_PLAYER && type != MML_ACTOR_HUMAN)) return 0;
+        const auto &exe = E();
+        const int kind = game::at<int>(human, exe.humanState);
+        *state = {sizeof *state, kind, game::at<int>(human, kAnimPlaying), 0, 0,
+                  game::at<void *>(human, game::kHumanVehicle), {}, {},
+                  game::at<float>(human, game::kHumanFallSpeed)};
+        if (flags & MML_HUMAN_MOTION_VELOCITY) {
+            const V3 move = game::HumanMovementVelocity(human, kind);
+            void *model = game::at<void *>(human, game::kActorFrame);
+            const V3 world = model ? game::FromParentDir(model, move) : move;
+            state->local_velocity = {move.x, move.y, move.z};
+            state->world_velocity = {world.x, world.y, world.z};
+        }
+        if ((flags & MML_HUMAN_MOTION_TRACK) && exe.animTime && exe.humanAnimMachine) {
+            using Time = void(__fastcall *)(void *, void *, int *, int *);
+            reinterpret_cast<Time>(exe.animTime)(static_cast<uint8_t *>(human) + exe.humanAnimMachine, nullptr,
+                                                 &state->time_ms, &state->length_ms);
+        }
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+int HumanClearFallSpeed(void *human) {
+    if (!game::g_exe || !human) return 0;
+    __try {
+        if (!IsPerson(human)) return 0;
+        game::at<float>(human, game::kHumanFallSpeed) = 0.f;
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
 int HumanAnimState(void *human, MmlHumanAnim *out) {
     bool ped = out && !IsPerson(human) && PedestrianKnown(human);
     if (!out || (!ped && !IsPerson(human))) return 0;

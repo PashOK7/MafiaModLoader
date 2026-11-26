@@ -193,6 +193,7 @@ struct Live {
     bool seen = false;          // its first tick has run (the items are in)
     std::string name;
     std::vector<Shown> items;   // the mods' items in it
+    std::vector<MenuPlacement> placements;
     bool hasCommand = false;
     int command = 0;            // its next tick's answer
     Page *page = nullptr;
@@ -319,7 +320,7 @@ void AddItems(uintptr_t screen, Live *live) {
             HWARN("menu: control %d of '%s' is of a kind not known: the item '%s' is not added", afterId, reg.menu.c_str(), reg.text);
             continue;
         }
-        // An id between the control's and the next one in use: the keyboard walks a screen by rising id.
+        // Allocate a command ID independently of the row's keyboard placement.
         uint32_t srcId = R32(src + kCtlId), next = 0xFFFFFFFF, highest = 0;
         for (uintptr_t c : controls) {
             uint32_t id = R32(c + kCtlId);
@@ -327,8 +328,6 @@ void AddItems(uintptr_t screen, Live *live) {
             if (id > highest) highest = id;
         }
         uint32_t newId = next - srcId >= 2 ? srcId + 1 : highest + 1;
-        if (newId != srcId + 1)
-            HWARN("menu: '%s' has no free id after %u: the item '%s' gets %u (the keyboard reaches it last)", reg.menu.c_str(), srcId, reg.text, newId);
         // The row's pitch: the distance to the next row under it in the same parent (rows may be closer than their
         // height), else its height.
         uintptr_t parent = R32(src + kCtlParent);
@@ -361,6 +360,7 @@ void AddItems(uintptr_t screen, Live *live) {
         W32(added + kCtlTextId, 0);
         W32(added + kCtlText, reinterpret_cast<uintptr_t>(reg.text));
         live->items.push_back({static_cast<int>(newId), reg.handle});
+        live->placements.push_back({newId, srcId});
         placed[reg.after] = static_cast<int>(newId);
     }
 }
@@ -788,6 +788,11 @@ namespace m10 {
 
 bool Known() { return g_ok; }
 
+const std::vector<MenuPlacement> *Placements(uintptr_t screen) {
+    const auto live = g_live.find(screen);
+    return live != g_live.end() ? &live->second.placements : nullptr;
+}
+
 void Init() {
     const game::ExeBuild &e = E();
     if (!e.m10Tick || !e.menuTop || !e.gameNew) return;
@@ -1083,7 +1088,9 @@ void ResolutionChanged() {
             auto free = [&] { reinterpret_cast<ThisFn>(E().menuFreeComps)(screen, nullptr); };
             if (!Guarded(free)) { W32(screen+kScrFocus,0); BuildPage(p,screen); }
         } else if (std::any_of(live.items.begin(), live.items.end(), [&](const auto &item) { return !Find(screen,item.id); })) {
-            live.items.clear(); AddItems(screen,&live);
+            live.items.clear();
+            live.placements.clear();
+            AddItems(screen, &live);
         }
     }
     W32(E().menuTop,top);

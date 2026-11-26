@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use mml::{EventType, Host};
+use mml::{serde_json, EventType, Frame, Host};
 use serde::{Deserialize, Serialize};
 
 static POSTED: AtomicU32 = AtomicU32::new(0);
@@ -102,6 +102,148 @@ fn load(host: Host) -> Result<(), String> {
     host.command("view_features", "supported scene-view flags through the safe Rust API", move |_| {
         Ok(host.scene_view_features().map_or("null".to_owned(), |f| f.to_string()))
     });
+    #[derive(Deserialize)]
+    struct CameraTest {
+        mode: String,
+        priority: Option<i32>,
+    }
+    host.command_json("camera_provider", "test a prioritized Rust camera provider", move |p: CameraTest| {
+        if p.mode == "off" {
+            return Ok(host.camera_provider_release());
+        }
+        let mode = p.mode;
+        if !["on", "decline", "invalid", "fault"].contains(&mode.as_str()) {
+            return Err("unknown camera fixture mode".to_owned());
+        }
+        let ok = host.camera_provider(p.priority.unwrap_or(20), move |camera| {
+            camera.world[13] = 18.0;
+            match mode.as_str() {
+                "decline" => false,
+                "invalid" => { camera.world[13] = f32::NAN; true }
+                "fault" => panic!("camera provider fixture fault"),
+                _ => true,
+            }
+        });
+        Ok(ok && host.action_slot("Aim X").is_some_and(|action| host.camera_action_capture(action, true)))
+    });
+    let car_phases = Rc::new(Cell::new([0u32; 6]));
+    #[derive(Deserialize)]
+    struct CarTest { mode: String }
+    host.command_json("car_interaction", "observe or veto player car entry", move |p: CarTest| {
+        if p.mode == "state" { return Ok(car_phases.get()); }
+        let phases = car_phases.clone();
+        let reject = p.mode == "veto";
+        if !host.car_interaction_hook(move |event| {
+            let mut counts = phases.get();
+            if let Some(count) = counts.get_mut(event.phase as usize) { *count += 1; }
+            phases.set(counts);
+            reject && event.phase == mml::sys::MML_CAR_ENTRY_RESOLVED as u32
+        }) { return Err("car interaction SDK unavailable".to_owned()); }
+        Ok(car_phases.get())
+    });
+    #[derive(Deserialize)]
+    struct RailwayTest {
+        human: u32, railway: u32, carriage: i32, world: [f32; 3], operation: String,
+    }
+    host.command_json("railway", "exercise the typed railway SDK", move |p: RailwayTest| {
+        let actor = |addr: u32| mml::Actor::from_ptr(addr as usize as *mut _).ok_or("missing actor");
+        let human = actor(p.human)?;
+        let railway = actor(p.railway)?;
+        let [x, y, z] = p.world;
+        let nearest = host.railway_carriage_at(railway, mml::Vec3 { x, y, z });
+        let carriage = host.railway_carriage_frame(railway, p.carriage);
+        let cabin = host.railway_cabin_ray(railway, p.carriage,
+            mml::Vec3 { x: 0.0, y: 0.8, z: 0.0 }, mml::Vec3 { x: 0.0, y: -0.8, z: 0.0 });
+        let changed = match p.operation.as_str() {
+            "board" => host.railway_set_passenger(human, Some((railway, p.carriage))),
+            "leave" => host.railway_set_passenger(human, None),
+            _ => false,
+        };
+        Ok(mml::serde_json::json!({
+            "nearest": nearest, "frame": carriage.map(|(f, _)| f.as_ptr() as usize),
+            "speed": carriage.map(|(_, speed)| speed), "floor": cabin.map(|(point, normal)| [point.y, normal.y]),
+            "changed": changed,
+            "passenger": host.railway_passenger(human).map(|(rail, index)| (rail.as_ptr() as usize, index))
+        }))
+    });
+    #[derive(Deserialize)]
+    struct RoadSeatTest { human: u32, car: u32, operation: String, seat: i32, destination: Option<i32> }
+    host.command_json("road_seat", "exercise native road seat operations", move |p: RoadSeatTest| {
+        let human = mml::Actor::from_ptr(p.human as usize as *mut _).ok_or("missing human")?;
+        let car = mml::Actor::from_ptr(p.car as usize as *mut _).ok_or("missing car")?;
+        let frame = host.actor_frame(human).ok_or("human model unavailable")?;
+        let before = host.frame_world(frame).ok_or("world pose unavailable")?;
+        if p.operation == "probe_motion" {
+            let actor = host.actor_state(human).ok_or("actor state unavailable")?;
+            let person = host.human_motion_state(human, mml::sys::MML_HUMAN_MOTION_TRACK |
+                mml::sys::MML_HUMAN_MOTION_VELOCITY).ok_or("human motion unavailable")?;
+            let world = host.actor_world_position(human).ok_or("actor world position unavailable")?;
+            let native = host.car_dynamics(car).ok_or("car dynamics unavailable")?;
+            let car_frame = host.actor_frame(car).ok_or("car model unavailable")?;
+            let wheels: std::collections::BTreeSet<_> = host.frame_children(car_frame, true).into_iter()
+                .filter_map(|visual| host.car_wheel_index(car, visual)).collect();
+            let step = mml::Vec3 { x: 0.125, y: 0., z: 0. };
+            let spin = mml::Vec3 { x: 0., y: 0.25, z: 0. };
+            if !host.car_add_velocity(car, Some(step), Some(spin)) { return Err("car impulse failed".into()); }
+            let after = host.car_dynamics(car).ok_or("updated car dynamics unavailable")?;
+            if !host.car_add_velocity(car, Some(mml::Vec3 { x: -step.x, ..step }),
+                                     Some(mml::Vec3 { y: -spin.y, ..spin })) {
+                return Err("restoring velocity failed".into());
+            }
+            return Ok(serde_json::json!({
+                "kind": actor.kind, "alive": actor.alive, "clip": person.clip,
+                "world_error": (world.x-before[12]).abs() + (world.y-before[13]).abs() + (world.z-before[14]).abs(),
+                "listed": host.actors(Some(mml::sys::MML_ACTOR_CAR as i32)).contains(&car),
+                "mass": native.mass, "wheels": wheels,
+                "linear": after.velocity.x-native.velocity.x,
+                "angular": after.angular_velocity.y-native.angular_velocity.y
+            }));
+        }
+        let changed = match p.operation.as_str() {
+            "attach" => host.road_seat_attach(human, car, p.seat),
+            "move" => host.road_seat_move(human, car, p.seat, p.destination.ok_or("missing destination")?),
+            "detach" => host.road_seat_detach(human, car),
+            _ => false,
+        };
+        let after = host.frame_world(frame).ok_or("world pose unavailable")?;
+        Ok(serde_json::json!({
+            "changed": changed, "flags": host.road_car_flags(car),
+            "owners": host.road_seats(car).iter().map(|slot| slot.owner as usize).collect::<Vec<_>>(),
+            "seated": host.road_seat_of(human).map(|(car, index)| (car.as_ptr() as usize, index)),
+            "displacement": (12..15).map(|i| (before[i] - after[i]).powi(2)).sum::<f32>().sqrt()
+        }))
+    });
+    let pedestrian_steps = Rc::new(Cell::new(0u32));
+    host.command_json("pedestrian_motion", "independent pedestrian step provider", move |p: CarTest| {
+        if p.mode == "state" { return Ok(pedestrian_steps.get()); }
+        if p.mode == "off" {
+            return host.ped_motion_release().then_some(0).ok_or("release failed".to_owned());
+        }
+        let steps = pedestrian_steps.clone();
+        let ok = host.ped_motion_provider(move |phase, ped| {
+            if phase != mml::PedMotionPhase::StepSweep || !(0x142..=0x149).contains(&ped.animation) { return false; }
+            steps.set(steps.get() + 1);
+            true
+        }, |_| {});
+        ok.then_some(0).ok_or("registration failed".to_owned())
+    });
+    let projectile_impacts = Rc::new(Cell::new(0u32));
+    host.command_json("projectile", "nearer projectile test provider", move |p: CarTest| {
+        if p.mode == "state" { return Ok(projectile_impacts.get()); }
+        let impact_count = projectile_impacts.clone();
+        let fault = p.mode == "fault";
+        let ok = host.projectile_trace(move |segment| {
+            if segment.damage != 7.25 { return None; }
+            assert!(!fault, "projectile test query fault");
+            Some(mml::ProjectileHit { distance: segment.limit * 0.25, kind: 1, object: 0, part: 0 })
+        }, move |_, _| {
+            impact_count.set(impact_count.get() + 1);
+            true
+        }, |_| 0);
+        if !ok { return Err("projectile SDK unavailable".to_owned()); }
+        projectile_impacts.set(0);
+        Ok(0u32)
+    });
     host.subscribe(EventType::RENDER_WORLD,move |ev| {
         if !ev.world() { return; }
         let pending=COLLECT_PENDING.swap(0,Ordering::Relaxed);if pending==0 { return; }
@@ -186,6 +328,71 @@ fn load(host: Host) -> Result<(), String> {
     };
     host.command("live", "the safe layer's checks in a running freeride (twice: the second sees the first's scans)", move |_| {
         Ok(checks::live(host, &live).to_string())
+    });
+
+    let visibility = Rc::new(Cell::new(None::<(Frame, i32, i32)>));
+    let samples = Rc::new(Cell::new([None::<bool>; 4]));
+    let (target, seen) = (visibility.clone(), samples.clone());
+    host.subscribe(EventType::VIEW_WORLD, move |ev| {
+        let Some((frame, a, b)) = target.get() else { return; };
+        let slot = if ev.view() == a { 0 } else if ev.view() == b { 1 } else { return; };
+        let mut values = seen.get();
+        values[slot] = host.frame_is_on(frame);
+        seen.set(values);
+    });
+    for (event, slot) in [(EventType::RENDER_WORLD, 2), (EventType::RENDER_END, 3)] {
+        let (target, seen) = (visibility.clone(), samples.clone());
+        host.subscribe(event, move |_| {
+            let Some((frame, _, _)) = target.get() else { return; };
+            let mut values = seen.get();
+            values[slot] = host.frame_is_on(frame);
+            seen.set(values);
+        });
+    }
+    host.command("frame_visibility", "main and per-view visibility for a live test frame", move |args| {
+        let value: serde_json::Value = serde_json::from_str(args).map_err(|err| err.to_string())?;
+        match value["mode"].as_str() {
+            Some("start") => {
+                let addr = value["frame"].as_u64().ok_or("expected frame address")?;
+                let frame = Frame::from_ptr(addr as usize as *mut _).ok_or("expected live frame")?;
+                if host.frame_is_on(frame) != Some(true) { return Err("frame starts hidden".into()); }
+                let pose = host.frame_local_pose(frame).ok_or("expected local pose")?;
+                let parent = host.frame_parent(frame).ok_or("frame has no parent")?;
+                let info = host.frame_info(frame).ok_or("frame metadata unavailable")?;
+                let rotation = host.frame_quat_from_matrix(&[
+                    1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+                ]).ok_or("native matrix conversion unavailable")?;
+                if !info.name.to_ascii_lowercase().ends_with("neck") ||
+                   host.frame_find_child(parent, "neck") != Some(frame) ||
+                   !host.frame_children(parent, false).contains(&frame) || (rotation[0].abs() - 1.).abs() > 1e-5 ||
+                   !host.frame_local_scale(frame, pose.scale) ||
+                   !host.frame_pose_batch(parent, &[mml::FramePoseWrite {
+                       frame, position: Some(&pose.pos), rotation: Some(&pose.rotation),
+                   }]) {
+                    return Err("frame tree and batch round trip failed".into());
+                }
+                if !host.frame_local_write(frame, Some(pose.pos), Some(pose.rotation)) ||
+                   !host.frame_refresh(frame, false) || !host.frame_set_on(frame, true) {
+                    return Err("frame pose round trip failed".into());
+                }
+                let a = host.scene_view(160, 120, |_| true).ok_or("view A")?;
+                let b = host.scene_view(160, 120, |_| true).ok_or("view B")?;
+                visibility.set(Some((frame, a, b)));
+                samples.set([None; 4]);
+                if !host.frame_view_on(frame, a, Some(false)) || !host.frame_view_on(frame, b, Some(true)) ||
+                   !host.frame_view_on(frame, 0, Some(false)) {
+                    return Err("visibility registration failed".into());
+                }
+            }
+            Some("release") => {
+                let (frame, a, _) = visibility.get().ok_or("no test frame")?;
+                samples.set([None; 4]);
+                host.scene_view_remove(a);
+                if !host.frame_view_on(frame, 0, None) { return Err("visibility release failed".into()); }
+            }
+            _ => {}
+        }
+        serde_json::to_string(&samples.get()).map_err(|err| err.to_string())
     });
 
     // a scene view and a pass that sees it (the bridge on: a mod with "gfx": true started with the game)

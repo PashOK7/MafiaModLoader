@@ -232,7 +232,7 @@ class Game:
             raise RuntimeError('no profile for %s: --profile %s=<number or name> (or mml.config.json "test_profiles")'
                                % (self.build, self.build))
         self.tool('game_launch', profile=self.profile, go='freeride', kind=kind, police=0, pedestrians=0, traffic=0,
-                  wait_s=120)
+                  fullscreen=False, wait_s=120)
         log = '\n'.join(self.call('log.tail', lines=60))
         if 'will not use the police density' in log:
             raise RuntimeError('profile %s of %s never opened the freeride\'s settings: the game ignores police 0 '

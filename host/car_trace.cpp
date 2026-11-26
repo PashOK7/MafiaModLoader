@@ -20,8 +20,8 @@ struct Sample {
     const void *car;
     int ms, gear, wheelCount;
     unsigned flags;
-    float rpm, physicsStep, accelerator, brake;
-    V3 pos, up;
+    float rpm, physicsStep, accelerator, brake, steerAngle;
+    V3 pos, forward, up;
     CarTraceMotion before, native, after;
     Wheel wheels[6];
 };
@@ -69,7 +69,9 @@ void NativeDetails(Sample &s) {
     __try {
         game::Car car(g_car);
         s.pos = car.Position();
+        s.forward = car.Forward();
         s.up = car.Up();
+        s.steerAngle = car.SteerAngle();
         s.gear = car.Gear();
         s.rpm = car.Rpm();
         s.flags = car.Flags();
@@ -109,7 +111,8 @@ bool Save(const char *reason) {
         for (int k = 0; k < s.wheelCount; ++k)
             wheels.push_back({s.wheels[k].load, s.wheels[k].compression, s.wheels[k].flags});
         samples.push_back({{"tick", s.tick}, {"ms_ago", last.time - s.time}, {"mission_step_ms", s.ms},
-            {"position_after_native", Vec(s.pos)}, {"up_after_native", Vec(s.up)}, {"rpm", s.rpm}, {"gear", s.gear},
+            {"position_after_native", Vec(s.pos)}, {"forward_after_native", Vec(s.forward)},
+            {"up_after_native", Vec(s.up)}, {"steering_angle_rad", s.steerAngle}, {"rpm", s.rpm}, {"gear", s.gear},
             {"flags", s.flags}, {"vehicle_step_s", s.physicsStep}, {"accelerator", s.accelerator}, {"brake", s.brake},
             {"before_native", MotionJson(s.before)}, {"after_native", MotionJson(s.native)},
             {"after_tick", MotionJson(s.after)}, {"wheels_load_n_compression_m_flags", std::move(wheels)}});

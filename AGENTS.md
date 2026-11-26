@@ -50,6 +50,10 @@ alone does not configure the `mafia` server in Codex.
   that copy, unless they explicitly say otherwise.** Check the exact folder and current PID first. Never close
   an unrelated game. `game_status` lists every lab's game. The labs' saves are the agent's to use (the user keeps a backup; 1.2's and
   1.0's saves are the same format: one save may be copied to test both labs).
+- **Standing permission for the owner's game (2026-11-22).** Install local project updates into the owner's
+  configured game copy (currently Mafia10Fixes) without asking for confirmation, including while it is running.
+  Use hot reload when supported. Check the folder and PID, back up the replaced files and verify the loaded
+  version. Deploy the checked build as part of the fix unless the owner explicitly tells you to hold it.
 - **Builds: what the work is for says where it is tested.** The loader, the SDK (`mml.h`, `game_build.h`,
   `game.h`), the MCP server and every shipped mod (`mods/core`, `mods/examples`) are for both builds, 1.2 and 1.0;
   a mod is for the builds its `mod.json` names in `"builds"` (absent: both). Work for both builds is seen working in

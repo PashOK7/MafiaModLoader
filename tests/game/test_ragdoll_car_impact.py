@@ -1,5 +1,6 @@
 """A native car hit supplies no canned velocity and uses its real collider."""
 import math
+import re
 import time
 
 
@@ -48,18 +49,40 @@ def test_hidden_truck_physically_hits_body(g):
     g.call('human.hit', actor=actor, type=0, dir=[0,0,0], damage=1000)
     g.sleep(2500)
     body = next(b for b in g.call('ragdoll.state')['ragdolls'] if b['actor'] == actor)
-    g.tool('teleport', actor=car, to=[body['pelvis'][0],ground+.1,body['pelvis'][2]-5], dir=[0,0,1])
+    assert body['fastest_part'] < 1, body
+    x, _, z = body['chest']
+    approach = [x, 0, z - 5]
+    approach[1] = g.call('world.ground', at=approach)['height'] + .1
+    g.tool('teleport', actor=car, to=approach, dir=[0, 0, 1])
     g.sleep(150)
-    g.call('vehicle.move', car=car, velocity=[0,0,6], ms=1500)
-    contact = False
-    distance = fastest = 0
-    for _ in range(24):
-        time.sleep(.045)
-        report = g.call('ragdoll.inspect', actor=actor)
-        current = next(b for b in g.call('ragdoll.state')['ragdolls'] if b['actor'] == actor)
-        contact |= ('car ' + car[2:].lstrip('0').lower()) in str(report).lower()
-        distance = max(distance, math.dist(current['pelvis'], body['pelvis']))
-        fastest = max(fastest, current['fastest_part'])
-    g.check('true truck/body contacts supply the physical impact', contact, {'distance':distance,'speed':fastest})
-    g.check('the mesh collision moves the body without a native living-hit event', distance > .5 and fastest > 1,
-            {'distance':distance,'speed':fastest})
+    seq = g.latest()
+    contacts = set()
+    distance = fastest = travel = 0
+    # The overlap diagnostic samples the current pose. Slow the simulation so a short impact
+    # cannot fit between the diagnostic calls, and use travel to bound the observation window.
+    g.call('state.time', scale=.5)
+    try:
+        start = g.call('vehicle.body', car=car)['pos']
+        g.call('vehicle.move', car=car, velocity=[0, 0, 9], ms=5000)
+        deadline = time.monotonic() + 4.5
+        while time.monotonic() < deadline and travel < 8:
+            report = g.call('ragdoll.inspect', actor=actor)
+            contacts.update(int(part) for ptr, part in
+                            re.findall(r'\bcar (?:0x)?([0-9a-f]+) part (-?[0-9]+)\b', str(report), re.I)
+                            if int(ptr, 16) == int(car, 16))
+            current = next(b for b in g.call('ragdoll.state')['ragdolls'] if b['actor'] == actor)
+            distance = max(distance, *(math.dist(current[part], body[part]) for part in ('pelvis', 'chest', 'head')))
+            fastest = max(fastest, current['fastest_part'])
+            travel = math.dist(g.call('vehicle.body', car=car)['pos'], start)
+            if contacts and distance > .25 and fastest > 2:
+                break
+    finally:
+        g.call('vehicle.move', car=car, ms=0)
+        g.call('state.time', scale=1)
+    hits = g.call('events.since', seq=seq, types='HUMAN_HIT')['events']
+    native_hit = any(hit.get('actor') == actor and hit['data'].get('hit_type') == 8 for hit in hits)
+    result = {'distance': distance, 'speed': fastest, 'travel': travel,
+              'contact_parts': sorted(contacts), 'native_hit': native_hit}
+    g.check('true truck/body contacts supply the physical impact', bool(contacts), result)
+    g.check('the mesh collision moves the body without a native living-hit event',
+            distance > .25 and fastest > 2 and not native_hit, result)

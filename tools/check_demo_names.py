@@ -60,6 +60,7 @@ def public(name):
     last = name.split('::')[-1]
     cls = name.split('::')[0] if '::' in name else ''
     return (last.startswith('operator') or name.startswith(('CBase', 'CMediaType', 'CRendererInputPin', 'CPosPassThru'))
+            or name == '_aligned_free'  # Windows UCRT, declared in corecrt_malloc.h
             or cls in ('CTextureRenderer', 'CBaseRenderer', 'CBaseVideoRenderer')
             or last in ('CheckMediaType', 'DoRenderSample', 'SetMediaType', 'OnStartStreaming', 'OnStopStreaming'))
 

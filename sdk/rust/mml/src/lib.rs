@@ -460,6 +460,25 @@ impl<'a> Event<'a> {
     pub fn item(&self) -> Option<&'a ItemChange> {
         if later!(self, item) { unsafe { self.0.item.as_ref() } } else { None }
     }
+    /// The native roster model before a transport death or a driver clone handover.
+    pub fn transport_occupant(&self) -> Option<TransportOccupant> {
+        if !later!(self, transport_occupant) || self.0.transport_occupant.is_null() { return None; }
+        let p = self.0.transport_occupant;
+        let size = unsafe { p.cast::<u32>().read() } as usize;
+        if size < core::mem::offset_of!(TransportOccupant, shot_id) { return None; }
+        unsafe {
+            let mut snapshot: TransportOccupant = core::mem::zeroed();
+            core::ptr::copy_nonoverlapping(p.cast::<u8>(), (&mut snapshot as *mut TransportOccupant).cast(),
+                size.min(core::mem::size_of::<TransportOccupant>()));
+            Some(snapshot)
+        }
+    }
+    pub fn transport_shot(&self) -> Option<&'a TransportShot> {
+        if later!(self, transport_shot) { unsafe { self.0.transport_shot.as_ref() } } else { None }
+    }
+    pub fn dog_hit(&self) -> Option<&'a DogHit> {
+        if later!(self, dog_hit) { unsafe { self.0.dog_hit.as_ref() } } else { None }
+    }
     /// GAME_SAVING, GAME_LOADED: the save's slot (-1 a new game) and profile
     pub fn slot(&self) -> Option<(i32, i32)> {
         if later!(self, profile) { Some((self.0.slot, self.0.profile)) } else { None }
@@ -529,7 +548,17 @@ unsafe extern "C-unwind" fn on_mid<F: Fn(&mut MidContext)>(c: *mut sys::MmlMidCo
     guard("a hook in the middle of a function", || (*(user as *const F))(&mut *c))
 }
 unsafe extern "C-unwind" fn on_event<F: Fn(Event)>(ev: *const sys::MmlEvent, user: *mut c_void) {
-    guard("an event handler", || (*(user as *const F))(Event(&*ev)))
+    guard("an event handler", || {
+        let size = ev.cast::<u32>().read() as usize;
+        if size >= core::mem::size_of::<sys::MmlEvent>() {
+            (*(user as *const F))(Event(&*ev));
+        } else if size >= core::mem::offset_of!(sys::MmlEvent, scene) {
+            // Older hosts allocate only the prefix. Initialize the missing fields before borrowing it.
+            let mut event: sys::MmlEvent = core::mem::zeroed();
+            core::ptr::copy_nonoverlapping(ev.cast::<u8>(), (&mut event as *mut sys::MmlEvent).cast(), size);
+            (*(user as *const F))(Event(&event));
+        }
+    })
 }
 unsafe extern "C-unwind" fn on_command<F: Fn(&str) -> Result<String, String>>(
     args: *const c_char,
@@ -767,7 +796,9 @@ impl Host {
     // ---- events, commands
     pub fn subscribe<F: Fn(Event) + 'static>(&self, kind: EventType, f: F) -> bool {
         let user = keep(f);
-        unsafe { f!(self, subscribe)(self.module, kind, as_c!(on_event::<F>, *const sys::MmlEvent, *mut c_void), user) != 0 }
+        let ok = unsafe { f!(self, subscribe)(self.module, kind, as_c!(on_event::<F>, *const sys::MmlEvent, *mut c_void), user) != 0 };
+        if !ok { release(user); }
+        ok
     }
     /// A command, called over the bridge (and MCP) as "<mod id>.<name>": `args` JSON text (an object, or "null"),
     /// Ok the reply as JSON text, Err an error message.
@@ -1192,11 +1223,13 @@ pub mod media;
 pub mod people;
 pub mod world;
 
-pub use control::{VehicleBody, VehicleStep};
+pub use control::{CarDynamics, CarInteraction, RailwayMotionState, RoadSeat, TransportOccupant, TransportShot, VehicleBody, VehicleStep};
 pub use data::{Model, ModelMesh, Progress, Stats};
 pub use gfx::{AtmosphereSettings, AtmosphereState, GeomCapture, GfxFrame, MeshPiece, ShaderRule, ViewCamera};
 pub use media::{Marker, MenuControl, SoundState};
-pub use people::{ActorScale, Bone, Capsule, DrawShape, HumanAnim, ItemDef, Pedestrian, SkinBone, SkinLod, SkinMesh};
+pub use people::{ActorScale, ActorState, Bone, Capsule, DogHit, DogState, DrawShape, FrameInfo, FrameLocalPose,
+    FramePoseWrite, HumanAnim, HumanMotionState, ItemDef, PedCarImpact, Pedestrian, PedestrianState,
+    PedMotion, PedMotionPhase, ProjectileHit, ProjectileSegment, SkinBone, SkinLod, SkinMesh};
 pub use world::{Exhaust, Light, Particle, ParticleDef, Shape, Water, WebNode};
 
 /// The `windows` crate this one is built with (feature "windows"): the typed Direct3D 11 and 9 interfaces.

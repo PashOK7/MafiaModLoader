@@ -104,13 +104,10 @@ void WriteSlot(int slot, float held, float pressed) {
 // ---- what mods keep from the game (mml.h key_capture, action_capture): a key's bit cleared in LS3D's keyboard
 // state after mods have read it, an action's slots written 0 after the update (and after the agents' holds) with
 // what the player did kept for mods. Each is held by the mods that asked (counted), let go at their unload.
-struct Capture { MmlMod *mod; bool key; int code; };
+struct Capture { MmlMod *mod; bool key; int code; bool camera = false; };
 std::vector<Capture> g_captures;
 std::vector<float> g_realHeld, g_realPressed;   // the captured slots' values before they were written 0
-bool Captured(bool key, int code) {
-    for (const Capture &c : g_captures) if (c.key == key && c.code == code) return true;
-    return false;
-}
+std::vector<uint8_t> g_sampledCaptures;
 
 void __fastcall UpdateHook(uintptr_t controls, void *edx, int flag) {
     JoyBeforeControls();   // (a joystick plugged in: the game's opened again before it is read)
@@ -131,12 +128,17 @@ void __fastcall UpdateHook(uintptr_t controls, void *edx, int flag) {
         i++;
     }
     int n = SlotCount();
+    g_sampledCaptures.clear();
     if (!g_captures.empty() && n > 0) {
-        g_realHeld.assign(n, 0.0f);
-        g_realPressed.assign(n, 0.0f);
+        g_sampledCaptures.resize(n, 0);
+        g_realHeld.resize(n);
+        g_realPressed.resize(n);
         uint32_t held = Rd(controls + game::Exe().controlsHeld), pressed = Rd(controls + game::Exe().controlsPressed);
         for (const Capture &c : g_captures) {
-            if (c.key || c.code < 0 || c.code >= n) continue;
+            if (c.key || c.code < 0 || c.code >= n || g_sampledCaptures[c.code] ||
+                (c.camera && !CameraProviderActive(c.mod))) continue;
+            g_sampledCaptures[c.code] = 1;
+            g_realHeld[c.code] = g_realPressed[c.code] = 0;
             MemRead(held + 4 * c.code, &g_realHeld[c.code], 4);
             MemRead(pressed + 4 * c.code, &g_realPressed[c.code], 4);
             WriteSlot(c.code, 0.0f, 0.0f);
@@ -667,7 +669,8 @@ static void SlotGroup(int slot, int *first, int *count) {
 
 // One slot's value as the game got it (a captured slot: what the player gave, before the game was handed 0).
 static float SlotValue(int slot, bool pressed) {
-    if (Captured(false, slot) && slot < static_cast<int>(g_realHeld.size())) return pressed ? g_realPressed[slot] : g_realHeld[slot];
+    if (slot < static_cast<int>(g_sampledCaptures.size()) && g_sampledCaptures[slot])
+        return pressed ? g_realPressed[slot] : g_realHeld[slot];
     float v = 0.0f;
     MemRead(Rd(game::Exe().controls + (pressed ? game::Exe().controlsPressed : game::Exe().controlsHeld)) + 4 * slot, &v, 4);
     return v;
@@ -700,24 +703,34 @@ bool KeyCapture(MmlMod *mod, int key, bool on) {
 // game takes the two as one action: on foot either at 0.25 or more; driving (Accelerate, Brake, Clutch, the
 // steering) the primary while it is not 0, ramped by the car, else the secondary once it has moved 0.5 from where it
 // was, not ramped (a joystick's axis) (knowledge/notes/game.md, "The controls").
-bool ActionCapture(MmlMod *mod, int slot, bool on) {
+bool ActionCapture(MmlMod *mod, int slot, bool on, bool camera) {
     if (!ActionsKnown() || slot < 0 || slot >= SlotCount()) return false;
     int first = slot, count = 1;
     SlotGroup(slot, &first, &count);
     for (int k = first; k < first + count && k < SlotCount(); k++) {
-        auto it = std::find_if(g_captures.begin(), g_captures.end(), [&](const Capture &c) { return c.mod == mod && !c.key && c.code == k; });
-        if (on && it == g_captures.end()) g_captures.push_back({mod, false, k});
+        auto it = std::find_if(g_captures.begin(), g_captures.end(), [&](const Capture &c) {
+            return c.mod == mod && !c.key && c.code == k && c.camera == camera;
+        });
+        if (on && it == g_captures.end()) g_captures.push_back({mod, false, k, camera});
         if (!on && it != g_captures.end()) g_captures.erase(it);
     }
     return true;
+}
+void CameraCapturesRemove(MmlMod *mod) {
+    g_captures.erase(std::remove_if(g_captures.begin(), g_captures.end(), [&](const Capture &c) {
+        return c.mod == mod && c.camera;
+    }), g_captures.end());
 }
 void CapturesRemove(MmlMod *mod) {
     g_captures.erase(std::remove_if(g_captures.begin(), g_captures.end(), [&](const Capture &c) { return c.mod == mod; }), g_captures.end());
 }
 json CapturesJson() {
     json out = json::array();
-    for (const Capture &c : g_captures)
-        out.push_back({{"by", c.mod == kLoaderOwner ? "loader" : c.mod ? ModIdOf(c.mod) : "bridge"}, {c.key ? "key" : "slot", c.code}});
+    for (const Capture &c : g_captures) {
+        json entry = {{"by", c.mod == kLoaderOwner ? "loader" : c.mod ? ModIdOf(c.mod) : "bridge"}, {c.key ? "key" : "slot", c.code}};
+        if (c.camera) entry["camera_active"] = CameraProviderActive(c.mod);
+        out.push_back(std::move(entry));
+    }
     return out;
 }
 

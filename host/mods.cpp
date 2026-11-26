@@ -262,6 +262,21 @@ int H_CodePatch(MmlMod *m, uintptr_t at, const void *expect, const void *bytes, 
 }
 int H_Subscribe(MmlMod *m, MmlEventType type, MmlEventFn fn, void *user) {
     if (!Alive(m) || !fn || type <= 0 || type >= MML_EVENT_COUNT_) return 0;
+    if (type == MML_EVENT_DOG_HIT) {
+        std::string error;
+        if (!EnsureDogHooks(&error)) {
+            Log(MML_LOG_WARN, Who(m), "dog subscribe: %s", error.c_str());
+            return 0;
+        }
+    }
+    if (type == MML_EVENT_TRANSPORT_OCCUPANT_KILL || type == MML_EVENT_TRAFFIC_DRIVER_CLONE ||
+        type == MML_EVENT_TRANSPORT_SHOT) {
+        std::string error;
+        if (!EnsureTransportHook(type, &error)) {
+            Log(MML_LOG_WARN, Who(m), "transport subscribe: %s", error.c_str());
+            return 0;
+        }
+    }
     g_subs.push_back(Sub{m, type, fn, user});
     return 1;
 }
@@ -489,6 +504,8 @@ int H_HumanSkeleton(MmlMod *m, void *human, MmlBone *out, int max) {
 int H_BoneSet(MmlMod *m, void *frame, const float *rot, const float *pos) { return Alive(m) ? BoneSet(frame, rot, pos) : 0; }
 void *H_HumanPlayer(MmlMod *m) { return Alive(m) ? HumanPlayer() : nullptr; }
 int H_CameraOverride(MmlMod *m, MmlViewFn fn, void *user) { return Alive(m) ? CameraOverride(m, fn, user) : 0; }
+int H_CameraProvider(MmlMod *m, int priority, MmlViewFn fn, void *user) { return Alive(m) ? CameraProvider(m, priority, fn, user) : 0; }
+int H_CameraActionCapture(MmlMod *m, int slot, int on) { return Alive(m) ? CameraActionCapture(m, slot, on != 0) : 0; }
 int H_CameraProject(MmlMod *m, const float w[3], float s[3]) { return Alive(m) && w && s ? RenderProject(w, s) : 0; }
 int H_CameraRay(MmlMod *m, float x, float y, float o[3], float d[3]) { return Alive(m) && o && d ? RenderRay(x, y, o, d) : 0; }
 int H_WorldRay(MmlMod *m, const float f[3], const float t[3], uint32_t what, void *ignore, MmlHit *hit) {
@@ -871,13 +888,14 @@ int H_DrawWorld(MmlMod *m, const MmlDrawShape *shape) {
 }
 int H_PedestriansList(MmlMod *m, MmlPedestrian *out, int max) {
     if (!Alive(m)) return 0;
-    std::vector<MmlPedestrian> v;
+    int count = 0;
     for (void *e : PedestrianElements()) {
         MmlPedestrian p{};
-        if (PedestrianRead(e, &p)) v.push_back(p);
+        if (!PedestrianRead(e, &p)) continue;
+        if (out && count < max) out[count] = p;
+        ++count;
     }
-    for (int i = 0; out && i < max && i < static_cast<int>(v.size()); i++) out[i] = v[i];
-    return static_cast<int>(v.size());
+    return count;
 }
 int H_WorldShapes(MmlMod *m, const float lo[3], const float hi[3], uint32_t what, MmlShape *out, int max) {
     return Alive(m) && lo && hi ? WorldShapes(lo, hi, what, out, out ? max : 0) : 0;
@@ -1076,11 +1094,14 @@ bool UnloadMod(ModEntry *e, const char *why) {
     GameCameraModGone(m);
     SoundModGone(m);
     ControlModGone(m);
+    CarInteractionModGone(m);
     InteractModGone(m);
     HudModGone(m);
     StateModGone(m);
     AnimsModGone(m);
     HitsModGone(m);
+    DogModGone(m);
+    PedMotionModGone(m);
     FrameLifeModGone(m);
     DrawWorldModGone(m);
     ScaleModGone(m);
@@ -1420,6 +1441,45 @@ void ModsInit() {
     g_host.bone_set = H_BoneSet;
     g_host.human_player = H_HumanPlayer;
     g_host.camera_override = H_CameraOverride;
+    g_host.camera_provider = H_CameraProvider;
+    g_host.camera_action_capture = H_CameraActionCapture;
+    g_host.car_interaction_hook = [](MmlMod *m, MmlCarInteractionFn fn, void *user) -> int {
+        return Alive(m) && CarInteractionHook(m, fn, user);
+    };
+    g_host.car_entry_can = [](MmlMod *m, void *human, void *car, int seat) -> int {
+        return Alive(m) && CarEntryCan(human, car, seat);
+    };
+    g_host.car_entry_resume = [](MmlMod *m, void *human, void *car, int seat, int alternate) -> int {
+        return Alive(m) && CarEntryResume(human, car, seat, alternate);
+    };
+    g_host.car_pull_occupant = [](MmlMod *m, void *human, void *car, int seat) -> int {
+        return Alive(m) && CarPullOccupant(human, car, seat);
+    };
+    g_host.car_entry_reserved = [](MmlMod *m, void *human, void *car, int seat) -> int {
+        return Alive(m) && CarEntryReserved(human, car, seat);
+    };
+    g_host.car_entry_cancel = [](MmlMod *m, void *human, void *car, int seat) -> int {
+        return Alive(m) && CarEntryCancel(human, car, seat);
+    };
+    g_host.transport_occupant_flags = [](MmlMod *m, const MmlTransportOccupant *occupant) -> uint32_t {
+        return Alive(m) ? TransportOccupantFlags(occupant) : 0;
+    };
+    g_host.railway_carriage_at = [](MmlMod *m, void *railway, const MmlVec3 *world) {
+        return Alive(m) ? RailwayCarriageAt(railway, world) : -1;
+    };
+    g_host.railway_carriage_frame = [](MmlMod *m, void *railway, int carriage, float *speed) {
+        return Alive(m) ? RailwayCarriageFrame(railway, carriage, speed) : nullptr;
+    };
+    g_host.railway_cabin_ray = [](MmlMod *m, void *railway, int carriage, const MmlVec3 *from, const MmlVec3 *to,
+                               MmlVec3 *point, MmlVec3 *normal) {
+        return Alive(m) ? RailwayCabinRay(railway, carriage, from, to, point, normal) : 0;
+    };
+    g_host.railway_passenger = [](MmlMod *m, void *human, int *carriage) {
+        return Alive(m) ? RailwayPassenger(human, carriage) : nullptr;
+    };
+    g_host.railway_set_passenger = [](MmlMod *m, void *human, void *railway, int carriage) {
+        return Alive(m) ? RailwaySetPassenger(human, railway, carriage) : 0;
+    };
     g_host.camera_project = H_CameraProject;
     g_host.camera_ray = H_CameraRay;
     g_host.world_ray = H_WorldRay;
@@ -1542,6 +1602,120 @@ void ModsInit() {
     g_host.human_hit = H_HumanHit;
     g_host.pedestrians_list = H_PedestriansList;
     g_host.bullet_shape = H_BulletShape;
+    g_host.projectile_trace = [](MmlMod *m, const MmlProjectileProvider *provider, void *user) -> int {
+        if (!Alive(m)) return 0;
+        std::string error;
+        if (ProjectileTrace(m, provider, user, &error)) return 1;
+        Log(MML_LOG_WARN, Who(m), "projectile_trace: %s", error.c_str());
+        return 0;
+    };
+    g_host.dog_ai_filter = [](MmlMod *m, MmlDogAiFn filter, void *user) -> int {
+        if (!Alive(m)) return 0;
+        std::string error;
+        if (DogAiFilter(m, filter, user, &error)) return 1;
+        Log(MML_LOG_WARN, Who(m), "dog_ai_filter: %s", error.c_str());
+        return 0;
+    };
+    g_host.dog_state = [](MmlMod *m, void *actor, MmlDogState *state) -> int {
+        return Alive(m) && DogState(actor, state);
+    };
+    g_host.dog_place = [](MmlMod *m, void *actor, const MmlVec3 *position, const MmlVec3 *facing) -> int {
+        return Alive(m) && DogPlace(actor, position, facing);
+    };
+    g_host.dog_resume = [](MmlMod *m, void *actor) -> int { return Alive(m) && DogResume(actor); };
+    g_host.dog_bullet_hit = [](MmlMod *m, void *actor, const MmlVec3 *origin, const MmlVec3 *direction,
+                               float damage, void *attacker) -> int {
+        return Alive(m) && DogBulletHit(actor, origin, direction, damage, attacker);
+    };
+    g_host.blood_impact = [](MmlMod *m, const MmlVec3 *position, const MmlVec3 *velocity, float amount) -> int {
+        return Alive(m) && BloodImpact(position, velocity, amount);
+    };
+    g_host.frame_parent = [](MmlMod *m, void *frame) { return Alive(m) ? FrameParent(frame) : nullptr; };
+    g_host.frame_local_pose = [](MmlMod *m, void *frame, MmlFrameLocalPose *pose) -> int {
+        return Alive(m) && FrameLocalPose(frame, pose);
+    };
+    g_host.frame_local_write = [](MmlMod *m, void *frame, const MmlVec3 *position, const float *rotation) -> int {
+        return Alive(m) && FrameLocalWrite(frame, position, rotation);
+    };
+    g_host.frame_refresh = [](MmlMod *m, void *frame, int changed) -> int { return Alive(m) && FrameRefresh(frame, changed != 0); };
+    g_host.frame_is_on = [](MmlMod *m, void *frame) { return Alive(m) ? FrameIsOn(frame) : -1; };
+    g_host.frame_set_on = [](MmlMod *m, void *frame, int on) -> int { return Alive(m) && FrameSetOn(frame, on != 0); };
+    g_host.road_car_flags = [](MmlMod *m, void *car) -> uint32_t { return Alive(m) ? RoadCarFlags(car) : 0; };
+    g_host.road_seats = [](MmlMod *m, void *car, MmlRoadSeat *out, int capacity) -> int {
+        return Alive(m) ? RoadSeats(car, out, capacity) : 0;
+    };
+    g_host.road_seat_of = [](MmlMod *m, void *human, int *seat) -> void * {
+        return Alive(m) ? RoadSeatOf(human, seat) : nullptr;
+    };
+    g_host.road_seat_attach = [](MmlMod *m, void *human, void *car, int seat) -> int {
+        return Alive(m) && RoadSeatAttach(human, car, seat);
+    };
+    g_host.road_seat_move = [](MmlMod *m, void *human, void *car, int source, int destination) -> int {
+        return Alive(m) && RoadSeatMove(human, car, source, destination);
+    };
+    g_host.road_seat_detach = [](MmlMod *m, void *human, void *car) -> int { return Alive(m) && RoadSeatDetach(human, car); };
+    g_host.actor_sync_frame_position = [](MmlMod *m, void *actor, const MmlVec3 *world) -> int {
+        return Alive(m) && ActorSyncFramePosition(actor, world);
+    };
+    g_host.frame_info = [](MmlMod *m, void *frame, MmlFrameInfo *info) -> int { return Alive(m) && FrameInfo(frame, info); };
+    g_host.frame_find_child = [](MmlMod *m, void *frame, const char *name) -> void * {
+        return Alive(m) ? FrameFindChild(frame, name) : nullptr;
+    };
+    g_host.frame_children = [](MmlMod *m, void *frame, int descendants, void **out, int capacity) -> int {
+        return Alive(m) ? FrameChildren(frame, descendants != 0, out, capacity) : 0;
+    };
+    g_host.frame_local_scale = [](MmlMod *m, void *frame, const MmlVec3 *scale) -> int {
+        return Alive(m) && FrameLocalScale(frame, scale);
+    };
+    g_host.frame_quat_from_matrix = [](MmlMod *m, const float *matrix, float *quat) -> int {
+        return Alive(m) && FrameQuatFromMatrix(matrix, quat);
+    };
+    g_host.frame_pose_batch = [](MmlMod *m, void *root, const MmlFramePoseWrite *writes, int count) -> int {
+        return Alive(m) && FramePoseBatch(root, writes, count);
+    };
+    g_host.actor_state = [](MmlMod *m, void *actor, MmlActorState *state) -> int { return Alive(m) && ActorState(actor, state); };
+    g_host.actor_world_position = [](MmlMod *m, void *actor, MmlVec3 *world) -> int { return Alive(m) && ActorWorldPosition(actor, world); };
+    g_host.human_motion_state = [](MmlMod *m, void *human, uint32_t flags, MmlHumanMotionState *state) -> int {
+        return Alive(m) && HumanMotionState(human, flags, state);
+    };
+    g_host.human_clear_fall_speed = [](MmlMod *m, void *human) -> int { return Alive(m) && HumanClearFallSpeed(human); };
+    g_host.pedestrian_state = [](MmlMod *m, void *element, MmlPedestrianState *state) -> int {
+        return Alive(m) && PedestrianState(element, state);
+    };
+    g_host.pedestrian_sync_frame_position = [](MmlMod *m, void *element, const MmlVec3 *world) -> int {
+        return Alive(m) && PedestrianSyncFramePosition(element, world);
+    };
+    g_host.car_dynamics = [](MmlMod *m, void *car, MmlCarDynamics *state) -> int { return Alive(m) && CarDynamics(car, state); };
+    g_host.car_add_velocity = [](MmlMod *m, void *car, const MmlVec3 *linear, const MmlVec3 *angular) -> int {
+        return Alive(m) && CarAddVelocity(car, linear, angular);
+    };
+    g_host.car_wheel_index = [](MmlMod *m, void *car, void *visual) -> int { return Alive(m) ? CarWheelIndex(car, visual) : -1; };
+    g_host.actors_list = [](MmlMod *m, int kind, void **out, int capacity) -> int {
+        return Alive(m) ? ActorsList(kind, out, capacity) : 0;
+    };
+    g_host.frame_world_to_parent = [](MmlMod *m, void *frame, const MmlVec3 *world, MmlVec3 *local) -> int {
+        return Alive(m) && FrameWorldToParent(frame, world, local);
+    };
+    g_host.prop_disable_shadow_receivers = [](MmlMod *m, void *prop) -> int {
+        return Alive(m) && PropDisableShadowReceivers(m, prop);
+    };
+    g_host.railway_motion_state = [](MmlMod *m, void *railway, MmlRailwayMotionState *state) -> int {
+        return Alive(m) && RailwayMotionState(railway, state);
+    };
+    g_host.ped_motion_provider = [](MmlMod *m, const MmlPedMotionProvider *provider) -> int {
+        if (!Alive(m)) return 0;
+        std::string error;
+        if (PedMotionProvider(m, provider, &error)) return 1;
+        Log(MML_LOG_WARN, Who(m), "ped_motion_provider: %s", error.c_str());
+        return 0;
+    };
+    g_host.frame_view_on = [](MmlMod *m, void *frame, int view, int state) -> int {
+        if (!Alive(m)) return 0;
+        std::string error;
+        if (FrameViewOn(m, frame, view, state, &error)) return 1;
+        Log(MML_LOG_WARN, Who(m), "frame_view_on: %s", error.c_str());
+        return 0;
+    };
     g_host.frame_watch = H_FrameWatch;
     g_host.draw_world = H_DrawWorld;
     g_host.scene_ready = H_SceneReady;
@@ -1581,6 +1755,7 @@ bool Subscribed(MmlEventType type) {
 }
 
 void Dispatch(const MmlEvent &ev) {
+    if (ev.type == MML_EVENT_HUMAN_HIT || ev.type == MML_EVENT_PEDESTRIAN_HIT) TransportObserveHumanHit();
     CarTraceEvent(ev);
     EventsFromDispatch(ev);   // (events.cpp: kept for agents)
     StatsEvent(ev);           // (stats.cpp: what the player did)

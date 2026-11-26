@@ -29,10 +29,13 @@ struct MenuItemInfo {
 };
 std::vector<MenuItemInfo> MenuItemsFor(const std::string &menu);   // the items asked for in this menu (live mods)
 bool MenuItemByHandle(int handle, MenuItemInfo *out);
+// Live placement history, kept with the controls through mod reloads.
+struct MenuPlacement { uint32_t id, after; };
 
 // ---- from menus10.cpp: the same services on 1.0's screens (docs/VERSIONS.md). Game thread.
 namespace m10 {
 bool Known();                                   // 1.0's screens are known (the build is 1.0 and the hooks are in)
+const std::vector<MenuPlacement> *Placements(uintptr_t screen);
 void Init();
 void Frame();
 void ResolutionChanged();

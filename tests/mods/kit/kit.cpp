@@ -27,6 +27,29 @@ unsigned g_frames, g_f5Down, g_f5Pressed, g_hotCtrlF6, g_hotSetting, g_configEve
 std::string g_configEventName;
 int g_menuItem;
 unsigned g_slowCalls;
+int g_projectileImpacts;
+int QueryTestProjectile(const MmlProjectileSegment *segment, MmlProjectileHit *hit, void *) {
+    if (segment->damage != 7.25f) return 0;
+    *hit = {segment->limit * .75f, 1, 0, 0};
+    return 1;
+}
+int ImpactTestProjectile(const MmlProjectileSegment *, const MmlProjectileHit *, void *) {
+    ++g_projectileImpacts;
+    return 1;
+}
+int TestProjectile(const char *args, MmlReply *reply, void *) {
+    if (strstr(args, "arm")) {
+        const MmlProjectileProvider provider{sizeof provider, QueryTestProjectile, ImpactTestProjectile, nullptr};
+        if (!MML_HAS(H, projectile_trace) || !H->projectile_trace(M, &provider, nullptr)) {
+            H->reply_error(reply, "projectile SDK unavailable");
+            return 0;
+        }
+        g_projectileImpacts = 0;
+    }
+    const auto out = std::to_string(g_projectileImpacts);
+    H->reply_append(reply, out.c_str(), out.size());
+    return 0;
+}
 int SlowReply(const char *json, MmlReply *reply, void *) {
     if (strstr(json, "status")) {
         const std::string out = "{\"calls\":" + std::to_string(g_slowCalls) + "}";
@@ -343,6 +366,36 @@ int Camera(const char *, MmlReply *r, void *) {
     int take = H->camera_override(M, PlaceNothing, nullptr), project = H->camera_project(M, w, s), ray = H->camera_ray(M, 400, 300, o, d),
         back = H->camera_override(M, nullptr, nullptr);
     snprintf(out, sizeof out, "{\"override\":%d,\"project\":%d,\"ray\":%d,\"back\":%d}", take, project, ray, back);
+    H->reply_append(r, out, static_cast<size_t>(-1));
+    return 0;
+}
+
+int CameraTestView(MmlViewCamera *camera, void *) {
+    camera->world[13] = 12;
+    return 1;
+}
+
+int CameraProviderTest(const char *args, MmlReply *r, void *) {
+    if (!MML_HAS(H, camera_action_capture)) return 1;
+    const int slot = H->action_slot("Aim X");
+    int result = 0;
+    if (strstr(args, "\"off\"")) {
+        H->camera_override(M, nullptr, nullptr);
+        result = H->camera_provider(M, 0, nullptr, nullptr);
+    } else if (strstr(args, "\"legacy\"")) {
+        result = H->camera_override(M, CameraTestView, nullptr);
+    } else if (strstr(args, "\"on\"")) {
+        result = H->camera_provider(M, 10, CameraTestView, nullptr) && H->camera_action_capture(M, slot, 1);
+    }
+    float native = 0;
+    if (slot >= 0 && (game::g_exe || game::Detect(H->module_base("LS3DF.dll")))) {
+        const auto &exe = game::Exe();
+        const auto *held = game::at<const float *>(reinterpret_cast<void *>(exe.controls), exe.controlsHeld);
+        if (held) native = held[slot];
+    }
+    char out[120];
+    snprintf(out, sizeof out, "{\"ok\":%d,\"slot\":%d,\"native\":%.5f,\"sdk\":%.5f}",
+             result, slot, native, H->action_held(slot));
     H->reply_append(r, out, static_cast<size_t>(-1));
     return 0;
 }
@@ -1085,6 +1138,7 @@ MML_EXPORT int mml_mod_load(const MmlHost *host, MmlMod *mod) {
     host->command(mod,"resize_cursor","native border hit tests/cursor shapes without moving input or changing focus",ResizeCursor,nullptr);
     host->command(mod,"client_cursor","30 client-cursor selections with a visible system cursor; no input/focus changes",ClientCursor,nullptr);
     host->command(mod,"slow_reply","250 ms reply for bridge timeout ownership; {status:true} counts executions",SlowReply,nullptr);
+    host->command(mod, "projectile", "farther projectile test provider", TestProjectile, nullptr);
     g_keyF5 = host->key_code("F5");
     for (MmlEventType t : {MML_EVENT_FRAME, MML_EVENT_CONFIG_CHANGED, MML_EVENT_MISSION_OPEN, MML_EVENT_MISSION_LOADED,
                            MML_EVENT_GAME_PAUSED, MML_EVENT_GAME_RESUMED})
@@ -1133,6 +1187,7 @@ MML_EXPORT int mml_mod_load(const MmlHost *host, MmlMod *mod) {
     host->command(mod, "state","money, money_set, human_health(_set), human_items, item_ammo_set, human_take_item with no game", State, nullptr);
     host->command(mod, "ask","world_ray, world_sweep, world_near, world_shapes with no game", WorldAsk, nullptr);
     host->command(mod, "camera","camera_override taken and given back, camera_project and camera_ray with no frame", Camera, nullptr);
+    host->command(mod, "camera_provider", "test camera and read Aim X on both sides of input capture", CameraProviderTest, nullptr);
     host->command(mod, "poke","{}: adds 7 to a field on the game thread; {\"addr\": 1}: the field's address", Poke, nullptr);
     host->command(mod, "natives","the addresses of native.call's test functions (each convention, floats, a buffer, a fault)", Natives, nullptr);
     host->command(mod, "midhook", "hook_mid in harness_mid (eax + 100, the argument read, the x87 kept), a patch over it refused, unhook", MidHook, nullptr);

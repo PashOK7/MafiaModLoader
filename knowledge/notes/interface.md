@@ -118,6 +118,12 @@ known here: **pet1kk** (his notes only), **game** (also checked in our running 1
   0x18): the control `id` cloned by its kind's clone, put right under it with `newId`; `growId` grows by its height
   and the three others move down by it. The game grows its profile and save lists with it; the loader adds mods'
   items with it (the pause menu `gamemenu`: window 1, rows 102, 103, 108, 111 as `item`s, 30 high).
+- **code** Up/Down pick the preceding/following selectable command ID. Tab and horizontal arrows traverse
+  the component vector. The four helpers in that order (up, down, vector previous, vector next) are
+  `0x5EB320/0x5EB3C0/0x5EB460/0x5EB4E0` in 1.2 and `0x56F480/0x56F510/0x56F5A0/0x56F610` in 1.0.
+  Read the return instructions for the ABI: `ret 4` in 1.2 and `ret 8` in 1.0, where a reserved argument
+  follows the current ID. The loader splices injected rows into the corresponding traversal at their anchor,
+  keeping the native vector, command IDs and focus sounds.
 - **game** Options is `optionsb` in both builds (the string at `0x5E0900` in 1.2): window 2, rows 100 Controls, 101
   Audio and Video, 400 Back (`butt` in 1.2, `item` in 1.0); the loader's Mods row goes under 101 (host/panel.cpp).
   Audio and Video is `optionsa` (its sliders `scrl` in 1.0, `slid` in 1.2). A window's controls start about 44 units

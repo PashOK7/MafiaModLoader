@@ -702,6 +702,33 @@ H->camera_ray(M, 400, 300, o, d);              /* the ray through the screen's m
 - `mods/examples/orbit_cam` (not enabled by default; F8, `orbit_cam.on {"on": true}`): the camera circles the
   player while he is played as usual; a label over his head through `camera_project`.
 
+#### Prioritized camera providers and input
+
+Use the optional `camera_provider` for cameras that coexist with other mods. Each mod can register
+one provider, and the highest priority wins. The newest registration breaks a tie. Each callback
+starts from the same native camera. A declined, faulted or unusable camera lets the next provider try
+that frame. The legacy `camera_override` slot remains available as a fallback. The bridge's
+`camera.set` hold takes precedence for diagnostics.
+
+```c
+if (MML_HAS(H, camera_action_capture) && H->camera_provider(M, 10, Place, NULL)) {
+    int aim = H->action_slot("Aim X");
+    if (aim >= 0) H->camera_action_capture(M, aim, 1);
+}
+/* To release this mod's provider and its action captures */
+if (MML_HAS(H, camera_provider)) H->camera_provider(M, 0, NULL, NULL);
+```
+
+A scoped capture suppresses both game bindings from the next input update after its owner supplies
+the main-world camera. It goes dormant while any other camera is applied, and it resumes when its
+owner draws again. Ordinary `action_capture` requests still apply. SDK readers keep the original
+action sample even when more than one owner captures it. Provider and capture calls run on the
+game thread. Registrations survive mission changes and are removed on unload or fault.
+
+Rust exposes `Host::camera_provider`, `camera_provider_release` and `camera_action_capture` with
+size checks for older hosts. Inspect ordered candidates and the applied provider with `camera.state`.
+The provider changes the main view. Stereo cameras still use `scene_view` and can supply their own poses.
+
 ### The game's camera: its modes, its field of view
 
 `camera_override` draws the frame from a camera of the mod's while the game's camera goes on as it was. The game's
@@ -1184,6 +1211,169 @@ H->vehicle_hook(M, OnStep, NULL);
   to try a vehicle's surroundings, or fly the plane somewhere), `control.state`.
 - `mods/examples/hover` (not enabled by default): F8 and the player's car floats `height` metres over the ground
   under it (the game's own ray), Accelerate and Brake push it, the steering turns it; F8 again and it drops back.
+
+#### Player car entry filters
+
+`car_interaction_hook` registers one game-thread filter per owner. Filters run in registration order.
+The first nonzero result consumes a vetoable phase. Pass NULL to unregister. Unload and fault also
+remove the filter. The event and its pointers are borrowed for the callback.
+
+| Phase | Native boundary |
+| --- | --- |
+| `MML_CAR_DRIVE_FROM_PASSENGER` | The game's Action menu is about to offer the driver seat from the passenger door. A veto hides that choice. |
+| `MML_CAR_ENTRY_RESOLVED` | The engine resolved the car and requested seat before it reserves the seat. A veto aborts entry. `MML_CAR_ENTRY_BUSY` marks a native transition already in progress. |
+| `MML_CAR_SEAT_CHANGE` | The player is about to switch between the front seats. A veto blocks the switch. |
+| `MML_CAR_ENTRY_FINISH` | The engine is about to complete entry. Use `car_entry_reserved` to confirm the matching reservation and `car_entry_cancel` to release it before returning a veto. |
+| `MML_CAR_EXIT_FINISH` | The engine is about to finish an exit. The callback's result is ignored. |
+
+`seat` is the native target index, and `source_seat` is -1 when the interaction has no source seat.
+The car can be absent on a native exit notification. `car_entry_can` asks the game whether entry is
+possible. `car_pull_occupant` requests the game's own extraction animation. A mod that defers entry
+can use `car_entry_resume` on a later tick with the original `alternate` value. It passes through
+normal entry filters again. Use a world-lifetime check when retaining any actor across ticks.
+Test the appended table entries with `MML_HAS`. The Rust SDK exposes the same phases and operations
+as `Host::car_interaction_hook` and the associated entry methods.
+
+#### Traffic and railway occupant models
+
+Subscribe to `MML_EVENT_TRANSPORT_OCCUPANT_KILL` to inspect a simplified traffic or railway occupant
+before the engine changes its pose for the death animation. `MML_EVENT_TRAFFIC_DRIVER_CLONE` provides
+the original driver model and its clone just before the engine puts it on a human actor. Neither
+event consumes the native action. The same car or model may appear in several notifications.
+
+Both events carry a borrowed `MmlTransportOccupant` in `event->transport_occupant`. The payload
+identifies the road car or railway carrier, rider model, driver flag and zero-based carriage index.
+Record identity is opaque. Copy the payload by value if it is needed later in the same mission.
+On the game thread, `transport_occupant_flags` returns the current flags for a matching carrier,
+record and model, or zero after the association disappears. Drop snapshots on world reset and use
+the model's own lifetime notification for a retained frame. The traffic driver and rail riders
+expose death flags. Traffic passenger death has no separate state in this query.
+
+Check the SDK table with `MML_HAS(H, transport_occupant_flags)` and check the subscription result.
+Rust exposes `Event::transport_occupant` and `Host::transport_occupant_flags`. The two events also
+reach `events.since` with carrier, model, kind, driver, carriage and clone when available.
+
+`MML_EVENT_TRANSPORT_SHOT` observes a car or railway's native bullet response after it returns.
+Its borrowed `MmlTransportShot` has the carrier, attacker, origin, direction and damage. A model
+identified by a native occupant kill callback is available as `occupant_model`, and the corresponding
+death event carries the same `shot_id`. `human_hit` records a human or pedestrian hit inside this
+response. Each native invocation has its own scope, including nested calls. The event leaves the
+engine's response intact. In Rust use `Event::transport_shot`. In the bridge it is recorded with
+the name `TRANSPORT_SHOT`.
+
+`projectile_trace` extends the moving projectile ray with procedural collision. Register one
+`MmlProjectileProvider` per mod. Its query sees the world-space segment start, unit direction,
+original shot origin, shooter, damage and maximum distance. That distance already accounts for
+the nearest native moving collision, registered human capsules and the initial static trace.
+Return one candidate within this limit. The SDK calls only the closest provider's impact, with
+registration order breaking ties. Returning true consumes the shot. Query without changing
+game state. An impact may change target state, but must avoid editing the projectile queue.
+
+The optional exclusion callback returns opaque native moving-collision handles to ignore for
+that ray and its native retries. The host preserves the game's original list and restores it
+afterward. Passing NULL unregisters the provider. Unload and callback faults remove the owner.
+The Rust SDK exposes `Host::projectile_trace` with three closures. A model that should use the
+game's ordinary damage path can still be represented with `bullet_shape`.
+
+#### Native actor and vehicle motion
+
+`actors_list` returns unique borrowed actors filtered by native kind. It includes the
+mission's actors, the player and active traffic cars. Pass a null buffer and zero capacity
+to get the count. `actor_state` reports the model frame, actor kind, alive flag, and
+parent-space position and facing. Its class token is opaque. Use `actor_world_position`
+for world coordinates and `frame_watch` or `ACTOR_DESTROYED` to track lifetimes.
+
+`human_motion_state` returns actor mode, current animation, vehicle and downward speed.
+Request animation clock data with `MML_HUMAN_MOTION_TRACK` and carrier-relative velocity
+with `MML_HUMAN_MOTION_VELOCITY`. `human_clear_fall_speed` resets vertical fall after a
+scripted recovery. `pedestrian_state` reports the traffic element and its animation.
+`pedestrian_sync_frame_position` copies the world-space output of a simulation back into
+the traffic element's position, matching `actor_sync_frame_position` for mission actors.
+
+`car_dynamics` reports mass, center of mass and linear and angular velocity in world
+coordinates. `car_add_velocity` applies additive deltas to the native body with the same
+angular convention. A missing delta leaves that component alone. `car_wheel_index` maps a
+wheel's visual to its native index. `railway_motion_state` reports current and target track
+speed and the native phase.
+
+`frame_world_to_parent` converts a point to the coordinate space used by a frame's local
+position. `prop_disable_shadow_receivers` disables native shadow projection onto an owned
+prop, including its children. These services are also available through the Rust SDK.
+
+#### Physical road vehicle seats
+
+`road_car_flags` distinguishes regular cars, active traffic and wrecks. `road_seats` copies
+native seat origins, door indices, usability and owners into a caller-owned snapshot.
+`road_seat_of` checks the native vehicle link and current model ancestry.
+
+`road_seat_attach`, `road_seat_move` and `road_seat_detach` change native occupancy for a
+dead human actor. Attach requires a free usable seat in a regular car. Move only accepts
+the actor's current seat and a free usable destination in the same car. These operations
+retain native seat mass handling and do not start a driving clip. Attach preserves the
+model's world transform, and detach follows the game's forced exit path.
+`actor_sync_frame_position` updates the actor's native position from a world point after
+an external simulation has moved its frame. Use the car interaction APIs for animated
+entry or passenger extraction.
+
+#### Pedestrian motion and car impacts
+
+`ped_motion_provider` registers a game-thread motion filter, a paired impact observer, or both.
+The filter receives the element, its frame, two world-space positions and the native animation
+id. Returning true enables the scoped correction for that phase. A step correction moves the
+sweep start to the previously accepted movement without changing its destination. A car sweep
+can test an offset pedestrian at the actual model position. An impact can commit that position
+for the native hit. The first accepting filter enables the correction once.
+
+An impact observer receives the same id before and after the native hit. The borrowed sample
+is available only in the callback. Observe state without changing native positions. The host
+restores uncommitted sweep corrections on exit and releases registrations on unload or fault.
+Rust exposes `Host::ped_motion_provider` and `Host::ped_motion_release`.
+
+#### Frame transforms and per-view visibility
+
+`frame_parent` borrows the frame's current parent. `frame_local_pose` reports its position,
+scale and quaternion in parent space. `frame_local_write` sets position, rotation or both.
+For a group of writes, call `frame_refresh` once at their common model root. Set
+`parent_changed` when a native operation has just reparented the frame.
+
+`frame_info` reports frame kind, borrowed native name and the stored quaternion.
+`frame_find_child` uses the engine's name lookup. `frame_children` copies direct children
+or all descendants and returns the total count. `frame_local_scale` sets parent-space scale.
+`frame_quat_from_matrix` converts an engine row-vector matrix through LS3D.
+`frame_pose_batch` validates and applies up to 256 local pose writes, then refreshes their
+common model root once. The caller supplies live frames that belong to that root.
+
+`frame_is_on` and `frame_set_on` read or update the frame's native local visibility.
+`frame_view_on` overrides visibility in main view zero or in a scene view owned by
+the caller. If several owners set a frame in the main view, the latest rule wins.
+Use state `-1` to release a rule in C, or `None` in Rust. The host restores native visibility
+after every draw. Removing a view, unloading the owner or releasing the frame removes
+the associated rules. Shadow rendering uses native visibility.
+
+#### Dogs
+
+`dog_state` reports the native dog actor, model, health and opaque collision handles.
+`DOG_HIT` reports the damage path, world impact, and health before and after the native
+reaction. In Rust use `Event::dog_hit`. An owner can register `dog_ai_filter` to suppress
+native movement while it controls the dog. The host releases the filter on unload or fault.
+`dog_place` updates the model relative to its parent, and `dog_resume` restarts native idle
+behavior. `dog_bullet_hit` forwards a procedural hit to the native dog damage path.
+`blood_impact` respects the game's blood setting.
+
+#### Railway passengers and cabin collision
+
+`railway_carriage_at` finds the native carriage nearest a world point. Carriage zero is the leading
+model. `railway_carriage_frame` yields its local-space reference frame and optionally the railway's
+signed track speed in metres per second. Use `frame_world` to transform points in that frame.
+`railway_cabin_ray` takes two local endpoints and returns a local hit point and normal from the
+same collision grid that the game uses for passengers on foot.
+
+`railway_passenger` reports the carrier and carriage of a human already on board. Use
+`railway_set_passenger` to run the game's own boarding operation on a human standing on the deck.
+A null railway requests the native exit. Keep the player or NPC on suitable walking geometry
+when boarding. The engine handles parenting, coordinate changes and the player's railway camera.
+The call rejects an incompatible pending vehicle transition. These game-thread functions are in
+both C and Rust, with the table size checked for older hosts.
 
 ### Interaction: zones, use-points, timers
 
@@ -1827,9 +2017,10 @@ H->menu_item(M, "gamemenu", 108, "Achievements", OnItem, NULL);
   function for growing its lists, then moved one row's pitch down: the window grows, what is below moves down, the
   keyboard and the mouse reach it in its place. The menu is named by its definition (`tables\menu\<name>.mnu`):
   `"gamemenu"` is the pause menu (rows 102 Exit Game, 103 Load Game, 108 Options, 111 Resume Game), `"mainmenu"`
-  the main menu (buttons 990101..990113; after 990106 Free Ride Extreme the id 990107 is free). `call menu.state`
-  shows the name, ids, kinds, places and flags of every open menu. After a reload the mod asks for the same item
-  again (from `mml_mod_load`) and the item stays where it is.
+  the main menu (buttons 990101..990113). Keyboard traversal follows the insertion point even when adjacent
+  command IDs are occupied. Several items at the same insertion point are walked in registration order.
+  `call menu.state` shows each control's actual command ID, place and focus. After a reload the mod asks for the
+  same item again (from `mml_mod_load`) and the item stays where it is.
 - **A page** (`menu_open`) is put over the open menu as the game puts its Options over the pause menu; with no
   menu open the pause menu is opened first. The game builds it from the descriptions as it builds its own pages
   from their files (`call menu.def {"name": "optionsa"}` shows one of the game's own, to copy). One page a mod at a
@@ -1880,6 +2071,10 @@ H->menu_item(M, "gamemenu", 108, "Achievements", OnItem, NULL);
   (`slid` a `scrl`, `wins` a `swnd`, `bsel` and `bslb` a drop-down `cmbs`, `edit` an `edtl`, `rctt` an `rctf`); a
   button's or a row's colour flag is not 1.0's (`docs/ROADMAP.md`, Known gaps). `menu.def` and `menu.state` show
   1.0's own.
+
+[Story Reset](../mods/examples/story_reset/README.md) is a small example of adding a main-menu item
+and confirming an action against the selected profile. Enable it per installation to clear a profile's
+story save list while keeping its settings, unlocks and Free Ride.
 
 ### The game's script machine: a mission's commands
 

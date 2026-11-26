@@ -81,6 +81,7 @@ supports Mafia 1.0 and 1.2. [Source and installation](https://github.com/PashOK7
 With the x86 and x64 release outputs available, `python tools/player_release.py` builds the
 base, the full player runtime, and the FFmpeg video add-on under `build/dist/`. The base
 contains the ASI bootstrap, the regular host with its game fixes, and the stock core mod.
+The existing-ASI package puts the host in `scripts/` and keeps a modpack's proxy DLLs.
 The full runtime adds dxwrapper, FFmpeg and the 64-bit sidecar. An individual mod can ship
 separately in its own `mml/mods/<id>/` directory. [Player installation](docs/PLAYER_INSTALL.txt).
 

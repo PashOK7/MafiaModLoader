@@ -121,6 +121,10 @@ typedef enum MmlEventType {
     MML_EVENT_DEVICE_RESET_BEGIN = 35, /* before device Reset: device is the game's D3D8 device; release default-pool
                                          resources and state blocks; no rendering or nested resets */
     MML_EVENT_DEVICE_RESET_END = 36,   /* after Reset: same device; value 1 success, 0 failure. Recreate lazily */
+    MML_EVENT_TRANSPORT_OCCUPANT_KILL = 37, /* before native roster occupant death: transport_occupant */
+    MML_EVENT_TRAFFIC_DRIVER_CLONE = 38,    /* before assigning the clone to a human actor: transport_occupant */
+    MML_EVENT_TRANSPORT_SHOT = 39,         /* after a car or railway's native bullet response: transport_shot */
+    MML_EVENT_DOG_HIT = 40,                /* after the native dog damage reaction: actor, dog_hit */
     MML_EVENT_COUNT_
 } MmlEventType;
 
@@ -335,6 +339,159 @@ typedef struct MmlItemChange {
     int rounds;             /* rounds that came or went with it (loaded and in reserve) */
 } MmlItemChange;
 
+#define MML_TRANSPORT_ROAD 1u
+#define MML_TRANSPORT_RAIL 2u
+#define MML_TRANSPORT_OCCUPANT_PRESENT 0x1u
+#define MML_TRANSPORT_OCCUPANT_DRIVER 0x2u
+#define MML_TRANSPORT_OCCUPANT_DYING 0x4u
+#define MML_TRANSPORT_OCCUPANT_DEAD 0x8u
+typedef struct MmlTransportOccupant {
+    uint32_t size, kind, flags;
+    void *carrier, *model;
+    const void *identity;    /* opaque roster identity, scoped to the current mission */
+    void *clone;            /* only in TRAFFIC_DRIVER_CLONE */
+    int carriage;           /* rail carriage index, 0 for road traffic */
+    uint32_t shot_id;       /* nonzero if the death was reached under TRANSPORT_SHOT */
+} MmlTransportOccupant;
+
+typedef struct MmlTransportShot {
+    uint32_t size, id, kind;
+    void *carrier, *occupant_model, *attacker;
+    MmlVec3 origin, direction;
+    float damage;
+    int human_hit;          /* a real human or traffic pedestrian was hit during the native response */
+} MmlTransportShot;
+
+typedef struct MmlProjectileSegment {
+    uint32_t size;
+    void *shooter;
+    MmlVec3 origin, from, direction; /* world-space original muzzle, segment start and unit direction */
+    float limit, damage;            /* metres to nearest native hit or segment end, engine damage */
+} MmlProjectileSegment;
+
+typedef struct MmlProjectileHit {
+    float distance;                /* world metres along the segment from its start */
+    uint32_t kind;                 /* provider-defined */
+    uintptr_t object;              /* provider-defined token */
+    int part;                      /* provider-defined */
+} MmlProjectileHit;
+
+typedef struct MmlProjectileProvider {
+    uint32_t size;
+    int (*query)(const MmlProjectileSegment *segment, MmlProjectileHit *hit, void *user);
+    int (*impact)(const MmlProjectileSegment *segment, const MmlProjectileHit *hit, void *user);
+    int (*exclude)(void **objects, int capacity, void *user); /* optional. Fill native moving-collision handles. */
+} MmlProjectileProvider;
+
+#define MML_DOG_DEATH_ANIMATION 0x1u
+#define MML_DOG_MODEL_VISIBLE 0x2u
+typedef struct MmlDogState {
+    uint32_t size, flags;
+    void *actor, *model;
+    void *volumes[2];                 /* native moving-collision handles */
+    float health;
+    MmlVec3 local_pos, local_facing;
+} MmlDogState;
+
+typedef struct MmlDogHit {
+    uint32_t size;
+    int type;
+    float health_before, health_after, damage;
+    void *attacker, *model;
+    MmlVec3 origin, direction;
+    int has_ray;
+} MmlDogHit;
+
+typedef int (*MmlDogAiFn)(const MmlDogState *dog, uint32_t elapsed_ms, void *user);
+
+typedef struct MmlFrameLocalPose {
+    uint32_t size;
+    MmlVec3 pos, scale;             /* in the parent frame's coordinates */
+    float rotation[4];             /* w, x, y, z */
+} MmlFrameLocalPose;
+
+typedef struct MmlFrameInfo {
+    uint32_t size, type;
+    const char *name;                /* native name, borrowed until the frame changes or is released */
+    float rotation[4];              /* stored quaternion w, x, y, z */
+} MmlFrameInfo;
+typedef struct MmlFramePoseWrite {
+    void *frame;
+    const MmlVec3 *position;         /* optional parent-space data */
+    const float *rotation;           /* optional quaternion w, x, y, z */
+} MmlFramePoseWrite;
+
+enum MmlPedMotionPhase {
+    MML_PED_STEP_SWEEP = 1,       /* true: sweep from the accepted position */
+    MML_PED_CAR_SWEEP = 2,        /* true: test the pedestrian at its model position */
+    MML_PED_CAR_HIT = 3,          /* true: use the model position for the hit */
+};
+typedef struct MmlPedMotion {
+    uint32_t size;
+    void *element, *model;
+    MmlVec3 position, model_position;  /* world positions */
+    int animation;
+} MmlPedMotion;
+typedef struct MmlPedCarImpact {
+    uint32_t size, id;
+    MmlPedMotion ped;
+    int applied_to_sweep, after;
+} MmlPedCarImpact;
+typedef int (*MmlPedMotionFn)(int phase, const MmlPedMotion *ped, void *user);
+typedef void (*MmlPedCarImpactFn)(const MmlPedCarImpact *impact, void *user);
+typedef struct MmlPedMotionProvider {
+    uint32_t size;
+    MmlPedMotionFn filter;
+    MmlPedCarImpactFn impact;
+    void *user;
+} MmlPedMotionProvider;
+
+#define MML_ROAD_MAX_SEATS 8
+#define MML_ROAD_CAR 1u
+#define MML_ROAD_TRAFFIC 2u
+#define MML_ROAD_WRECK 4u
+typedef struct MmlRoadSeat {
+    MmlVec3 origin;                  /* vehicle-local root of the native sitting animation */
+    int usable, door;
+    void *owner;                     /* current native occupant or reservation */
+} MmlRoadSeat;
+
+typedef struct MmlActorState {
+    uint32_t size;
+    int kind, alive;
+    uintptr_t class_token;          /* opaque class identifier, useful to detect a reused actor address */
+    void *frame;
+    MmlVec3 local_position, facing;
+} MmlActorState;
+typedef struct MmlHumanMotionState {
+    uint32_t size;
+    int state, clip, time_ms, length_ms;
+    void *vehicle;
+    MmlVec3 local_velocity, world_velocity; /* movement relative to the carrier, if any */
+    float fall_speed;               /* positive down, m/s */
+} MmlHumanMotionState;
+#define MML_HUMAN_MOTION_TRACK 1u
+#define MML_HUMAN_MOTION_VELOCITY 2u
+#define MML_HUMAN_STATE_STAND 1
+#define MML_HUMAN_STATE_MOVE 2
+#define MML_HUMAN_STATE_AIR 3
+#define MML_HUMAN_STATE_RUN_JUMP 11
+typedef struct MmlPedestrianState {
+    uint32_t size;
+    MmlPedestrian ped;
+    int animation;
+} MmlPedestrianState;
+typedef struct MmlCarDynamics {
+    uint32_t size;
+    MmlVec3 center, velocity, angular_velocity; /* world axes, v(point) = velocity + omega x offset */
+    float mass;
+} MmlCarDynamics;
+typedef struct MmlRailwayMotionState {
+    uint32_t size;
+    float speed, target_speed;
+    int phase;
+} MmlRailwayMotionState;
+
 typedef struct MmlEvent {
     uint32_t size;          /* sizeof(MmlEvent) as the loader built it */
     MmlEventType type;
@@ -357,6 +514,9 @@ typedef struct MmlEvent {
     const struct MmlFall *fall;            /* HUMAN_FELL */
     const struct MmlItemChange *item;      /* ITEM_GAINED, ITEM_LOST */
     int value, change;      /* MONEY_CHANGED: the money now, and by how much */
+    const MmlTransportOccupant *transport_occupant; /* borrowed during the synchronous notification */
+    const MmlTransportShot *transport_shot; /* borrowed during the synchronous notification */
+    const MmlDogHit *dog_hit; /* borrowed during DOG_HIT */
 } MmlEvent;
 
 #define MML_EVENT_HAS(ev, member) ((size_t)(ev)->size >= offsetof(MmlEvent, member) + sizeof((ev)->member))
@@ -1134,6 +1294,21 @@ typedef int (*MmlVehicleFn)(MmlVehicleStep *step, void *user);
 /* Additional wheel support from a mod's completed physics step. Bit i is native wheel i.
  * Return only load-bearing contacts with bodies, not hull/side/sensor touches. Game thread. */
 typedef uint32_t (*MmlVehicleSupportFn)(void *car, void *user);
+
+#define MML_CAR_DRIVE_FROM_PASSENGER 1
+#define MML_CAR_ENTRY_RESOLVED 2
+#define MML_CAR_SEAT_CHANGE 3
+#define MML_CAR_ENTRY_FINISH 4
+#define MML_CAR_EXIT_FINISH 5
+#define MML_CAR_ENTRY_BUSY 0x1u
+typedef struct MmlCarInteraction {
+    uint32_t size, phase, flags;
+    void *human, *car;
+    int seat;          /* requested native seat, -1 when unavailable */
+    int source_seat;   /* occupied seat for an in-cabin move, otherwise -1 */
+    int alternate;     /* preserve this native entry argument when resubmitting */
+} MmlCarInteraction;
+typedef int (*MmlCarInteractionFn)(const MmlCarInteraction *interaction, void *user);
 
 /* Interaction (zone_add, use_point_add, timer_add below). inside: 1 entered, 0 left; actor: who crossed (the player,
  * or one zone_watch watches). */
@@ -2103,6 +2278,98 @@ typedef struct MmlHost {
      * is switched off (the player car can be hidden by its camera). Child visibility and nested model
      * exclusions still apply. No visibility state is changed. Unknown flags return -1. Game thread. */
     int (*actor_meshes_ex)(MmlMod *mod, void *actor, uint32_t flags, MmlMeshPiece *out, int max);
+    /* A main-world camera provider, one per owner. The bridge's camera.set has precedence, then providers
+     * in descending priority (ties newest registration first), then the legacy camera_override slot.
+     * Each callback receives a fresh copy of the native camera. Returning 0, faulting or submitting an
+     * unusable camera lets the next provider run that frame. NULL removes this owner's provider and its
+     * scoped captures. Registrations persist across missions and are removed on unload/fault. Game thread.
+     * Returns 1 on registration/removal. Check MML_HAS on older hosts. */
+    int (*camera_provider)(MmlMod *mod, int priority, MmlViewFn fn, void *user);
+    /* Capture an action only while this owner's provider is the last applied main-world camera.
+     * Both bindings are captured together. Independent action_capture requests still apply.
+     * Changes take effect at the next native input update. Returns 0 for an invalid slot or absent provider. */
+    int (*camera_action_capture)(MmlMod *mod, int slot, int on);
+    /* Player car interactions on the game thread. One filter per owner, NULL removes it. First nonzero
+     * wins in registration order. At ENTRY_FINISH cancel the native reservation before vetoing.
+     * EXIT_FINISH is notification only. The event and its pointers are borrowed during the callback. */
+    int (*car_interaction_hook)(MmlMod *mod, MmlCarInteractionFn fn, void *user);
+    /* Native player entry helpers. Resume dispatches the ordinary entry path and its filters.
+     * Reserved checks the matching live reservation. Cancel releases that reservation and restores
+     * the on-foot native state. The caller may then reposition and resume on a later tick. */
+    int (*car_entry_can)(MmlMod *mod, void *human, void *car, int seat);
+    int (*car_entry_resume)(MmlMod *mod, void *human, void *car, int seat, int alternate);
+    int (*car_pull_occupant)(MmlMod *mod, void *human, void *car, int seat);
+    int (*car_entry_reserved)(MmlMod *mod, void *human, void *car, int seat);
+    int (*car_entry_cancel)(MmlMod *mod, void *human, void *car, int seat);
+    /* Revalidate a saved occupant snapshot on the game thread in the same mission.
+     * Returns current flags or zero if its carrier, record and model no longer match. */
+    uint32_t (*transport_occupant_flags)(MmlMod *mod, const MmlTransportOccupant *occupant);
+    /* Railway queries and native boarding on the game thread. Carriage zero is the leading model.
+     * railway_carriage_at returns -1 when unavailable. railway_carriage_frame may optionally report
+     * signed track speed (m/s). No returned frame or actor pointer outlives its native owner. */
+    int (*railway_carriage_at)(MmlMod *mod, void *railway, const MmlVec3 *world);
+    void *(*railway_carriage_frame)(MmlMod *mod, void *railway, int carriage, float *speed);
+    /* One ray in carriage space through the native walking-collision grid. Hit vectors are local. */
+    int (*railway_cabin_ray)(MmlMod *mod, void *railway, int carriage, const MmlVec3 *from,
+                            const MmlVec3 *to, MmlVec3 *point, MmlVec3 *normal);
+    void *(*railway_passenger)(MmlMod *mod, void *human, int *carriage);
+    /* Attach a human standing on the target deck, or detach with railway=NULL. Returns 1 on success. */
+    int (*railway_set_passenger)(MmlMod *mod, void *human, void *railway, int carriage);
+    /* One provider per mod, copied at registration. NULL releases it. A query has no side effects.
+     * The closest candidate before the native hit wins, with ties broken in registration order.
+     * Only the winner receives impact. Returning 1 consumes the projectile, 0 leaves its native result.
+     * Exclusions apply only to this moving ray, including native retries. All calls are on the game thread. */
+    int (*projectile_trace)(MmlMod *mod, const MmlProjectileProvider *provider, void *user);
+    /* Native dog operations. AI filters run in order, first nonzero skips the native step.
+     * They are scoped to the mod. A NULL callback removes the owner's filter. */
+    int (*dog_ai_filter)(MmlMod *mod, MmlDogAiFn filter, void *user);
+    int (*dog_state)(MmlMod *mod, void *actor, MmlDogState *state);
+    int (*dog_place)(MmlMod *mod, void *actor, const MmlVec3 *local_pos, const MmlVec3 *local_facing);
+    int (*dog_resume)(MmlMod *mod, void *actor); /* restart native idle action and animation */
+    int (*dog_bullet_hit)(MmlMod *mod, void *actor, const MmlVec3 *origin, const MmlVec3 *direction,
+                          float damage, void *attacker);
+    int (*blood_impact)(MmlMod *mod, const MmlVec3 *position, const MmlVec3 *velocity, float amount);
+    /* Frame access on the game thread. Pointers are borrowed and frame_watch tracks their lifetime. */
+    void *(*frame_parent)(MmlMod *mod, void *frame);
+    int (*frame_local_pose)(MmlMod *mod, void *frame, MmlFrameLocalPose *pose);
+    /* NULL leaves that component alone. Refresh the model after all of its joint writes. */
+    int (*frame_local_write)(MmlMod *mod, void *frame, const MmlVec3 *position, const float rotation[4]);
+    int (*frame_refresh)(MmlMod *mod, void *frame, int parent_changed);
+    int (*frame_is_on)(MmlMod *mod, void *frame); /* 0/1 for the frame's own flag, -1 if unavailable */
+    int (*frame_set_on)(MmlMod *mod, void *frame, int on);
+    /* Temporarily change this flag during a view. View 0 is the main world, otherwise an owned
+     * scene_view handle. State 0 hides, 1 shows, -1 removes the rule. Most recent owner wins. */
+    int (*frame_view_on)(MmlMod *mod, void *frame, int view, int state);
+
+    /* Opt in to native pedestrian correction and car impact observation. NULL releases the owner. */
+    int (*ped_motion_provider)(MmlMod *mod, const MmlPedMotionProvider *provider);
+    uint32_t (*road_car_flags)(MmlMod *mod, void *car);
+    int (*road_seats)(MmlMod *mod, void *car, MmlRoadSeat *out, int capacity); /* returns total */
+    void *(*road_seat_of)(MmlMod *mod, void *human, int *seat);
+    /* These preserve physical poses. Use car_entry_resume for the animated player entry. */
+    int (*road_seat_attach)(MmlMod *mod, void *human, void *car, int seat);
+    int (*road_seat_move)(MmlMod *mod, void *human, void *car, int source, int destination);
+    int (*road_seat_detach)(MmlMod *mod, void *human, void *car);
+    int (*actor_sync_frame_position)(MmlMod *mod, void *actor, const MmlVec3 *world);
+    int (*frame_info)(MmlMod *mod, void *frame, MmlFrameInfo *info);
+    void *(*frame_find_child)(MmlMod *mod, void *frame, const char *name);
+    int (*frame_children)(MmlMod *mod, void *frame, int descendants, void **out, int capacity);
+    int (*frame_local_scale)(MmlMod *mod, void *frame, const MmlVec3 *scale);
+    int (*frame_quat_from_matrix)(MmlMod *mod, const float matrix[16], float quat[4]);
+    int (*frame_pose_batch)(MmlMod *mod, void *root, const MmlFramePoseWrite *writes, int count);
+    int (*actor_state)(MmlMod *mod, void *actor, MmlActorState *state);
+    int (*actor_world_position)(MmlMod *mod, void *actor, MmlVec3 *world);
+    int (*human_motion_state)(MmlMod *mod, void *human, uint32_t flags, MmlHumanMotionState *state);
+    int (*human_clear_fall_speed)(MmlMod *mod, void *human);
+    int (*pedestrian_state)(MmlMod *mod, void *element, MmlPedestrianState *state);
+    int (*pedestrian_sync_frame_position)(MmlMod *mod, void *element, const MmlVec3 *world);
+    int (*car_dynamics)(MmlMod *mod, void *car, MmlCarDynamics *state);
+    int (*car_add_velocity)(MmlMod *mod, void *car, const MmlVec3 *linear, const MmlVec3 *angular);
+    int (*car_wheel_index)(MmlMod *mod, void *car, void *visual); /* zero-based, -1 if absent */
+    int (*actors_list)(MmlMod *mod, int kind, void **out, int capacity); /* kind < 0 lists every kind */
+    int (*frame_world_to_parent)(MmlMod *mod, void *frame, const MmlVec3 *world, MmlVec3 *local);
+    int (*prop_disable_shadow_receivers)(MmlMod *mod, void *prop);
+    int (*railway_motion_state)(MmlMod *mod, void *railway, MmlRailwayMotionState *state);
 } MmlHost;
 
 #define MML_ACTOR_MESH_HIDDEN_ROOT 0x1u
@@ -2135,6 +2402,7 @@ typedef struct MmlHost {
 #define MML_ACTOR_PLAYER 2         /* the player (a C_human) */
 #define MML_ACTOR_CAR 4            /* a car: the missions', the parked and the traffic's (world_near) */
 #define MML_ACTOR_RAILWAY 8        /* a tram or an elevated train (actor_scale takes every car of it) */
+#define MML_ACTOR_DOG 21
 #define MML_ACTOR_AIRPLANE 22
 #define MML_ACTOR_HUMAN 27         /* a person of a mission's or of actor_spawn (a C_entity) */
 

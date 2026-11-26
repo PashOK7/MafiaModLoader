@@ -258,6 +258,10 @@ void RestorePartialCamera(uint8_t *cam, CamSaved *saved) {
 // The camera turned into `c` (made orthonormal; the frustum LS3D culls with, the projections' sides, the sector held
 // at the camera's or looked up at the new eye). False with why: nothing changed. `saved` gets what was there first.
 bool PutCamera(uint8_t *cam, const MmlViewCamera &c, CamSaved *saved, std::string *why) {
+    if (!std::isfinite(c.world[12]) || !std::isfinite(c.world[13]) || !std::isfinite(c.world[14])) {
+        *why = "its eye is not finite";
+        return false;
+    }
     float m[16];
     memcpy(m, c.world, sizeof m);
     float *r = m, *u = m + 4, *f = m + 8;
@@ -363,8 +367,12 @@ DWORD SafePut(void *scene, uint8_t *cam, const MmlViewCamera &c, int w, int h, s
         return code;
     }
 }
-DWORD SafeRender(RenderFn render, void *driver, void *scene) {
-    __try { render(driver, scene); return 0; } __except (EXCEPTION_EXECUTE_HANDLER) { return GetExceptionCode(); }
+DWORD SafeRender(RenderFn render, void *driver, void *scene, int view = -1) {
+    __try {
+        if (view >= 0) RenderWithVisibility(view, render, driver, scene);
+        else render(driver, scene);
+        return 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return GetExceptionCode(); }
 }
 DWORD SafeCamera(void *scene, uint8_t **cam) {
     __try { *cam = CameraOf(scene); return 0; } __except (EXCEPTION_EXECUTE_HANDLER) { *cam = nullptr; return GetExceptionCode(); }
@@ -416,7 +424,7 @@ void DrawOne(View &v, void *driver, void *scene, uint8_t *cam, RenderFn render) 
         GfxViewBackdrop(reinterpret_cast<const float *>(cam + kCamBackView));
         g_stageHandle = v.handle;
         g_drawing = true;
-        DWORD rc = SafeRender(render, driver, scene);
+        DWORD rc = SafeRender(render, driver, scene, v.handle);
         g_drawing = false;
         g_stageHandle = 0;
         DWORD bc = SafeRestore();
@@ -566,9 +574,21 @@ bool ViewDrawShadow(void *driver, void *scene, RenderFn render, const float worl
     return true;
 }
 
-// ---- the frame's own camera overridden: one owner (the last mod that asked, or the bridge's camera.set)
+// ---- the frame's own camera: bridge hold, prioritized providers, then the legacy slot
 namespace {
 struct Override { MmlMod *mod; MmlViewFn fn; void *user; } g_ov;
+struct Provider {
+    Override camera;
+    int priority;
+    uint64_t revision;
+};
+std::vector<Provider> g_providers;
+uint64_t g_providerRevision;
+MmlMod *g_activeProvider;
+
+auto FindProvider(MmlMod *mod) {
+    return std::find_if(g_providers.begin(), g_providers.end(), [mod](const Provider &p) { return p.camera.mod == mod; });
+}
 // follow: an actor whose model frame carries the camera (eye and at offsets in its space, each frame: a train, a
 // tram, a person, anything the game's own camera does not follow); level: its yaw alone (a car's roll left out)
 struct HeldCam { bool on; float eye[3], fwd[3], up[3], fovY; DWORD until; void *follow; float offEye[3], offAt[3]; bool level; float nearZ, farZ; } g_heldCam;
@@ -580,10 +600,10 @@ float g_ovEye[3];        // the eye a mod's camera (or camera.set's) was last dr
 DWORD g_ovEyeAt;         // ... when (GetTickCount)
 std::string g_ovLast = "none";
 
-struct OvCall { MmlViewCamera *c; int r; };
+struct OvCall { Override camera; MmlViewCamera *c; int r; };
 void CallOv(void *p) {
     auto *oc = static_cast<OvCall *>(p);
-    oc->r = g_ov.fn(oc->c, g_ov.user);
+    oc->r = oc->camera.fn(oc->c, oc->camera.user);
 }
 std::string HexOf(uintptr_t v) {
     char b[16];
@@ -644,12 +664,43 @@ DWORD SafePutFrame(uint8_t *cam, const MmlViewCamera &c, std::string *why, bool 
     __try { *ok = PutCamera(cam, c, &g_frameSaved, why); return 0; } __except (EXCEPTION_EXECUTE_HANDLER) {
         *ok = false;
         DWORD code = GetExceptionCode();
+        g_holdPos = nullptr;
+        g_holdSector = nullptr;
         RestorePartialCamera(cam, &g_frameSaved);
         return code;
     }
 }
 DWORD SafeRestoreFrame() {
     __try { RestoreCam(g_frameCam, g_frameSaved); return 0; } __except (EXCEPTION_EXECUTE_HANDLER) { return GetExceptionCode(); }
+}
+
+bool ApplyFrameCamera(uint8_t *cam, MmlViewCamera &c, MmlMod *provider = nullptr) {
+    c.size = sizeof c;
+    RenderDistanceCamera(&c);
+    std::string why;
+    bool ok = false;
+    DWORD code = SafePutFrame(cam, c, &why, &ok);
+    if (!ok) {
+        g_ovSkipped++;
+        g_ovLast = code ? "a fault while the camera was set" : "skipped: " + why;
+        return false;
+    }
+    g_frameCam = cam;
+    g_framePut = true;
+    g_activeProvider = provider;
+    g_ovFrames++;
+    for (int i = 0; i < 3; i++) g_ovEye[i] = c.world[12 + i];
+    g_ovEyeAt = GetTickCount();
+    CityFollowsCamera();   // (render.cpp: the city's blocks streamed around this eye, not the game camera's)
+    g_ovLast = "drawn";
+    return true;
+}
+
+const char *RequestedCameraName() {
+    if (g_heldCam.on) return "the bridge (camera.set)";
+    if (g_activeProvider) return ModIdOf(g_activeProvider);
+    if (!g_providers.empty()) return ModIdOf(g_providers.front().camera.mod);
+    return g_ov.fn ? ModIdOf(g_ov.mod) : "none";
 }
 } // namespace
 
@@ -663,36 +714,81 @@ int CameraOverride(MmlMod *mod, MmlViewFn fn, void *user) {
     return 1;
 }
 
+int CameraProvider(MmlMod *mod, int priority, MmlViewFn fn, void *user) {
+    const auto provider = FindProvider(mod);
+    if (!fn) {
+        if (provider != g_providers.end()) g_providers.erase(provider);
+        if (g_activeProvider == mod) g_activeProvider = nullptr;
+        CameraCapturesRemove(mod);
+        return 1;
+    }
+    const Provider request{{mod, fn, user}, priority, ++g_providerRevision};
+    if (provider == g_providers.end()) g_providers.push_back(request);
+    else *provider = request;
+    std::sort(g_providers.begin(), g_providers.end(), [](const Provider &a, const Provider &b) {
+        return a.priority == b.priority ? a.revision > b.revision : a.priority > b.priority;
+    });
+    return 1;
+}
+
+int CameraActionCapture(MmlMod *mod, int slot, bool on) {
+    return FindProvider(mod) != g_providers.end() && ActionCapture(mod, slot, on, true);
+}
+
+bool CameraProviderActive(MmlMod *mod) { return mod && g_activeProvider == mod && ModAlive(mod); }
+
+void FrameCameraMissionClosed() {
+    g_activeProvider = nullptr;
+}
+
 void FrameCameraBegin(void *scene) {
+    if (g_framePut) return;
+    g_activeProvider = nullptr;
     if (g_heldCam.on && static_cast<int>(g_heldCam.until - GetTickCount()) <= 0) g_heldCam.on = false;
     if (g_ov.fn && !ModAlive(g_ov.mod)) g_ov = Override{};
-    if ((!g_ov.fn && !g_heldCam.on) || !game::g_ls3d || !game::g_exe || g_framePut) return;
+    if ((!g_ov.fn && !g_heldCam.on && g_providers.empty()) || !game::g_ls3d || !game::g_exe) return;
     if (!EnsureHooks()) { g_ovLast = "skipped: " + g_hookWhy; return; }
     uint8_t *cam = nullptr;
     if (SafeCamera(scene, &cam) || !cam) { g_ovSkipped++; g_ovLast = "skipped: the scene's camera is not LS3D's I3D_camera"; return; }
-    MmlViewCamera c;
-    GameCamera(cam, &c);
+    MmlViewCamera native;
+    GameCamera(cam, &native);
     if (g_heldCam.on) {
         if (g_heldCam.follow && !FollowPose()) { g_ovSkipped++; g_ovLast = "skipped: the followed actor has no model frame"; return; }
-        ApplyHeld(&c);
-    } else {
-        OvCall oc{&c, 0};
-        if (!ModCall(g_ov.mod, CallOv, &oc, "its camera override's function")) { g_ovSkipped++; g_ovLast = "its function faulted"; return; }
-        if (!oc.r) { g_ovDeclined++; g_ovLast = "the game's (its function returned 0)"; return; }
+        ApplyHeld(&native);
+        ApplyFrameCamera(cam, native);
+        return;
     }
-    c.size = sizeof c;
-    RenderDistanceCamera(&c);
-    std::string why;
-    bool ok = false;
-    DWORD code = SafePutFrame(cam, c, &why, &ok);
-    if (!ok) { g_ovSkipped++; g_ovLast = code ? "a fault while the camera was set" : "skipped: " + why; return; }
-    g_frameCam = cam;
-    g_framePut = true;
-    g_ovFrames++;
-    for (int i = 0; i < 3; i++) g_ovEye[i] = c.world[12 + i];
-    g_ovEyeAt = GetTickCount();
-    CityFollowsCamera();   // (render.cpp: the city's blocks streamed around this eye, not the game camera's)
-    g_ovLast = "drawn";
+    // Callbacks can release or replace registrations. Check the revision before and after invoking a snapshot.
+    const auto requests = g_providers;
+    for (const Provider &p : requests) {
+        MmlMod *mod = p.camera.mod;
+        auto current = FindProvider(mod);
+        if (current == g_providers.end() || current->revision != p.revision || !ModAlive(mod)) continue;
+        MmlViewCamera c = native;
+        OvCall call{p.camera, &c, 0};
+        if (!ModCall(mod, CallOv, &call, "its camera provider")) {
+            g_ovSkipped++;
+            g_ovLast = "its function faulted";
+            continue;
+        }
+        if (!call.r) {
+            g_ovDeclined++;
+            g_ovLast = "the game's (its function returned 0)";
+            continue;
+        }
+        current = FindProvider(mod);
+        if (current != g_providers.end() && current->revision == p.revision && ModAlive(mod) &&
+            ApplyFrameCamera(cam, c, mod)) return;
+    }
+    if (!g_ov.fn || !ModAlive(g_ov.mod)) return;
+    OvCall call{g_ov, &native, 0};
+    if (!ModCall(call.camera.mod, CallOv, &call, "its camera override's function")) {
+        g_ovSkipped++;
+        g_ovLast = "its function faulted";
+    } else if (!call.r) {
+        g_ovDeclined++;
+        g_ovLast = "the game's (its function returned 0)";
+    } else ApplyFrameCamera(cam, native);
 }
 
 bool FrameCameraState(void *scene,MmlViewCamera *out) {
@@ -728,7 +824,7 @@ bool CameraMethod(const std::string &method, const std::string &paramsJson, std:
     };
     if (method == "camera.release") {
         g_heldCam.on = false;
-        *reply = json({{"held", false}, {"override", g_ov.fn ? ModIdOf(g_ov.mod) : "none"}}).dump(-1, ' ', false, json::error_handler_t::replace);
+        *reply = json({{"held", false}, {"override", RequestedCameraName()}}).dump(-1, ' ', false, json::error_handler_t::replace);
         return true;
     }
     if (method == "camera.set") {
@@ -769,8 +865,12 @@ bool CameraMethod(const std::string &method, const std::string &paramsJson, std:
         *reply = json({{"held", true}, {"ms", static_cast<int>(h.until - GetTickCount())}, {"note", "drawn from the next frame; camera.release gives it back"}}).dump(-1, ' ', false, json::error_handler_t::replace);
         return true;
     }
-    json out = {{"override", g_ov.fn ? ModIdOf(g_ov.mod) : (g_heldCam.on ? "the bridge (camera.set)" : "none")}, {"frames_overridden", g_ovFrames},
+    json out = {{"override", RequestedCameraName()}, {"frames_overridden", g_ovFrames},
                 {"skipped", g_ovSkipped}, {"declined", g_ovDeclined}, {"last", g_ovLast}};
+    out["active_provider"] = g_activeProvider ? ModIdOf(g_activeProvider) : "none";
+    out["providers"] = json::array();
+    for (const Provider &p : g_providers)
+        out["providers"].push_back({{"mod", ModIdOf(p.camera.mod)}, {"priority", p.priority}});
     float o[3], d[3];
     if (RenderRay(400, 300, o, d)) {
         out["frame_camera"] = {{"eye", {o[0], o[1], o[2]}}, {"fwd", {d[0], d[1], d[2]}}};
@@ -792,7 +892,11 @@ int ViewAdd(MmlMod *mod, int w, int h, MmlViewFn fn, void *user, std::string *er
 }
 
 void ViewRemove(MmlMod *mod, int handle) {
-    if (handle == 0 && g_ov.mod == mod) g_ov = Override{};   // (its unload: its camera override goes)
+    FrameViewRemove(mod, handle);
+    if (handle == 0) {
+        if (g_ov.mod == mod) g_ov = Override{};
+        CameraProvider(mod, 0, nullptr, nullptr);
+    }
     for (auto it = g_views.begin(); it != g_views.end();) {
         if (it->mod == mod && (handle == 0 || it->handle == handle)) {
             GfxViewForget(it->handle);
@@ -801,6 +905,10 @@ void ViewRemove(MmlMod *mod, int handle) {
             ++it;
         }
     }
+}
+
+bool ViewOwns(MmlMod *mod, int handle) {
+    return std::any_of(g_views.begin(), g_views.end(), [&](const View &v) { return v.handle == handle && v.mod == mod; });
 }
 
 void ViewsDraw(void *driver, void *scene, RenderFn render) {

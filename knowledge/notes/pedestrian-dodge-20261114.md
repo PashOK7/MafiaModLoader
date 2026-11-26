@@ -37,3 +37,10 @@ per build. Raw records are in build/pedestrian-getup-sequence-results.json.
 Port 87379006... is active in Mafia10Fixes PID 27624, generation 2. At hot reload there were zero
 active bodies. The actual live DLL hash matches the installed artifact. A subsequent owner replay
 with this version has yet to be observed.
+
+The 2026-11-25 SDK migration verified both native step calls into the sphere sweep in each
+build and moved their tick scope into the loader. The road car sweep starts by reading
+the live element roster at `0x63D768` (1.2) or `0x6560C4` (1.0). The car hit entries call
+the model-to-element lookup before invoking native damage. Ragdoll 0.1.68 preserves the
+pre-hit capture with a paired SDK callback. C and Rust providers passed the A/B sweep
+fixture and both builds passed the nine handover checks.

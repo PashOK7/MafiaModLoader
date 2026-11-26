@@ -29,7 +29,7 @@ def test_dodge_only_sweeps_untravelled_distance(g):
     if not any(p['alive'] and p['spawned'] for p in g.call('pedestrians.list')['pedestrians']):
         raise Skip('needs city freeride pedestrians=1')
     loaded = {m['id'] for m in g.call('mods.list') if m['loaded']}
-    for mod in ('kit', 'ragdoll'):
+    for mod in ('kit', 'kit_rs', 'ragdoll'):
         if mod not in loaded:
             g.call('mod.load', id=mod)
             g.later('mod.unload', id=mod)
@@ -39,6 +39,13 @@ def test_dodge_only_sweeps_untravelled_distance(g):
         native = find_dodge(g, 'behind')
         g.check('native sweep moves the model back to the old path', native['advance'] < -1.5 and
                 native['model_error'] < .005, native)
+        g.call('kit_rs.pedestrian_motion', mode='on')
+        try:
+            fixed = find_dodge(g, 'behind')
+            g.check('an independent Rust provider corrects the same native sweep',
+                    0 < fixed['advance'] < .10 and g.call('kit_rs.pedestrian_motion', mode='state') > 0, fixed)
+        finally:
+            g.call('kit_rs.pedestrian_motion', mode='off')
     finally:
         g.call('ragdoll.dodge', mode='fixed')
 

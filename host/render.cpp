@@ -169,7 +169,7 @@ int __stdcall hkRender(void *driver, void *scene) {
     int r;
     {
         ProfPhaseScope ph(1);
-        r = oRender(driver, scene);
+        r = g_world ? RenderWithVisibility(0, oRender, driver, scene) : oRender(driver, scene);
     }
     if (g_world) {
         ScaleAfterRender();   // (their own sizes back before anything of the game's reads them)
@@ -665,7 +665,13 @@ bool SyncFogHooks(std::string *err) {
 }
 } // namespace
 
-void RenderMissionClosed() { g_farCamera = nullptr; g_gameFar = 0; AtmosphereSceneClosed();SceneResidencySceneChanged(); }
+void RenderMissionClosed() {
+    g_farCamera = nullptr;
+    g_gameFar = 0;
+    FrameCameraMissionClosed();
+    AtmosphereSceneClosed();
+    SceneResidencySceneChanged();
+}
 
 bool SceneResidencySet(MmlMod *mod,const float lo[3],const float hi[3]){
     if(!mod||SceneCollecting())return false;

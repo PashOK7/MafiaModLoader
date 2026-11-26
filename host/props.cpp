@@ -432,6 +432,14 @@ void *PropBody(void *prop) {
     return pr ? pr->phys : nullptr;
 }
 
+int PropDisableShadowReceivers(MmlMod *mod, void *prop) {
+    if (!game::g_exe || !E().noShadowFrame) return 0;
+    Prop *pr = Find(prop);
+    if (!pr || pr->mod != mod) return 0;
+    auto apply = [&] { game::DisableFrameShadowReceivers(prop); };
+    return Guarded(apply) ? 0 : 1;
+}
+
 void PropsFrame() {
     for (Prop &p : g_props) {
         if (!p.want || p.physGone) continue;

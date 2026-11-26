@@ -298,11 +298,19 @@ def main():
     shutil.rmtree(there, ignore_errors=True)
     os.makedirs(os.path.join(there, 'mml', 'mods', 'players_own'))
     open(os.path.join(there, 'Game.exe'), 'w').close()
+    os.mkdir(os.path.join(there, 'scripts'))
+    host_file = 'MafiaModLoader.asi'
+    installed = os.path.join(there, 'scripts', host_file)
+    with open(installed, 'xb') as f:
+        f.write(b'old host')
     open(os.path.join(there, 'mml', 'mods', 'players_own', 'mod.json'), 'w').write('{"id": "players_own"}\n')
     os.makedirs(stale_out, exist_ok=True)
     open(os.path.join(stale_out, 'mod.json'), 'w').write('{"id": "smoke_removed"}\n')
     try:
         ok, text = c.tool('deploy', {'game': there})
+        with open(installed, 'rb') as dst, open(os.path.join(ROOT, 'build', 'x86', 'out', host_file), 'rb') as src:
+            check('deploy updates the installed scripts host in place',
+                  ok and dst.read() == src.read() and not os.path.exists(os.path.join(there, host_file)), text)
         got = sorted(os.listdir(os.path.join(there, 'mml', 'mods')))
         check('deploy: every mod the build defines, a removed mod\'s old output skipped and named',
               ok and 'smoke_removed (build/x86/out/mml/mods/smoke_removed: not a mod of this build' in text
