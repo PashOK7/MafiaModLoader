@@ -17,7 +17,9 @@ Two independent methods landing on the same 17 addresses is a check of both.
 | ibAlloc | 0x5B6C0 | **0x58700** | call-graph pair |
 
 **Retracted: "camRecompute 1.2 is wrong".** We checked it as a function; your header says it is a byte Render
-reads ("the camera moved"), and your 1.0 value 0xA5628 is in now. Our objection does not stand.
+reads ("the camera moved"), and your 1.0 value 0xA5628 is in now. Our objection does not stand. mafia-re confirmed
+(2026-10-19, commit 09aa3b291): 1.0 camRecompute = byte 0x100A5628 (RVA 0xA5628, same as yours), read and cleared by
+Render_RenderScene 0x1005ED80; a mod writes 1.
 
 Scope: every FUNCTION-address field in findings-B-api.md "Address table" (struct offsets, data globals and vtables skipped).
 85 fields: 67 Game.exe (VA, base 0x400000), 18 LS3DF.dll (shown as VA = RVA + 0x10000000).
