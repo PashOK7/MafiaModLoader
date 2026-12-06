@@ -125,6 +125,7 @@ typedef enum MmlEventType {
     MML_EVENT_TRAFFIC_DRIVER_CLONE = 38,    /* before assigning the clone to a human actor: transport_occupant */
     MML_EVENT_TRANSPORT_SHOT = 39,         /* after a car or railway's native bullet response: transport_shot */
     MML_EVENT_DOG_HIT = 40,                /* after the native dog damage reaction: actor, dog_hit */
+    MML_EVENT_SCRIPT_DEBUG_TEXT = 41,      /* script debug_text: name is borrowed UTF-8, actor is the program owner */
     MML_EVENT_COUNT_
 } MmlEventType;
 
@@ -486,6 +487,63 @@ typedef struct MmlCarDynamics {
     MmlVec3 center, velocity, angular_velocity; /* world axes, v(point) = velocity + omega x offset */
     float mass;
 } MmlCarDynamics;
+
+typedef enum MmlWheelContactFlags {
+    MML_WHEEL_GROUNDED = 1u,
+    MML_WHEEL_TOUCHED = 2u,      /* the wheel contacted something during the last solve */
+    MML_WHEEL_DETACHED = 4u
+} MmlWheelContactFlags;
+
+typedef struct MmlWheelContact {
+    uint32_t size, flags;
+    int material;                      /* native material id, -1 if unavailable */
+    MmlVec3 point, normal, rolling;    /* world coordinates, valid while grounded */
+    MmlVec3 velocity, tire_force;      /* world m/s and N at the contact */
+    float suspension_force;           /* N along the suspension */
+    float slip_sine;                  /* native unsigned lateral slip sine */
+} MmlWheelContact;
+
+typedef enum MmlRagdollGripOp {
+    MML_RAGDOLL_TRACE = 1,
+    MML_RAGDOLL_GRAB = 2,
+    MML_RAGDOLL_MOVE = 3,
+    MML_RAGDOLL_RELEASE = 4,
+    MML_RAGDOLL_GRIP_STATE = 5,
+    MML_RAGDOLL_CANCEL_CLIENT = 6,  /* dispatched by the host */
+    MML_RAGDOLL_CANCEL_ALL = 7      /* dispatched by the host */
+} MmlRagdollGripOp;
+
+/* A native item dropped into the world. The id lives until collection or world reload.
+ * The frame is borrowed. Position is in world metres, rotation is w,x,y,z.
+ * Bounds are in model space. Velocities describe the native throw while it is flying. */
+typedef struct MmlDroppedItem {
+    uint32_t size, id, phase, controlled, held, release_sequence;
+    uint32_t item, loaded, reserve;
+    void *frame;
+    MmlVec3 position;
+    float rotation[4];
+    MmlVec3 bounds_min, bounds_max, linear, angular, release_velocity;
+} MmlDroppedItem;
+
+#define MML_DROP_FLYING 1u
+#define MML_DROP_PICKUP 2u
+#define MML_DROP_RESTORED 3u
+
+typedef struct MmlRagdollGrip {
+    uint32_t size;
+    MmlRagdollGripOp op;
+    uint32_t handle;                 /* returned by GRAB; scoped to the caller and world */
+    void *actor;                     /* optional actor filter for TRACE/GRAB; hit actor on output */
+    MmlVec3 from, to;                /* world-space search segment for TRACE/GRAB */
+    MmlVec3 target;                  /* MOVE: world-space position of the hand's contact point */
+    const MmlVec3 *release_velocity; /* RELEASE: optional world m/s, borrowed during the call */
+    MmlVec3 point, normal, velocity; /* hit or held surface point, its unit normal and world m/s */
+    int part;                        /* provider's body segment identifier */
+    float fraction;                  /* TRACE/GRAB: position along the search segment, [0,1] */
+    int touching;                    /* GRIP_STATE: the held segment has a nearby external contact */
+    MmlVec3 contact_point, contact_normal; /* contact on the other surface, normal toward the body */
+} MmlRagdollGrip;
+typedef int (*MmlRagdollGripFn)(MmlMod *client, MmlRagdollGrip *request, void *user);
 typedef struct MmlRailwayMotionState {
     uint32_t size;
     float speed, target_speed;
@@ -974,6 +1032,23 @@ typedef struct MmlPropPhysics {
     float mass;             /* kg (1 at least) */
     float velocity[3];      /* at the start, m/s ({0, 0, 0}: it lies still until something strikes or pushes it) */
 } MmlPropPhysics;
+
+typedef enum MmlPropPhysicsOp {
+    MML_PROP_PHYSICS_CREATE = 1,
+    MML_PROP_PHYSICS_REMOVE = 2,
+    MML_PROP_PHYSICS_IMPULSE = 3
+} MmlPropPhysicsOp;
+typedef struct MmlPropPhysicsRequest {
+    uint32_t size;
+    MmlPropPhysicsOp op;
+    void *frame;
+    MmlPropPhysics initial;
+    MmlVec3 impulse, point;
+    void *native_actor;                 /* optional script-owned physical actor */
+    MmlVec3 angular_velocity;           /* world radians per second at handoff */
+} MmlPropPhysicsRequest;
+typedef int (*MmlPropPhysicsFn)(const MmlPropPhysicsRequest *request, void *user);
+#define MML_PROP_PHYSICS_NATIVE 0x1u
 /* a .4ds model read (model_open): its nodes, their meshes, its materials */
 typedef struct MmlModelNode {
     char name[64];
@@ -2395,9 +2470,72 @@ typedef struct MmlHost {
      * owner holds the lens, settings are invalid or the native draw sites cannot be verified. */
     int (*scope_lens_set)(MmlMod *mod, const MmlScopeLensSettings *settings);
     int (*scope_lens_state)(MmlMod *mod, MmlScopeLensState *out); /* owner only; set out->size */
+
+    /* Scene triangles in wireframe until the last owner releases. HUD, menus and extra views use their
+     * usual fill mode. Game thread. A successful request takes effect on the next main world draw. */
+    int (*scene_wireframe)(MmlMod *mod, int enabled);
+
+    /* Exclusive on-foot kinematic position control. Keeps normal animation, bypasses native movement
+     * and jumping. Game thread. A vehicle occupant cannot be moved; actor destruction, mission close,
+     * unload and fault release the claim. Release with enabled=0. */
+    int (*human_kinematic)(MmlMod *mod, void *human, int enabled);
+    int (*human_kinematic_move)(MmlMod *mod, void *human, const MmlVec3 *world_position);
+    /* Native item's magazine capacity and ordinary reserve. Returns 0 for an unknown item. */
+    int (*item_ammo_capacity)(int item, int *magazine, int *reserve);
+    /* Native on-foot aim sensitivity in radians per input unit; 0 when unavailable. */
+    float (*aim_axis_scale)(void);
+
+    /* A one-update input sample from the applied main-world camera provider. Call during FRAME on
+     * the game thread. Both bindings of the selected action are replaced in the game's input.
+     * held is signed [-1,1], pressed is [0,1]. Existing general action captures take priority.
+     * Public action readers continue to see the original sample. Unused samples expire after 100 ms. */
+    int (*camera_action_send)(MmlMod *mod, int slot, float held, float pressed);
+    /* Last native solve for the indexed wheel. Game thread; preferably MISSION_TICK. Set out->size.
+     * Ungrounded wheels have their flags but zero contact data and material -1. */
+    int (*car_wheel_contact)(MmlMod *mod, void *car, int wheel, MmlWheelContact *out);
+
+    /* A sole ragdoll simulation provider. The host calls it on the game thread with a verified
+     * client identity and under the provider's fault guard. NULL withdraws the caller's provider.
+     * The provider invalidates its own handles when a body or its physics world is destroyed. */
+    int (*ragdoll_grip_provider)(MmlMod *mod, MmlRagdollGripFn fn, void *user);
+    /* Request an operation on a simulated ragdoll. Returns 1 on success. Game thread. Set size. */
+    int (*ragdoll_grip)(MmlMod *mod, MmlRagdollGrip *request);
+
+    /* Native dropped items. Game thread. A NULL list with capacity 0 returns the count.
+     * The list writes full records. Set size for an individual state query. */
+    int (*dropped_items)(MmlMod *mod, MmlDroppedItem *out, int capacity);
+    int (*dropped_item_state)(MmlMod *mod, uint32_t id, MmlDroppedItem *out);
+    /* One motion owner at a time. Claiming a flying item requests its native conversion
+     * to a pickup. Pose writes start after conversion. Releasing keeps the last pose. */
+    int (*dropped_item_control)(MmlMod *mod, uint32_t id, int enabled);
+    int (*dropped_item_pose)(MmlMod *mod, uint32_t id, const MmlVec3 *position, const float rotation[4]);
+    /* A sole holder can drive the pose while a simulation owner keeps its claim. Release optionally
+     * supplies world m/s. A change in release_sequence tells the simulation to resume from that pose.
+     * Pose control and holding end automatically on mod unload, fault or world reload. */
+    int (*dropped_item_grab)(MmlMod *mod, uint32_t id, int held, const MmlVec3 *release_velocity);
+    /* Collect exactly this nearby item into the on-foot player's native inventory. Returns 1 on
+     * success. A pending native transition, another holder, or an inventory refusal returns 0. */
+    int (*dropped_item_pickup)(MmlMod *mod, uint32_t id);
+    /* Rigid mesh pieces rooted at a live LS3D frame, including props and native pickups.
+     * Same flags, layout and borrowed data as actor_meshes_ex. Game thread. */
+    int (*frame_meshes)(MmlMod *mod, void *root, MmlMeshPiece *out, int capacity, uint32_t flags);
+    /* Optional owner for SDK prop bodies. CREATE returns 1 when the provider takes the prop.
+     * REMOVE and IMPULSE are synchronous. Passing NULL withdraws the provider. Game thread. */
+    int (*prop_physics_provider)(MmlMod *mod, MmlPropPhysicsFn fn, void *user);
+    /* Publish a world pose, without replacing the body. Scoped to the active prop physics provider. */
+    int (*prop_physics_pose)(MmlMod *mod, void *prop, const MmlVec3 *position, const float rotation[4]);
+    /* A provider can also adopt native mission physical objects. The actor remains script-owned. */
+    int (*prop_physics_provider_ex)(MmlMod *mod, MmlPropPhysicsFn fn, void *user, uint32_t flags);
+    /* Publish velocities for native saves and for the handoff back to the engine. World units. */
+    int (*prop_physics_motion)(MmlMod *mod, void *frame, const MmlVec3 *linear, const MmlVec3 *angular);
+    /* Suspend the original moving proxies of a mod-simulated dead human until released.
+     * The SDK restores the native registration on owner unload. Game thread. */
+    int (*human_corpse_collision)(MmlMod *mod, void *human, int suppress);
 } MmlHost;
 
 #define MML_ACTOR_MESH_HIDDEN_ROOT 0x1u
+/* bullet_shape(NULL, MML_BULLET_EXTERNAL_SHAPE) lets projectile_trace supply the corpse's surface. */
+#define MML_BULLET_EXTERNAL_SHAPE (-1)
 
 #define MML_CAMERA_PROJECTION_FOV 1
 #define MML_CAMERA_PROJECTION_EXACT 2

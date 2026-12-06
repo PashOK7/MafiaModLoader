@@ -1750,6 +1750,41 @@ merged, sorted by importance):
 
 ## Known gaps
 
+- **Frame spikes during grouped vehicle impacts (2026-12-06).** The matched Phantom
+  replay still produces long frames in both the current and pre-update ragdoll DLLs.
+  The latest build peaked at 28.1–31.4 ms over three repeats on system Direct3D 8.
+  Automatic DirectInput enumeration now runs off the game thread. The 1.0
+  stock clear-road control also reproduced intermittent 53.8–57.7 ms frames,
+  mostly during scene rendering. A later 72.5 ms frame attributed 32.6 ms
+  to native allocation unlocks and 9.0 ms to a vertex-buffer lock. The
+  installed D3d8to9 path uses the loader's existing buffer renaming and
+  excludes DDrawCompat's global busy-wait hooks. The remaining frame-pacing
+  spikes include a 77.6 ms frame with 6.0 ms of rendering. Trace those
+  separately and qualify any future system Direct3D 8 buffer-lifetime
+  change against the matching frame-clock traces.
+  [Direct3D wait attribution](JOURNAL.md#2026-12-06--long-frames-attributed-to-direct3d-buffer-waits).
+
+- **Model contact coverage (2026-12-06).** The rigid path now includes native mission props and
+  road and rail vehicle proxies. The skeletal path also supplies canine model surfaces. A skeletal
+  face spanning multiple parts currently follows one segment. More detailed deformation needs a
+  shared representation across the joints. The native solver still owns vehicle motion and wheel
+  forces. Models outside the active scene or with unreadable geometry retain the native backend.
+  [Model physics contract](RAGDOLL_INTEROP.md#physical-model-paths).
+
+- **Device clients for the SDK (2026-12-06).** The isolated SDK build passed 17 live checks on
+  each retail build with the test client. It exercised stereo texture handoff, scoped analog input,
+  native wheel contacts and slip, and Jolt grips with release on reload, tracking loss and fault.
+  Test OpenXR swapchain submission, physical controller tracking and headset audio with an actual
+  headset client. Test the mapping from native wheel telemetry to wheel motor output with a
+  force-feedback device. PR 3 also asks for category-filtered logging and reproducible binaries.
+  Validate those separately with a disabled-category benchmark and hashes from two independent
+  builds. [Existing VR and ragdoll contracts](RAGDOLL_INTEROP.md).
+
+- **External VR hook order (2026-12-06).** MafiaModLoader and the VR mod's optional
+  render hook share the same 1.0 LS3DF render entry. The joint VR runtime and order
+  remain unverified. The separate Developer Tools ASI passed Freeride and world-stage
+  rendering in both load orders on the 1.2 dxwrapper lab. [Review receipt](JOURNAL.md).
+
 
 - **Ragdoll test ordering after an in-place load (2026-11-25).** The teleport setup for
   `getup.same_mission_load_releases_ragdoll` passes on a fresh freeride. After a preceding case and the

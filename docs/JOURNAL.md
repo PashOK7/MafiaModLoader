@@ -10673,3 +10673,537 @@ The full offline suite exited 0 with ALL PASSED. The initial MCP smoke run used 
 November binary and failed four crash-triage assertions. A separate release build of the MCP
 server from the current source passed the entire smoke suite. The active MCP executable was
 left in place.
+
+### 2026-12-06 — External ASI and SDK compatibility review
+
+PR #2's Developer Tools sources were rebuilt with Clang for i686 Windows and tested
+with the published `86dee2e` host on the configured Mafia 1.2 lab at 1024×768 through
+dxwrapper. Ultimate ASI Loader 10 specified the order explicitly. Freeride ran with
+both ASI orders. Developer Tools logged native depth-buffer drawing while the host
+continued to receive the world stage. In host-first order the standalone tool logged
+its chain to the existing scene callback. An early executable signature check was
+added to the follow-up and verified in both orders. The 1.0 lab reached Freeride with
+the tool refusing its executable before installing hooks. The 1.2 lab's original ASI
+loader was restored by hash. The existing PR binary predates the new check.
+
+PR #3's follow-up records the current SDK capabilities and the common 1.0
+LS3DF render entry used by the loader and the VR mod when its render hook is active.
+Static checks in the 1.0 lab (LS3DF CRC32 `4BC702AF`) support the three proposed function
+entries through vtable references or direct callers and the stack cleanup at return.
+The VR pair was not run and subscriber or shutdown behavior was not inferred from
+addresses alone.
+
+The local follow-up patches and lab logs are in `build/pr-review-20261206`.
+Both patches were replayed against their exact PR heads.
+
+## 2026-12-06 — Developer Tools on the public host table
+
+Developer Tools now includes only `mml/mml.h`. It uses priority-scoped camera and input ownership,
+kinematic control for flight, the native magazine and reserve capacities, the game's aim-axis scale
+and the world wireframe service. The host owns the native integration. A mod can also subscribe to
+`SCRIPT_DEBUG_TEXT` or read the formatted messages through the bridge.
+
+Both retail interpreters share the final opcode block with ordinary opcodes that enter it at the
+second instruction. Hooking that block caused an illegal instruction in 1.0 and an access violation
+in 1.2. The replacement redirects only the interpreter's out-of-range conditional edge, at
+`0x5BB326` in 1.0 and `0x46D406` in 1.2. It preserves the original taken destination and leaves the
+normal opcode dispatch untouched. Debug events are queued until after the interpreter returns.
+
+The x86 host and example built, Rust bindings checked, and `tests/game/run.py devtools` passed
+11 checks on each build with dxwrapper. The same test verifies register substitutions and progression,
+owner identity, wireframe draws, camera ownership, flight blocked while seated, vertical flight,
+ammunition refill and restoration of rendering, camera and gravity after unload. The first full
+offline run stopped on timeouts in `heavy` reload followed by a missing `result` in the harness.
+
+The local source and installation backups are under `build/sdk-devtools-20261206`.
+The installation build was isolated from the racing edits using base `86dee2e` and the SDK/runtime
+source changes. It repeated all 22 assertions on native D3D8 in 1.0 and dxwrapper in 1.2. The 1.0
+lab's tested wrapper change was reversed and its original hash verified. Loader SHA-256
+`923B43C4380ABD4C159EC93138B73245FC55AA1B3FE7E092BD3F3BCE29149A5B` matches both tested
+labs and the Mafia10Fixes installation. The owner copy's `Game.exe` returned Windows error 740
+when asked to launch to its menu. Installation hashes and the original files are in the owner
+backup receipt.
+
+A C SDK probe exercised two wireframe owners and a competing claim on the same player's position.
+Its deliberate command fault removed the probe's requests on both builds while the example's
+wireframe continued rendering. The example acquired position control on the next tick and the
+last release cleared the wireframe hook. See `build/sdk-devtools-20261206/fault-test.log`.
+
+The full offline retry reported 5-second bridge timeouts in `vb.selftest` and the first `heavy`
+reload. The harness reached its configured 150-second limit during the metadata checks and exited.
+The next `commands.list` call failed with Windows socket error 10054. See
+`build/sdk-devtools-20261206/offline-retry.log`.
+The MCP smoke run passed its bridge, deploy and crash checks. Its first Ghidra connection stayed
+pending on local port 47031, and the test's own MCP process was stopped at that step.
+
+## 2026-12-06 — Controller input, wheel telemetry and ragdoll grips
+
+Added `camera_action_send`, `car_wheel_contact` and `ragdoll_grip` to the public host table.
+The corresponding Jolt provider is in the separate ragdoll repository. The host checks input
+ownership without changing what SDK action readers see. It calls the provider with a verified
+client identity under the provider's fault guard and sends cancellation on client fault or unload.
+The provider checks both the simulation wrapper and its serial before using a body. This keeps
+old handles from reaching an actor whose storage has been recycled.
+
+The fixture first exposed a 1.0 freeride starting on foot and the Jolt provider waiting for
+native collision data. The fixture now supplies its own test car when needed and waits for a
+pickable body. The controller API refuses queued samples immediately when a general capture
+already owns the action and checks that ownership again before writing the native slots.
+
+The isolated runtime passed 17 assertions per build through dxwrapper. This included distinct
+textures and asymmetric projections in a common pass, visible Jolt motion during both views,
+native tyre force and slip after a lateral impulse, native aim, and grip cleanup on loss of data,
+reload and deliberate client fault. Native Direct3D 8 in 1.0 passed another 17 checks including
+renderer selection. The original 1.0 wrapper was restored by hash. The C header and the x86 Rust
+SDK passed their compiler checks. Receipts are in `build/sdk-interop-20261206/live-clean.log` and
+`build/sdk-interop-20261206/native-1.0.log`.
+
+Mafia10Fixes received the tested runtime pair. Loader SHA-256 starts with `F39A393E` and ragdoll
+with `B45198A6`. The backup and all installed hashes are under
+`build/sdk-interop-20261206/backup-Mafia10Fixes-20261206-125230355`. Its launch to the menu returned
+Windows error 740. The isolated loader excludes the working racing changes. Actual OpenXR
+submission, physical controller tracking and headset audio, and force-feedback device output
+remain to be checked with their device clients.
+
+## 2026-12-06 — Physical dropped items
+
+The loader tracks the native inventory record across the flying actor, its persistent pickup
+and save restoration. Physics ownership and a temporary controller hold are independent.
+Pose writes update the model and the native Action registry together. Collection runs the
+game's inventory insertion and frees the world pickup only after success. Both retail
+binaries were checked at the native boundaries documented in
+[Dropped inventory items](../knowledge/notes/dropped_items.md).
+
+The separate ragdoll mod adds the loose body to its Jolt world using the SDK. It preserves the
+starting linear and angular velocity and uses continuous collision detection. The held body's
+physics follows the SDK client until release. A rounded box from the model's bounds provides
+its contact geometry.
+
+The isolated runtime passed 17 checks per build with dxwrapper. The same 17 passed on 1.0
+with the system's native Direct3D 8. The 1.0 lab's wrapper was restored by hash. The two
+receipts are `build/sdk-dropped-items-20261206/live-isolated.log` and
+`build/sdk-dropped-items-20261206/native-1.0.log`.
+
+The binaries were installed and hash-verified in Mafia10Fixes. The loader SHA-256 begins
+with `AA4F99BA` and the ragdoll mod's with `E0DA75A6`. The backup and the full hashes are in
+`build/sdk-interop-20261206/backup-Mafia10Fixes-20261206-132853602/receipt.json`.
+The bridge's launch to the menu returned Windows error 740. The installation build descends
+from the previous isolated SDK source and excludes the working racing changes. The matching
+ragdoll commit is `333d894`.
+
+The public C header and the x86 Rust SDK passed their compiler checks. The Rust wrapper
+coverage check now covers all 300 host functions, including registration of a ragdoll grip
+provider. The full offline suite finished with `ALL PASSED` in
+`build/sdk-dropped-items-20261206/offline-retry.log`.
+
+## 2026-12-06 — Shared model physics
+
+`frame_meshes` exposes live visual geometry for any frame root. The optional prop provider
+implements the existing SDK prop create, push and remove operations and can write the physical
+pose back to the engine. A projectile provider can take ownership of a dead actor's hit geometry.
+The host restores native hit volumes when that owner goes away. The C and Rust SDKs expose
+the same services.
+
+The separate ragdoll mod now cooks rigid model faces into thin convex prisms and uses the
+original triangles for projectile tests. Dropped weapons, detached hats and SDK props use
+this path. The articulated path uses the model's bone weights to assign faces to simulated
+human segments. Detached accessories are excluded from the wearer surface. Skeletal contact
+uses hulls per segment. Collision around a joint therefore approximates the deformed skin.
+Projectile, blast and animated-contact behavior can be configured through the common response
+policy. Weapon registry ownership, ammo, Action pickup and controller release stay with the SDK.
+
+The x86 host offline suite passed, and the standalone Jolt world fixture verified that a rigid
+model's opening stays open to projectiles and contacts. It also checked that an off-centre shot
+changes linear and angular velocity. A comparison with anatomical segment contacts missed the
+weapon-to-body contact on both game builds despite retaining model-based projectile tracing.
+
+Candidate `9E252549…` (loader) and `A919A7F6…` (ragdoll) passed all 23 dropped-item and prop
+checks per build. The 1.0 lab loaded `C:\Windows\SYSTEM32\d3d8.dll` and restored its wrapper
+by hash afterwards. See `build/model-physics-20261206/verified-release-{1.0,1.2}.log`.
+The same build passed ordinary detachment on five wearers, direct shots against a detached hat,
+the walking shove and the truck impact. The shotgun carry fixture stopped on Civil17. In 1.0
+no detached hat appeared during the sampling window. In 1.2 the released hat travelled 0.373 m in
+its first eight flight steps against a 0.38 m minimum and its release pose was below the road
+surface. See `headwear-release-{1.0,1.2}.log` under the same directory. With the previous engine
+and mod pair, the focused shotgun fixture passed on 1.0 and fell below the travel minimum on 1.2.
+The MCP smoke run reached the last Ghidra stage and was stopped while awaiting the server.
+Mafia10Fixes stayed on the previous verified pair (`AA4F99BA…`, `E0DA75A6…`).
+
+## 2026-12-06 — Native model physics completion
+
+Native mission objects created by `create_physicalobject` can transfer into the same rigid
+model provider. The actor remains under script ownership. The host temporarily removes its native
+collision box, forwards the engine's impulse entry and publishes the provider's pose and velocities
+into the native actor for saves and return to engine physics. Destruction removes the provider body.
+The opt-in host operations are available in the C and Rust SDKs. The lab test creates an actor from
+an actual mission script, verifies provider ownership and native impulse handling and destroys it
+through the original script command.
+
+The native hooks were checked against both PE images. `C_PhThing::AI` / `Update` are
+`45A690/45A7A0` in 1.2 and `4BF120/4BF260` in 1.0. `GameInit` and `GameDone` register and erase
+the primitive at actor offset `B8`; `DynInsert` / `DynErase` are `5C36C0/5C38B0` and
+`57E7F0/57E9E0`. The dynamic-grid member at `C4` becomes null when unregistered. The engine's
+physical transform refresh is `460220` or `4C5670` respectively. `ExternalImpuls` verifies the
+mass and moment fields used during the handoff.
+
+The headwear band can open under lateral load and respects the native floor during the handover.
+Tests measure travel against the release velocity and elapsed simulation time, with an explicit
+check for a below-floor release. The skeletal cooker now also builds canine segment surfaces.
+A pending dog hit keeps its local scenery focus until the solver can take the body. Road and
+rail vehicle proxies share the model cook, while the engine retains driving and wheel mechanics.
+
+The exact packaged host (`9D00B2A8…`) and ragdoll (`4B8DB7B1…`) passed all 27 weapon and prop
+checks in both labs. 1.0 used system Direct3D 8. The 1.2 headwear suite passed in one run. The
+1.0 suite passed ordinary detachment, direct shots, contact with the player and truck, and the
+two standing shotgun cases. The running NPC did not move in the first 1.0 scenario. The focused
+repeat on a pedestrian route passed the moving impact and the remaining standing shot. See
+`build/model-physics-completion-20261206/headwear-*.log`. The full offline suite passed.
+
+The checked package was installed in `W:/Mafia10Fixes` from the isolated loader build with
+racing work excluded. The host and the copied live ragdoll image matched their SHA-256 values
+in PID 14780 at the menu. The process loaded system Direct3D 8, answered `ragdoll.model_physics`,
+and was closed. The backup and full hashes are in
+`build/sdk-interop-20261206/backup-Mafia10Fixes-20261206-144742225/receipt.json`.
+
+A settling replay then exposed up to 2 cm of canine muzzle penetration. The final dog head
+contact uses the captured skin and an adjustable margin in the common skeletal cooker. The
+margin accounts for solver penetration slop while projectile queries use mesh triangles. Both
+Clark's Motel replays passed with the final DLL, including native hits, blasts, wheel impact,
+settling and save restore. Both transport replays passed on the unchanged vehicle path, including
+traffic drivers, tram and train passengers and shots blocked by the floor. The final prop fixture
+waits for the player to leave the starting car and uses an upward impulse so adjacent objects
+cannot mask a valid handoff. Both labs passed 28 checks. Logs are the `dogs-support-final-*`,
+`transport-after-stream-*` and `rigid-certified-*` files in `build/model-physics-completion-20261206/`.
+
+The final package (`9D00B2A8…` loader, `1E8D109B…` ragdoll) was installed and the loaded images
+were verified in Mafia10Fixes PID 2356 on system Direct3D 8. This supersedes the earlier candidate
+in PID 14780. The verification process was closed. Final rollback files and hashes are in
+`build/sdk-interop-20261206/backup-Mafia10Fixes-20261206-145421939/receipt.json`.
+
+## 2026-12-06 — Corpse and grounded weapon regression fix
+
+The owner's paused freeride contained a resting officer and three physics-controlled native
+pickups. The weapon with the most shots recorded 44 hits. The officer still had a native
+moving sphere of radius 1.2 m registered near its pre-simulation position. The paused skin
+and solver positions agreed at that instant. The old lab fixture reproduced the duplicate
+sphere in both builds and measured roughly 6 mm of weapon travel after a direct downward
+hit. The earlier walking test crossed the test body with the old build as well.
+
+Expose owner-scoped suppression of dead ground humans' moving proxies. The host uses the
+verified native collision activation pair in each build and tracks the original registration.
+The sleeping pose check now accounts for the native model root and pelvis translations and
+the bone rotations. The rigid provider corrects shallow floor penetration using model
+footprint vertices. Supported weapons use the shared response parameters for rebound and
+sliding, including when a downward shot would otherwise transfer its impulse to the road.
+
+Both retail labs passed all 36 live dropped-item, corpse and prop checks. Those cover the
+absent sphere, a shot waking a settled officer and updating the visible pelvis, Tommy
+walking across the body, normal weapon throw, model floor clearance within 5 mm and over
+55 mm of travel after one downward shot. See
+`build/model-physics-repair-20261206/live-1.0.log` and `live-1.2.log`.
+
+An additional lifecycle probe in both labs translated the engine root by 28 cm while the
+officer slept. The drawn pelvis returned to its prior solver pose, with zero measured drift
+to 0.1 mm resolution, and the solver remained asleep. Unloading the mod restored the original
+moving proxy in both labs.
+
+The standard offline harness and MCP smoke suite passed. The live labs used the exact installed
+host and mod hashes. The native collision activation pair was also confirmed in both Ghidra
+projects. A portable JDK 21 under the build directory started the project servers without a
+system Java change.
+
+The host (`BECFE8B1…`) and ragdoll (`9656A58B…`) were installed and their loaded images
+matched in Mafia10Fixes PID 10208. The owner was returned to the previous freeride
+position on foot, with all three native pickups and the game paused. The native restore
+point recreates the officer and the pickups, while the exact prior Jolt pose and velocity
+are transient. Backup and full hashes are in
+`build/sdk-interop-20261206/backup-Mafia10Fixes-20261206-151351687/receipt.json`.
+
+## 2026-12-06 — Dropped weapon settling
+
+The owner's running scene reproduced the jitter. The dropped weapon with native item ID 12
+moved in 89 of 89 consecutive comparisons, with a peak sampled step of 5.9 mm and a
+maximum rotation change of 3.6 degrees over about four seconds. The rigid provider was
+lifting the live body clear of the native floor between Jolt steps. That disturbed its
+support contacts before the body could settle.
+
+The shared rigid provider now checks native floor clearance once at the transition to
+sleep, publishing the same bottom-corrected pose to the game and to projectile tracing.
+The adjustment leaves the body asleep. Active bodies settle under their normal Jolt contacts.
+The first candidate stopped the motion, but the 1.0 lab exposed a road contact outside the
+5 cm correction probe. The final candidate probes up to 10 cm around the resting footprint.
+
+Both labs passed all 41 dropped-item, corpse and prop checks. The throw settles, the rendered
+lowest point clears the floor within the 5 mm fixture tolerance, and a downward hit wakes the
+body, moves it by over 55 mm and allows it to settle again. Both settled stages compare the
+position and rotation across 12 samples. 1.0 ran on system Direct3D 8.
+See `build/weapon-settle-20261206/live-1.0-final.log` and `live-1.2-final.log`.
+
+Mafia10Fixes hot-reloaded the certified ragdoll DLL (`9D7A1D6B…`) in PID 10208. All three
+nearby pickups, including the weapon used for the baseline, stayed asleep with identical
+reported poses throughout 90 samples each. The prior DLL and PDB and their receipt are in
+`build/weapon-settle-20261206/deploy-owner/`.
+
+## 2026-12-06 — Ragdoll regression audit
+
+The full-city car-impact fixture reproduced frames with roughly 229 ms and 237 ms of
+CPU time on 1.0 and 1.2. The pre-update mod peaked at 25 ms and 24 ms on a matched drive.
+The slow path created a convex prism for every triangle in moving vehicle model parts.
+Restoring the original convex proxy per moving part removed the contact fan-out and kept
+the native wheel identity, while the cabin and railway geometry retained their own path.
+
+The weapon diagnosis compared the rendered mesh, native collision grid and Jolt static
+ray at the same vertex. The two floor queries agreed. A thin-shell weapon could still
+settle with parts below the surface, and tightening the global 20 mm contact allowance
+alone could not recover it. The rigid provider now cooks solid pieces, keeps independent
+contact manifolds, ignores internal mesh edges and resolves contacts with millimetre
+penetration tolerance. It seeds the initial pose and velocities from the same in-flight
+sample. The sleep-time floor lift and the synthetic weapon rebound are removed.
+
+See the [ragdoll audit](../../mafia-ragdoll-mml/docs/JOURNAL.md#2026-12-06--road-impact-and-rigid-contact-audit)
+for the decisions on the five December 6 changes.
+
+The installed DLL (`463EBA40…`) ran 42 checks per build. The representative
+Thompson throw settled at the solver floor to the returned sample precision and its
+second landing also cleared the floor within the 5 mm test allowance. The lab road
+impact fixture reported 25.545 ms and 32.332 ms peak CPU time. The 1.0 ground and
+pickup replay ran on system Direct3D 8. The owner remained paused through the verified
+hot reload in PID 10208. Previous files are backed up in
+`build/ground-contact-20261206/installed-owner/`.
+
+The next owner report captured three new vehicle-impact bodies within 200 ms from a
+24 m/s Phantom. A released `freegang01` cap then contacted the car. The frame ring
+recorded 109.1 ms wall and 99.7 ms CPU in the heaviest frame. The recent slow ticks
+sent progressively longer intervals into the solver, which increased its substep count.
+The bounded step keeps up to four 120 Hz substeps per native tick. On overruns, native
+car, cabin and pedestrian proxies move through the most recent window at their measured
+speed, and seated bodies keep their carrier-relative pose and motion.
+
+The Phantom replay starts three native impacts on the reported street. Peaks fell
+from 57.4 to 42.9 ms on 1.0 and from 37.1 to 35.1 ms on 1.2. The 1.0 p95 rose from
+36.2 to 40.1 ms in that run. On 1.0 with system Direct3D 8, the final replay peaked
+at 44.0 ms. These figures describe the controlled replays on the test machine.
+The owner incident itself was captured before the new DLL was installed.
+The frame, vehicle and ragdoll snapshots are in
+`build/ground-contact-20261206/owner-impact-1796562015279695000.json`.
+
+The final DLL (`ECEDD6CE…`) also publishes released headwear directly from the solver.
+Both drop and prop suites passed all 42 live checks on this DLL. The Jolt world fixture
+and standard host offline suite passed. The final 1.2 DLL also passed the traffic and
+rail fixture in `transport-warm-budget-1.2.log`. Both Motel Clark dog fixtures passed
+on the preceding `463EBA40…` DLL. The final 1.0 DLL passed the stationary eight-pellet
+hat case. The running-pedestrian case remains unverified because the stock pedestrian
+stayed at its starting node in the live test (`headwear-active-web-budget-1.0.log`).
+The owner hot-reloaded the final DLL in PID 10208 as generation 4. The verified backup is in
+`build/ground-contact-20261206/installed-budget-owner/`.
+
+### Comparison with the pre-update DLL
+
+The pre-update ragdoll DLL (`9C567961…`, from the owner's backup before the December 6
+updates) and the final DLL (`ECEDD6CE…`) ran the same three-target Phantom fixture
+twice each per configuration. Only one lab ran at a time. Each configuration kept
+the current host, the same renderer and the same scene. Every run recorded all three
+native impacts. The reported values are the longest full frame in each run, in ms.
+
+| Configuration | Pre-update DLL | Final DLL |
+|---|---:|---:|
+| 1.0, system Direct3D 8 | 33.538, 33.090 | 32.339, 30.167 |
+| 1.0, Direct3D wrapper | 34.440, 36.150 | 30.624, 34.158 |
+| 1.2, Direct3D wrapper | 46.859, 35.584 | 33.970, 42.361 |
+
+On system Direct3D 8 the pre-update p95 values were 20.717 and 19.884 ms. The final
+values were 20.044 and 18.914 ms. Both DLLs can produce a visible long frame under
+grouped contact. Neither reached the 109.1 ms observed in the original owner incident
+during these repeats. The earlier 44.0 ms final run on 1.0 remains a separate observation.
+Raw frame rings and verified DLL hashes are in
+`build/ground-contact-20261206/old-vs-new-1796562991217021600/`.
+
+## 2026-12-06 — Mission-placed corpses and impact profiling
+
+The body beside TruckB in the owner's paused mise09-prejimka was Enemy13C2.
+This generic C_actor was absent from humans.list and had its default alive byte
+set. The scene file gives it a full human model and the lying pose. Paulie's
+mission script toggles the two model copies instead of killing a human actor.
+The owner's snapshot is in
+`build/ground-contact-20261206/scripted-corpse-before/owner-6732-before.json`.
+
+The mod now adopts supported, stationary lying models with a complete rig
+through existing SDK actor, frame and scene queries. The skeletal solver and
+projectile provider take the posed model. A hide, model replacement or new scripted
+pose releases the binding. Dead humans with an initially unavailable binding
+retry. Both retail labs passed reveal, native projectile, hide and reveal again
+at the same story checkpoint.
+
+The impact profile found a cold setup charge in HUMAN_HIT and continuous collision
+casts through model hulls. Prepare nearby model geometry before impact and compact
+the thin shell into convex connected patches. Keep the exact projectile surfaces.
+The per-impact diagnostic file writes are opt-in. The existing bridge queries
+continue to return the recorded poses and contacts.
+
+| Three-hit 1.0 system Direct3D 8 replay | Previous DLL | Candidate DLL |
+|---|---:|---:|
+| Peak HUMAN_HIT site | 10.0–11.3 ms | 5.6–5.8 ms |
+| Peak MISSION_TICK site | 10.1–20.3 ms | 8.6–9.9 ms |
+| Peak game-thread CPU time | 26.0–27.4 ms | 23.2–24.4 ms |
+| Longest frame | 31.5–37.6 ms | 28.1–31.4 ms |
+
+These are ranges over three repeats per DLL. The frame records and attributed
+mod site timings are in
+`build/ground-contact-20261206/scene-corpse-final-perf-1796564364371087300/`.
+
+The 1.2 wrapper replay completed all three impacts with a 32.6 ms peak frame.
+With the mod unloaded on 1.0, both control runs still recorded all three stock
+impacts. Peak frames were 26.5 and 54.4 ms. The latter spent 9.0 ms on the
+game thread and 0.3 ms in Present. The control demonstrates a long frame
+without ragdoll and does not identify the source of the remaining wait.
+See `build/ground-contact-20261206/scene-corpse-native-control-1796564432146631600/`.
+
+The final build passed 42 checks per retail build for ground contact, corpse
+interaction, item release and recovery, save/load, and native prop lifecycle.
+The offline Jolt fixture passed with the compact shell and solid contact policies.
+Vehicle and shotgun headwear handover cases also passed on both builds with
+the test road already loaded. The first cold test reached the road while its
+colliders were still being gathered and missed the vehicle-carry precondition.
+
+Mafia10Fixes hot-reloaded `EB2EF936…` as generation 2 in PID 6732 with the
+mission left paused. The exact loaded DLL hash was verified. The body is adopted
+on the mission ticks after resuming. Backup and installation receipt are in
+`build/ground-contact-20261206/scripted-corpse-before/owner-6732-backup/`.
+
+### 2026-12-06 — Frame time with ragdoll unloaded
+
+The original stock impact frame measured 54.438 ms wall time, 9.042 ms of
+game-thread CPU and 0.295 ms in Present. That recording did not include
+phase boundaries. Cold replays on 1.0 system Direct3D 8 reproduced 57.719 ms
+and 53.846 ms frames on passes without target actors. Scene rendering before
+Present occupied 45.867 and 38.124 ms respectively. The 57.719 ms frame
+reported 8.649 ms of game-thread CPU, 5.988 ms in the native limiter sleep,
+1.103 ms in the pre-Present yield and 0.272 ms in Present. The 53.846 ms frame
+reported 7.662 ms of CPU, 5.969 ms in the limiter and 1.482 ms in Present.
+The stock limiter showed no repeated overrun in the matched replay.
+
+The 53.846 ms sample set began late in the render interval and caught LS3DF
+and the Direct3D 8 path through a Windows critical section. A separate
+34.229 ms frame, including 24.329 ms of scene rendering, caught the
+NVIDIA D3D driver and `NtGdiDdDDIUnlock2`. These stack samples locate the
+thread at specific instants. They do not time the whole driver call or
+assign the original 54.438 ms frame to that call.
+
+The repeatable 25–28 ms cold-start spike aligned with the controller watch's
+three-second retry. One matched frame ran 26.367 ms with 10.231 ms in
+`JoyBeforeControls`, and 18.582 ms in the same part of the replay with
+automatic checks disabled. Both target hits and clear-road controls showed
+the retry. `host/joyplug.cpp` now enumerates on a Windows worker, then
+consumes the result on the game thread. The notification debounce, startup
+and device-change retries, index ownership and native reacquisition path
+remain in use. New notifications or an explicit controller change invalidate
+an outstanding snapshot.
+
+The test's forced starting acceleration also ran the vehicle incident
+recorder synchronously for about 3.5–5 ms at the beginning of some clips.
+This is a different frame from either long render stall. Detailed native
+timelines, stack samples, and the original binary are in
+`build/frame-wait-audit-20261206/`.
+
+Direct timing in six cold 1.0 replays with system Direct3D 8 found a
+13.562 ms `NtGdiDdDDIUnlock2` call in a 36.203 ms frame. The call ended in
+`d3d8.dll!Unlock2Cb`, resolved from its matching Microsoft PDB. The earlier
+slow-render sample's stack also contained the system runtime's vertex buffer
+unlock. Six otherwise matched DXWrapper replays recorded no graphics
+kernel calls of 4 ms or longer during the scene render. The comparison
+sample was too short to establish that DXWrapper eliminates the rare event.
+
+The isolated x86 candidate made both automatic startup checks and kept the
+attached Xbox controller acquired in all six drive and impact trials across
+the two builds. The maximum measured game-thread controller-watch time was
+0.011–0.013 ms. The full stock impact frames peaked at 20.458 ms in 1.0
+and 20.211 ms in 1.2. With ragdoll enabled, peak frames were 29.521 and
+36.198 ms, respectively. Their main cost was the mission-update chain,
+largely CPU time, with under 0.002 ms in the controller watch at the peaks.
+On each build, dropping the opened device before the startup retry caused
+the second automatic check to reopen and acquire the same controller.
+This exercised the recovery while no device notification was pending.
+The offline suite finished with `ALL PASSED`.
+
+Mafia10Fixes loaded isolated host `99A763A1…` in PID 20440. The ordinary
+launch returned Windows error 740. The documented process-local RunAsInvoker
+launch succeeded and restored `mise09-prejimka` from
+`before-background-joy-20261206`. The bridge confirmed the paused mission,
+Tommy's position, facing, health and exact inventory ammunition, with both
+the sniper and ragdoll mods loaded. The file backup and restore point are in
+`build/frame-wait-audit-20261206/owner-6732-backup/`.
+
+The native 1.0 follow-up used four cold repeats of each path, 6.5 seconds
+per clip, with the controller retry excluded from the measurement. The test
+selected the engine's existing `DrawIndexedPrimitiveUP` fallback for the
+shared shadow-draw function. The average number of native vertex-buffer
+unlocks fell from 7.18 to 6.42 per frame. The render p99 moved from 8.12 to
+6.79 ms, while the maximum render time went from 11.21 to 15.67 ms.
+Both cohorts completed the native impacts and topped out below the 54 ms
+incident. The test supports investigating native buffer lifetime, with the
+shadow branch as a lab diagnostic only. The counters and phase records are
+in `native-vb-*.json` in the audit directory.
+
+### 2026-12-06 — Long frames attributed to Direct3D buffer waits
+
+The original 54.438 ms record had no call or phase timings. Cold 1.0 replays
+with ragdoll unloaded reproduced the same low-CPU, pre-Present pattern:
+
+| Frame | Game thread CPU | Scene render | Present | Timed calls |
+|---|---:|---:|---:|---|
+| 57.228 ms | 6.884 ms | 44.670 ms | 0.288 ms | 19.726 ms in `D3DKMTLock2` nested in the draw at `I3D_object::m_RenderFGroup` |
+| 59.223 ms | 8.433 ms | 48.464 ms | 0.315 ms | 21.322 ms of allocation unlock and 9.893 ms of vertex-buffer lock |
+| 72.526 ms | 7.559 ms | 62.169 ms | 0.301 ms | 32.621 ms of allocation unlock and 8.982 ms of vertex-buffer lock |
+
+Both of the last two frames had zero impact events. The long grouped
+unlocks returned to `C_VBManager::m_UnlockAllVBuffers` at 1.0 LS3DF
+`+0x66275`. The long buffer lock returned to the billboard draw preparation
+at `+0x761C`, with most of that lock in a Windows object wait. An earlier
+40.168 ms frame included a separate 13.327 ms allocation unlock from
+`IGraph::DrawIndexedPrimitiveList` at `+0x6A028`. A post-call stack and the
+shared-pool call site distinguish that case from the grouped flush.
+
+The diagnostics timed 32 native Direct3D 8 entry points and 13 graphics
+kernel calls, recorded the Windows thread state, and compared the render
+interval with clock observers on different logical processors. No clock
+observer gap of 5 ms or more overlapped the 59.223 or 72.526 ms render
+interval. Some other long frames coincided with clock-observer scheduling
+gaps, and a 44.521 ms frame spent 26.069 ms in LS3DF's pre-Present
+`Sleep(0)`. One 61.597 ms frame remains individually unattributed. The
+kernel ETW session required privileges unavailable to the test process.
+Raw evidence is in `build/frame-wait-audit-20261206/`, especially
+`cross54-5-1.0-01-native.json`, `watch54-3-1.0-01-native.json` and
+`timed54-5-1.0-01-native.json`.
+
+The original DXWrapper also produced a 61.965 ms frame with 59.181 ms of
+scene rendering, and a 52.871 ms frame. The sampled stacks on both reached
+`NtDelayExecution` through DDrawCompat's injected `Sleep(0)`, and the game
+thread was Ready with wait reason `WrYieldExecution`. The local wrapper
+patch restricts those busy-wait hooks to DirectDraw, so the pure D3d8to9
+path can use the loader's existing vertex/index-buffer renaming without
+injecting a thread yield into Direct3D runtime calls.
+
+The rebuilt wrapper passed five 14.5-second impact replays on 1.0 and two
+on 1.2, including one with ragdoll enabled. The maximum measured scene
+render was 18.872 ms across 4,571 renders on 1.0 and 23.068 ms across
+1,828 on 1.2. The control wrapper still recorded a 5.208 ms `Sleep(0)`
+from the diagnosed injection site. The updated replays recorded zero such
+calls at the 4 ms trace threshold. The 77.620 ms sample on the updated
+wrapper spent 5.954 ms in scene rendering and 0.144 ms in Present. It
+belongs to the separate frame-pacing investigation.
+
+Native buffer readback matched all 376 checked pages on 1.0 and all
+1,026 on 1.2. The exact owner package, configured with only D3d8to9 and
+D3d9to9Ex, rendered a 1.0 Free Ride scene at 1024×768 and matched another
+128 pages. The x86 wrapper smoke test completed its no-TLS callbacks and
+three device resizes, preserving the managed texture. The offline suite
+exited zero with `ALL PASSED`.
+
+Mafia10Fixes loaded wrapper `51864AA7…` and host `99A763A1…` in PID
+11384. The bridge reported Direct3D 9, 69 buffer renames and zero buffer
+failures during installation verification. The game used the process-local
+RunAsInvoker launch and restored `mise09-prejimka` from
+`before-renderer-20261206` with the same position, health and ammunition.
+The mission returned to the pause menu and the window returned to its
+previous minimized state. The independent wrapper package and restore
+point are recorded under `build/frame-wait-audit-20261206/`.

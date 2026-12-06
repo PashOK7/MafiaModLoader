@@ -6,9 +6,9 @@ says this build is ours.
 
     python third_party/dxwrapper/patch.py [dxwrapper folder]
 
-1. Hooks that any thread may call keep off thread-local storage on a thread that has none. With D3d8to9 on, dxwrapper
-   installs DDrawCompat's Win32 hooks (GetTickCount, timeGetTime, PeekMessage, GetMessage, the waits,
-   EnumDisplaySettings, GetVersionEx, RegQueryValueExA, RegGetValueW...) in every thread of the process, and some of
+1. Hooks that any thread may call keep off thread-local storage on a thread that has none. dxwrapper installs
+   DDrawCompat's Win32 hooks (display settings, version, registry, and for DirectDraw the waiting functions)
+   in every thread of the process, and some of
    them read a thread_local or a function's static (MSVC's thread-safe statics check an epoch kept in TLS). A thread made with
    NtCreateThreadEx's SkipThreadAttach (injectors, overlays, protections make theirs so) has no TLS vector: the read is
    at null + 4 * the module's TLS index, and the game dies (seen 2026-10-19 in a player's Mafia 1.2 on Windows 11 24H2:
@@ -26,6 +26,8 @@ says this build is ours.
    levels while they are locked, kept least recently used within a budget and read back from the video memory when
    one let go is locked again; the device's writes into such a texture (UpdateSurface, UpdateTexture, StretchRect,
    ColorFill) mark its copies out of date.
+4. Install DDrawCompat's busy-wait hooks only for DirectDraw. The shared startup also runs for D3d8to9, where the
+   hooks put a Sleep(0) in unrelated Win32 calls made by the Direct3D runtime and driver on the render thread.
 """
 import os
 import re
@@ -81,6 +83,17 @@ EDITS = [
      '\t\t\tmitigateBusyWaiting();\n'
      '\t\t}\n'
      '\t\treturn Compat32::g_origFuncPtr<func>(params...);\n'),
+    (COMPAT + 'Dll/DllMain.cpp',
+     '\t\tCompat32::Log() << "Installing Win32 hooks";\n'
+     '\t\tWin32::WaitFunctions::installHooks();\n'
+     '\t\tDisableProcessWindowsGhosting();\n',
+     '\t\t// (MML: patch.py) Busy-wait mitigation belongs to DirectDraw, not D3d8to9.\n'
+     '\t\tif (Config.Dd7to9)\n'
+     '\t\t{\n'
+     '\t\t\tCompat32::Log() << "Installing Win32 hooks";\n'
+     '\t\t\tWin32::WaitFunctions::installHooks();\n'
+     '\t\t}\n'
+     '\t\tDisableProcessWindowsGhosting();\n'),
     # the log's first line says the build is ours (the zlib license: altered versions plainly marked)
     ('Dllmain/Dllmain.cpp',
      '\t\tLogging::Log() << "Starting DxWrapper v" << APP_VERSION;\n',

@@ -894,6 +894,11 @@ impl Host {
     pub fn action_held(&self, slot: i32) -> f32 {
         unsafe { f!(self, action_held)(slot) }
     }
+    /// Native on-foot aim sensitivity in radians per input unit.
+    pub fn aim_axis_scale(&self) -> Option<f32> {
+        let value = unsafe { host_fn!(self, aim_axis_scale)?() };
+        (value > 0.0).then_some(value)
+    }
     pub fn action_pressed(&self, slot: i32) -> bool {
         unsafe { f!(self, action_pressed)(slot) != 0.0 }
     }
@@ -1223,13 +1228,14 @@ pub mod media;
 pub mod people;
 pub mod world;
 
-pub use control::{CarDynamics, CarInteraction, RailwayMotionState, RoadSeat, TransportOccupant, TransportShot, VehicleBody, VehicleStep};
+pub use control::{CarDynamics, CarInteraction, RailwayMotionState, RoadSeat, TransportOccupant, TransportShot,
+    VehicleBody, VehicleStep, WheelContact};
 pub use data::{Model, ModelMesh, Progress, Stats};
 pub use gfx::{AtmosphereSettings, AtmosphereState, GeomCapture, GfxFrame, MeshPiece, ShaderRule, ViewCamera};
 pub use media::{Marker, MenuControl, SoundState};
 pub use people::{ActorScale, ActorState, Bone, Capsule, DogHit, DogState, DrawShape, FrameInfo, FrameLocalPose,
     FramePoseWrite, HumanAnim, HumanMotionState, ItemDef, PedCarImpact, Pedestrian, PedestrianState,
-    PedMotion, PedMotionPhase, ProjectileHit, ProjectileSegment, SkinBone, SkinLod, SkinMesh};
+    PedMotion, PedMotionPhase, ProjectileHit, ProjectileSegment, RagdollGrip, SkinBone, SkinLod, SkinMesh};
 pub use world::{Exhaust, Light, Particle, ParticleDef, Shape, Water, WebNode};
 
 /// The `windows` crate this one is built with (feature "windows"): the typed Direct3D 11 and 9 interfaces.

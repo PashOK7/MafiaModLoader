@@ -1,0 +1,9 @@
+{
+  "id": "sdk_interop_probe",
+  "name": "SDK interoperability test client",
+  "version": "1",
+  "entry": "sdk_interop_probe.dll",
+  "enabled": false,
+  "gfx": true,
+  "builds": ["1.0", "1.2"]
+}

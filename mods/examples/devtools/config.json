@@ -13,5 +13,7 @@
   "mouse": 1,
   "fov": 0,
   "hide_hud": false,
-  "hud_hotkey": "F4"
+  "hud_hotkey": "F4",
+  "wireframe": false,
+  "script_debug": false
 }

@@ -102,7 +102,7 @@ Taps can also start with the game, before its first frame: `"taps": ["5409D0 n=4
 | `prop.show` | `prop`, `on` | shown or hidden (the frame's SetOn) |
 | `prop.remove` | `prop` or `all` | taken out of the scene and released |
 | `prop.anim` | `prop`, `play` (an animation of anims\: `"walk1"`), `loop`, `weight`; or `stop: true` | played on the prop's model as the scripts' `model_playanim` (its frames move the model's frames of the same names); its entry |
-| `prop.physics` | `prop`, `on` (default true), `mass` (kg, default 10), `velocity` [x, y, z] | a prop in the world made a physical object as the scripts' `create_physicalobject` (a box from its bounds: it falls, is struck, stood on, shot); `on: false` takes it out; its entry |
+| `prop.physics` | `prop`, `on` (default true), `mass` (kg, default 10), `velocity` [x, y, z] | uses the registered model physics provider (`physics.backend: model`) or the native engine; `on: false` takes physics out; its entry |
 | `prop.push` | `prop`, `impulse` [x, y, z] (kg m/s), `at` (a point of the world; default its centre) | an impulse to a physical prop; its entry |
 | `files.game` | `match` (a pattern: `"models\*.4ds"`, `"*.5ds"`; `*` and `?`, without regard to case; default every one), `limit` (500) | every file the game can open by that name: `count`, `files` (`name`, `from`: an archive, `folder` (the game's), or a mod's id), `from` (how many from each), `scanned` |
 | `model.file` | `frame`, `prop` or `actor` (default `"player"`) | the file the model above it was opened by (LS3D keeps it: `"Models\Tommy.i3d"`), `4ds` (the file's name) |
@@ -213,6 +213,8 @@ Taps can also start with the game, before its first frame: `"taps": ["5409D0 n=4
 | `world.cars` | `query` (a part of a name or a model) | the game's car list: `id`, `name`, `model` |
 | `world.items` | `query` | the items of `tables\predmety.def`: `id` (what `human_addweapon` takes), `name`, `kind` (`firearm`, `throwable`, `melee`, `item`), `model`, `magazine`, `reserve`, `flags`; a mod's item its `mod` ("mod/name") |
 | `items.define` | `name` (the bridge's own), `label`, `model`, `like` (the game's item copied, default 16 a key), `flags` (-1: like's), `collected` | `id` (35 and up, kept for the name in `mml\items.json`), `key`, `name` |
+| `items.dropped` | | Native dropped inventory items with session `id`, `phase` (1 flying, 2 pickup, 3 restored), item ID, ammunition, motion owner and holder flags, world pose and velocities, and local bounds |
+| `items.pickup` | `id` (from `items.dropped`) | `collected`: the on-foot player collected this item into the native inventory |
 | `stats.state` | | in-memory counters requested by mods: `collecting`, `game` (reset on load) and `profile` (collection-session totals), each `kills`, `deaths`, `shots`, `hits`, `cars_driven`, `crashes`, `falls`, `items`, `on_foot_m`, `in_vehicle_m`, `played_s`, `money_earned`, `money_spent`; `profile_number`. Read-only; does not enable collection or save data |
 | `profile.progress` | | the profile's own progress: `profile`, `name`, `chapter` (its newest story save's), `newest_slot`, `saves_count`, `saves` (each `slot`, `name`), `freeride_level`, `race_cars`, `steal_cars`, `freeride_cars` (the car groups' letters), `garage` (each `index`, `car`) |
 | `items.state` | | `known`, `game_items`, `count`, `installed` (the table moved to the loader's), `room`, `file`, `items` (each `id`, `key`, `defined` this run; `label`, `like`, `model`, `flags`) |

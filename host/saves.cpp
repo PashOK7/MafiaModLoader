@@ -224,6 +224,7 @@ int __fastcall hkLoad(void *mgr, void *edx) {
     }
     SceneResidencySceneChanged(); // same-mission loads need not close/open the native mission
     AnimsBeforeLoad();
+    DroppedItemsReset();
     auto load = [&] { return oLoad(mgr, edx); };
     int r = LoadWorld(load);
     if (g_restoring.active && slot == kRestoreSlot) {

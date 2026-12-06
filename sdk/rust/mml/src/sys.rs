@@ -53,6 +53,9 @@ pub const MML_HUMAN_STATE_STAND: u32 = 1;
 pub const MML_HUMAN_STATE_MOVE: u32 = 2;
 pub const MML_HUMAN_STATE_AIR: u32 = 3;
 pub const MML_HUMAN_STATE_RUN_JUMP: u32 = 11;
+pub const MML_DROP_FLYING: u32 = 1;
+pub const MML_DROP_PICKUP: u32 = 2;
+pub const MML_DROP_RESTORED: u32 = 3;
 pub const MML_GFX_UI_OFF: u32 = 0;
 pub const MML_GFX_UI_TAKE: u32 = 1;
 pub const MML_GFX_UI_HIDE: u32 = 2;
@@ -86,6 +89,7 @@ pub const MML_WORLD_ALL: u32 = 3;
 pub const MML_WORLD_NO_PEOPLE: u32 = 256;
 pub const MML_WORLD_NO_CARS: u32 = 512;
 pub const MML_PROP_ANIM_LOOP: u32 = 1;
+pub const MML_PROP_PHYSICS_NATIVE: u32 = 1;
 pub const MML_SHADE_OBJECT: u32 = 1;
 pub const MML_SHADE_LIGHTMAPPED: u32 = 2;
 pub const MML_SHADE_BILLBOARD: u32 = 4;
@@ -120,6 +124,7 @@ pub const MML_MARKER_EDGE: u32 = 4;
 pub const MML_MARKER_RADAR: u32 = 8;
 pub const MML_MARKER_COMPASS: u32 = 16;
 pub const MML_ACTOR_MESH_HIDDEN_ROOT: u32 = 1;
+pub const MML_BULLET_EXTERNAL_SHAPE: i32 = -1;
 pub const MML_CAMERA_PROJECTION_FOV: u32 = 1;
 pub const MML_CAMERA_PROJECTION_EXACT: u32 = 2;
 pub const MML_ZONE_PLAYER: u32 = 1;
@@ -304,7 +309,10 @@ impl MmlEventType {
     pub const DOG_HIT: MmlEventType = MmlEventType(40);
 }
 impl MmlEventType {
-    pub const COUNT_: MmlEventType = MmlEventType(41);
+    pub const SCRIPT_DEBUG_TEXT: MmlEventType = MmlEventType(41);
+}
+impl MmlEventType {
+    pub const COUNT_: MmlEventType = MmlEventType(42);
 }
 #[repr(transparent)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
@@ -1379,6 +1387,220 @@ const _: () = {
     ["Offset of field: MmlCarDynamics::mass"]
         [::core::mem::offset_of!(MmlCarDynamics, mass) - 40usize];
 };
+impl MmlWheelContactFlags {
+    pub const MML_WHEEL_GROUNDED: MmlWheelContactFlags = MmlWheelContactFlags(1);
+}
+impl MmlWheelContactFlags {
+    pub const MML_WHEEL_TOUCHED: MmlWheelContactFlags = MmlWheelContactFlags(2);
+}
+impl MmlWheelContactFlags {
+    pub const MML_WHEEL_DETACHED: MmlWheelContactFlags = MmlWheelContactFlags(4);
+}
+#[repr(transparent)]
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub struct MmlWheelContactFlags(pub ::core::ffi::c_int);
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MmlWheelContact {
+    pub size: u32,
+    pub flags: u32,
+    pub material: ::core::ffi::c_int,
+    pub point: MmlVec3,
+    pub normal: MmlVec3,
+    pub rolling: MmlVec3,
+    pub velocity: MmlVec3,
+    pub tire_force: MmlVec3,
+    pub suspension_force: f32,
+    pub slip_sine: f32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlWheelContact"][::core::mem::size_of::<MmlWheelContact>() - 80usize];
+    ["Alignment of MmlWheelContact"][::core::mem::align_of::<MmlWheelContact>() - 4usize];
+    ["Offset of field: MmlWheelContact::size"]
+        [::core::mem::offset_of!(MmlWheelContact, size) - 0usize];
+    ["Offset of field: MmlWheelContact::flags"]
+        [::core::mem::offset_of!(MmlWheelContact, flags) - 4usize];
+    ["Offset of field: MmlWheelContact::material"]
+        [::core::mem::offset_of!(MmlWheelContact, material) - 8usize];
+    ["Offset of field: MmlWheelContact::point"]
+        [::core::mem::offset_of!(MmlWheelContact, point) - 12usize];
+    ["Offset of field: MmlWheelContact::normal"]
+        [::core::mem::offset_of!(MmlWheelContact, normal) - 24usize];
+    ["Offset of field: MmlWheelContact::rolling"]
+        [::core::mem::offset_of!(MmlWheelContact, rolling) - 36usize];
+    ["Offset of field: MmlWheelContact::velocity"]
+        [::core::mem::offset_of!(MmlWheelContact, velocity) - 48usize];
+    ["Offset of field: MmlWheelContact::tire_force"]
+        [::core::mem::offset_of!(MmlWheelContact, tire_force) - 60usize];
+    ["Offset of field: MmlWheelContact::suspension_force"]
+        [::core::mem::offset_of!(MmlWheelContact, suspension_force) - 72usize];
+    ["Offset of field: MmlWheelContact::slip_sine"]
+        [::core::mem::offset_of!(MmlWheelContact, slip_sine) - 76usize];
+};
+impl MmlRagdollGripOp {
+    pub const MML_RAGDOLL_TRACE: MmlRagdollGripOp = MmlRagdollGripOp(1);
+}
+impl MmlRagdollGripOp {
+    pub const MML_RAGDOLL_GRAB: MmlRagdollGripOp = MmlRagdollGripOp(2);
+}
+impl MmlRagdollGripOp {
+    pub const MML_RAGDOLL_MOVE: MmlRagdollGripOp = MmlRagdollGripOp(3);
+}
+impl MmlRagdollGripOp {
+    pub const MML_RAGDOLL_RELEASE: MmlRagdollGripOp = MmlRagdollGripOp(4);
+}
+impl MmlRagdollGripOp {
+    pub const MML_RAGDOLL_GRIP_STATE: MmlRagdollGripOp = MmlRagdollGripOp(5);
+}
+impl MmlRagdollGripOp {
+    pub const MML_RAGDOLL_CANCEL_CLIENT: MmlRagdollGripOp = MmlRagdollGripOp(6);
+}
+impl MmlRagdollGripOp {
+    pub const MML_RAGDOLL_CANCEL_ALL: MmlRagdollGripOp = MmlRagdollGripOp(7);
+}
+#[repr(transparent)]
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub struct MmlRagdollGripOp(pub ::core::ffi::c_int);
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct MmlDroppedItem {
+    pub size: u32,
+    pub id: u32,
+    pub phase: u32,
+    pub controlled: u32,
+    pub held: u32,
+    pub release_sequence: u32,
+    pub item: u32,
+    pub loaded: u32,
+    pub reserve: u32,
+    pub frame: *mut ::core::ffi::c_void,
+    pub position: MmlVec3,
+    pub rotation: [f32; 4usize],
+    pub bounds_min: MmlVec3,
+    pub bounds_max: MmlVec3,
+    pub linear: MmlVec3,
+    pub angular: MmlVec3,
+    pub release_velocity: MmlVec3,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlDroppedItem"][::core::mem::size_of::<MmlDroppedItem>() - 128usize];
+    ["Alignment of MmlDroppedItem"][::core::mem::align_of::<MmlDroppedItem>() - 4usize];
+    ["Offset of field: MmlDroppedItem::size"]
+        [::core::mem::offset_of!(MmlDroppedItem, size) - 0usize];
+    ["Offset of field: MmlDroppedItem::id"][::core::mem::offset_of!(MmlDroppedItem, id) - 4usize];
+    ["Offset of field: MmlDroppedItem::phase"]
+        [::core::mem::offset_of!(MmlDroppedItem, phase) - 8usize];
+    ["Offset of field: MmlDroppedItem::controlled"]
+        [::core::mem::offset_of!(MmlDroppedItem, controlled) - 12usize];
+    ["Offset of field: MmlDroppedItem::held"]
+        [::core::mem::offset_of!(MmlDroppedItem, held) - 16usize];
+    ["Offset of field: MmlDroppedItem::release_sequence"]
+        [::core::mem::offset_of!(MmlDroppedItem, release_sequence) - 20usize];
+    ["Offset of field: MmlDroppedItem::item"]
+        [::core::mem::offset_of!(MmlDroppedItem, item) - 24usize];
+    ["Offset of field: MmlDroppedItem::loaded"]
+        [::core::mem::offset_of!(MmlDroppedItem, loaded) - 28usize];
+    ["Offset of field: MmlDroppedItem::reserve"]
+        [::core::mem::offset_of!(MmlDroppedItem, reserve) - 32usize];
+    ["Offset of field: MmlDroppedItem::frame"]
+        [::core::mem::offset_of!(MmlDroppedItem, frame) - 36usize];
+    ["Offset of field: MmlDroppedItem::position"]
+        [::core::mem::offset_of!(MmlDroppedItem, position) - 40usize];
+    ["Offset of field: MmlDroppedItem::rotation"]
+        [::core::mem::offset_of!(MmlDroppedItem, rotation) - 52usize];
+    ["Offset of field: MmlDroppedItem::bounds_min"]
+        [::core::mem::offset_of!(MmlDroppedItem, bounds_min) - 68usize];
+    ["Offset of field: MmlDroppedItem::bounds_max"]
+        [::core::mem::offset_of!(MmlDroppedItem, bounds_max) - 80usize];
+    ["Offset of field: MmlDroppedItem::linear"]
+        [::core::mem::offset_of!(MmlDroppedItem, linear) - 92usize];
+    ["Offset of field: MmlDroppedItem::angular"]
+        [::core::mem::offset_of!(MmlDroppedItem, angular) - 104usize];
+    ["Offset of field: MmlDroppedItem::release_velocity"]
+        [::core::mem::offset_of!(MmlDroppedItem, release_velocity) - 116usize];
+};
+impl Default for MmlDroppedItem {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct MmlRagdollGrip {
+    pub size: u32,
+    pub op: MmlRagdollGripOp,
+    pub handle: u32,
+    pub actor: *mut ::core::ffi::c_void,
+    pub from: MmlVec3,
+    pub to: MmlVec3,
+    pub target: MmlVec3,
+    pub release_velocity: *const MmlVec3,
+    pub point: MmlVec3,
+    pub normal: MmlVec3,
+    pub velocity: MmlVec3,
+    pub part: ::core::ffi::c_int,
+    pub fraction: f32,
+    pub touching: ::core::ffi::c_int,
+    pub contact_point: MmlVec3,
+    pub contact_normal: MmlVec3,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlRagdollGrip"][::core::mem::size_of::<MmlRagdollGrip>() - 128usize];
+    ["Alignment of MmlRagdollGrip"][::core::mem::align_of::<MmlRagdollGrip>() - 4usize];
+    ["Offset of field: MmlRagdollGrip::size"]
+        [::core::mem::offset_of!(MmlRagdollGrip, size) - 0usize];
+    ["Offset of field: MmlRagdollGrip::op"][::core::mem::offset_of!(MmlRagdollGrip, op) - 4usize];
+    ["Offset of field: MmlRagdollGrip::handle"]
+        [::core::mem::offset_of!(MmlRagdollGrip, handle) - 8usize];
+    ["Offset of field: MmlRagdollGrip::actor"]
+        [::core::mem::offset_of!(MmlRagdollGrip, actor) - 12usize];
+    ["Offset of field: MmlRagdollGrip::from"]
+        [::core::mem::offset_of!(MmlRagdollGrip, from) - 16usize];
+    ["Offset of field: MmlRagdollGrip::to"][::core::mem::offset_of!(MmlRagdollGrip, to) - 28usize];
+    ["Offset of field: MmlRagdollGrip::target"]
+        [::core::mem::offset_of!(MmlRagdollGrip, target) - 40usize];
+    ["Offset of field: MmlRagdollGrip::release_velocity"]
+        [::core::mem::offset_of!(MmlRagdollGrip, release_velocity) - 52usize];
+    ["Offset of field: MmlRagdollGrip::point"]
+        [::core::mem::offset_of!(MmlRagdollGrip, point) - 56usize];
+    ["Offset of field: MmlRagdollGrip::normal"]
+        [::core::mem::offset_of!(MmlRagdollGrip, normal) - 68usize];
+    ["Offset of field: MmlRagdollGrip::velocity"]
+        [::core::mem::offset_of!(MmlRagdollGrip, velocity) - 80usize];
+    ["Offset of field: MmlRagdollGrip::part"]
+        [::core::mem::offset_of!(MmlRagdollGrip, part) - 92usize];
+    ["Offset of field: MmlRagdollGrip::fraction"]
+        [::core::mem::offset_of!(MmlRagdollGrip, fraction) - 96usize];
+    ["Offset of field: MmlRagdollGrip::touching"]
+        [::core::mem::offset_of!(MmlRagdollGrip, touching) - 100usize];
+    ["Offset of field: MmlRagdollGrip::contact_point"]
+        [::core::mem::offset_of!(MmlRagdollGrip, contact_point) - 104usize];
+    ["Offset of field: MmlRagdollGrip::contact_normal"]
+        [::core::mem::offset_of!(MmlRagdollGrip, contact_normal) - 116usize];
+};
+impl Default for MmlRagdollGrip {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+pub type MmlRagdollGripFn = ::core::option::Option<
+    unsafe extern "C" fn(
+        client: *mut MmlMod,
+        request: *mut MmlRagdollGrip,
+        user: *mut ::core::ffi::c_void,
+    ) -> ::core::ffi::c_int,
+>;
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone)]
 pub struct MmlRailwayMotionState {
@@ -2824,6 +3046,67 @@ const _: () = {
     ["Offset of field: MmlPropPhysics::velocity"]
         [::core::mem::offset_of!(MmlPropPhysics, velocity) - 4usize];
 };
+impl MmlPropPhysicsOp {
+    pub const MML_PROP_PHYSICS_CREATE: MmlPropPhysicsOp = MmlPropPhysicsOp(1);
+}
+impl MmlPropPhysicsOp {
+    pub const MML_PROP_PHYSICS_REMOVE: MmlPropPhysicsOp = MmlPropPhysicsOp(2);
+}
+impl MmlPropPhysicsOp {
+    pub const MML_PROP_PHYSICS_IMPULSE: MmlPropPhysicsOp = MmlPropPhysicsOp(3);
+}
+#[repr(transparent)]
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub struct MmlPropPhysicsOp(pub ::core::ffi::c_int);
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct MmlPropPhysicsRequest {
+    pub size: u32,
+    pub op: MmlPropPhysicsOp,
+    pub frame: *mut ::core::ffi::c_void,
+    pub initial: MmlPropPhysics,
+    pub impulse: MmlVec3,
+    pub point: MmlVec3,
+    pub native_actor: *mut ::core::ffi::c_void,
+    pub angular_velocity: MmlVec3,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlPropPhysicsRequest"][::core::mem::size_of::<MmlPropPhysicsRequest>() - 68usize];
+    ["Alignment of MmlPropPhysicsRequest"]
+        [::core::mem::align_of::<MmlPropPhysicsRequest>() - 4usize];
+    ["Offset of field: MmlPropPhysicsRequest::size"]
+        [::core::mem::offset_of!(MmlPropPhysicsRequest, size) - 0usize];
+    ["Offset of field: MmlPropPhysicsRequest::op"]
+        [::core::mem::offset_of!(MmlPropPhysicsRequest, op) - 4usize];
+    ["Offset of field: MmlPropPhysicsRequest::frame"]
+        [::core::mem::offset_of!(MmlPropPhysicsRequest, frame) - 8usize];
+    ["Offset of field: MmlPropPhysicsRequest::initial"]
+        [::core::mem::offset_of!(MmlPropPhysicsRequest, initial) - 12usize];
+    ["Offset of field: MmlPropPhysicsRequest::impulse"]
+        [::core::mem::offset_of!(MmlPropPhysicsRequest, impulse) - 28usize];
+    ["Offset of field: MmlPropPhysicsRequest::point"]
+        [::core::mem::offset_of!(MmlPropPhysicsRequest, point) - 40usize];
+    ["Offset of field: MmlPropPhysicsRequest::native_actor"]
+        [::core::mem::offset_of!(MmlPropPhysicsRequest, native_actor) - 52usize];
+    ["Offset of field: MmlPropPhysicsRequest::angular_velocity"]
+        [::core::mem::offset_of!(MmlPropPhysicsRequest, angular_velocity) - 56usize];
+};
+impl Default for MmlPropPhysicsRequest {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+pub type MmlPropPhysicsFn = ::core::option::Option<
+    unsafe extern "C" fn(
+        request: *const MmlPropPhysicsRequest,
+        user: *mut ::core::ffi::c_void,
+    ) -> ::core::ffi::c_int,
+>;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct MmlModelNode {
@@ -5796,10 +6079,148 @@ pub struct MmlHost {
     pub scope_lens_state: ::core::option::Option<
         unsafe extern "C" fn(mod_: *mut MmlMod, out: *mut MmlScopeLensState) -> ::core::ffi::c_int,
     >,
+    pub scene_wireframe: ::core::option::Option<
+        unsafe extern "C" fn(mod_: *mut MmlMod, enabled: ::core::ffi::c_int) -> ::core::ffi::c_int,
+    >,
+    pub human_kinematic: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            human: *mut ::core::ffi::c_void,
+            enabled: ::core::ffi::c_int,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub human_kinematic_move: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            human: *mut ::core::ffi::c_void,
+            world_position: *const MmlVec3,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub item_ammo_capacity: ::core::option::Option<
+        unsafe extern "C" fn(
+            item: ::core::ffi::c_int,
+            magazine: *mut ::core::ffi::c_int,
+            reserve: *mut ::core::ffi::c_int,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub aim_axis_scale: ::core::option::Option<unsafe extern "C" fn() -> f32>,
+    pub camera_action_send: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            slot: ::core::ffi::c_int,
+            held: f32,
+            pressed: f32,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub car_wheel_contact: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            car: *mut ::core::ffi::c_void,
+            wheel: ::core::ffi::c_int,
+            out: *mut MmlWheelContact,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub ragdoll_grip_provider: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            fn_: MmlRagdollGripFn,
+            user: *mut ::core::ffi::c_void,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub ragdoll_grip: ::core::option::Option<
+        unsafe extern "C" fn(mod_: *mut MmlMod, request: *mut MmlRagdollGrip) -> ::core::ffi::c_int,
+    >,
+    pub dropped_items: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            out: *mut MmlDroppedItem,
+            capacity: ::core::ffi::c_int,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub dropped_item_state: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            id: u32,
+            out: *mut MmlDroppedItem,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub dropped_item_control: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            id: u32,
+            enabled: ::core::ffi::c_int,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub dropped_item_pose: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            id: u32,
+            position: *const MmlVec3,
+            rotation: *const f32,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub dropped_item_grab: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            id: u32,
+            held: ::core::ffi::c_int,
+            release_velocity: *const MmlVec3,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub dropped_item_pickup: ::core::option::Option<
+        unsafe extern "C" fn(mod_: *mut MmlMod, id: u32) -> ::core::ffi::c_int,
+    >,
+    pub frame_meshes: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            root: *mut ::core::ffi::c_void,
+            out: *mut MmlMeshPiece,
+            capacity: ::core::ffi::c_int,
+            flags: u32,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub prop_physics_provider: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            fn_: MmlPropPhysicsFn,
+            user: *mut ::core::ffi::c_void,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub prop_physics_pose: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            prop: *mut ::core::ffi::c_void,
+            position: *const MmlVec3,
+            rotation: *const f32,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub prop_physics_provider_ex: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            fn_: MmlPropPhysicsFn,
+            user: *mut ::core::ffi::c_void,
+            flags: u32,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub prop_physics_motion: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            frame: *mut ::core::ffi::c_void,
+            linear: *const MmlVec3,
+            angular: *const MmlVec3,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub human_corpse_collision: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            human: *mut ::core::ffi::c_void,
+            suppress: ::core::ffi::c_int,
+        ) -> ::core::ffi::c_int,
+    >,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of MmlHost"][::core::mem::size_of::<MmlHost>() - 1148usize];
+    ["Size of MmlHost"][::core::mem::size_of::<MmlHost>() - 1232usize];
     ["Alignment of MmlHost"][::core::mem::align_of::<MmlHost>() - 4usize];
     ["Offset of field: MmlHost::size"][::core::mem::offset_of!(MmlHost, size) - 0usize];
     ["Offset of field: MmlHost::api_version"]
@@ -6313,6 +6734,48 @@ const _: () = {
         [::core::mem::offset_of!(MmlHost, scope_lens_set) - 1140usize];
     ["Offset of field: MmlHost::scope_lens_state"]
         [::core::mem::offset_of!(MmlHost, scope_lens_state) - 1144usize];
+    ["Offset of field: MmlHost::scene_wireframe"]
+        [::core::mem::offset_of!(MmlHost, scene_wireframe) - 1148usize];
+    ["Offset of field: MmlHost::human_kinematic"]
+        [::core::mem::offset_of!(MmlHost, human_kinematic) - 1152usize];
+    ["Offset of field: MmlHost::human_kinematic_move"]
+        [::core::mem::offset_of!(MmlHost, human_kinematic_move) - 1156usize];
+    ["Offset of field: MmlHost::item_ammo_capacity"]
+        [::core::mem::offset_of!(MmlHost, item_ammo_capacity) - 1160usize];
+    ["Offset of field: MmlHost::aim_axis_scale"]
+        [::core::mem::offset_of!(MmlHost, aim_axis_scale) - 1164usize];
+    ["Offset of field: MmlHost::camera_action_send"]
+        [::core::mem::offset_of!(MmlHost, camera_action_send) - 1168usize];
+    ["Offset of field: MmlHost::car_wheel_contact"]
+        [::core::mem::offset_of!(MmlHost, car_wheel_contact) - 1172usize];
+    ["Offset of field: MmlHost::ragdoll_grip_provider"]
+        [::core::mem::offset_of!(MmlHost, ragdoll_grip_provider) - 1176usize];
+    ["Offset of field: MmlHost::ragdoll_grip"]
+        [::core::mem::offset_of!(MmlHost, ragdoll_grip) - 1180usize];
+    ["Offset of field: MmlHost::dropped_items"]
+        [::core::mem::offset_of!(MmlHost, dropped_items) - 1184usize];
+    ["Offset of field: MmlHost::dropped_item_state"]
+        [::core::mem::offset_of!(MmlHost, dropped_item_state) - 1188usize];
+    ["Offset of field: MmlHost::dropped_item_control"]
+        [::core::mem::offset_of!(MmlHost, dropped_item_control) - 1192usize];
+    ["Offset of field: MmlHost::dropped_item_pose"]
+        [::core::mem::offset_of!(MmlHost, dropped_item_pose) - 1196usize];
+    ["Offset of field: MmlHost::dropped_item_grab"]
+        [::core::mem::offset_of!(MmlHost, dropped_item_grab) - 1200usize];
+    ["Offset of field: MmlHost::dropped_item_pickup"]
+        [::core::mem::offset_of!(MmlHost, dropped_item_pickup) - 1204usize];
+    ["Offset of field: MmlHost::frame_meshes"]
+        [::core::mem::offset_of!(MmlHost, frame_meshes) - 1208usize];
+    ["Offset of field: MmlHost::prop_physics_provider"]
+        [::core::mem::offset_of!(MmlHost, prop_physics_provider) - 1212usize];
+    ["Offset of field: MmlHost::prop_physics_pose"]
+        [::core::mem::offset_of!(MmlHost, prop_physics_pose) - 1216usize];
+    ["Offset of field: MmlHost::prop_physics_provider_ex"]
+        [::core::mem::offset_of!(MmlHost, prop_physics_provider_ex) - 1220usize];
+    ["Offset of field: MmlHost::prop_physics_motion"]
+        [::core::mem::offset_of!(MmlHost, prop_physics_motion) - 1224usize];
+    ["Offset of field: MmlHost::human_corpse_collision"]
+        [::core::mem::offset_of!(MmlHost, human_corpse_collision) - 1228usize];
 };
 pub type MmlModLoadFn = ::core::option::Option<
     unsafe extern "C" fn(host: *const MmlHost, mod_: *mut MmlMod) -> ::core::ffi::c_int,

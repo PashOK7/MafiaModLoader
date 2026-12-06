@@ -129,6 +129,7 @@ void Init() {
         SavesInit();
         AnimsInit();
         HitsInit();
+        ScriptDebugInit();
         FrameLifeInit();
         FixesInit();    // (fixes.cpp: bugs of the game itself, always)
     }

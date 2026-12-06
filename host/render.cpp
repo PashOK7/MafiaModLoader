@@ -20,8 +20,10 @@
 // seen, the device and its Direct3D 9 interface, the camera).
 #include "host.h"
 #include <d3d9.h>
+#include <algorithm>
 #include <cmath>
 #include <map>
+#include <utility>
 #include "json.hpp"
 #include "mml/game/game_build.h"
 #include "mml/game/game.h"
@@ -47,6 +49,85 @@ void ResidencyBeforeFrame();
 // Direct3D 8 by its vtable (no headers): the slots used here.
 enum { kDev8GetTransform = 38, kDev8GetViewport = 41 };
 template <class F> F Slot(void *obj, int i) { return reinterpret_cast<F>((*reinterpret_cast<void ***>(obj))[i]); }
+
+// Scene wireframe affects only triangle draws in the main world's geometry phase.
+std::vector<MmlMod *> g_wireframeOwners;
+void *g_wireframeDevice;
+uint64_t g_wireframeDraws;
+bool g_wireframeReady;
+enum { kWireSetState = 50, kWireGetState = 51 };
+using WireStateGet = HRESULT(__stdcall *)(void *, D3DRENDERSTATETYPE, DWORD *);
+using WireStateSet = HRESULT(__stdcall *)(void *, D3DRENDERSTATETYPE, DWORD);
+
+struct WireFill {
+    void *device = nullptr;
+    DWORD old = D3DFILL_SOLID;
+    WireFill(void *d, D3DPRIMITIVETYPE type) {
+        if (d != g_wireframeDevice || type < D3DPT_TRIANGLELIST || type > D3DPT_TRIANGLEFAN ||
+            GetCurrentThreadId() != MainThread()) return;
+        if (SUCCEEDED(Slot<WireStateGet>(d, kWireGetState)(d, D3DRS_FILLMODE, &old)) && old != D3DFILL_WIREFRAME &&
+            SUCCEEDED(Slot<WireStateSet>(d, kWireSetState)(d, D3DRS_FILLMODE, D3DFILL_WIREFRAME))) {
+            device = d;
+            ++g_wireframeDraws;
+        }
+    }
+    ~WireFill() {
+        if (device) Slot<WireStateSet>(device, kWireSetState)(device, D3DRS_FILLMODE, old);
+    }
+};
+
+template <size_t> using WireArg = uint32_t;
+template <int, class> struct WireDraw;
+template <int Vt, size_t... I> struct WireDraw<Vt, std::index_sequence<I...>> {
+    using Fn = HRESULT(__stdcall *)(void *, D3DPRIMITIVETYPE, WireArg<I>...);
+    static inline Fn next;
+    static HRESULT __stdcall Draw(void *device, D3DPRIMITIVETYPE type, WireArg<I>... args) {
+        WireFill fill(device, type);
+        return next(device, type, args...);
+    }
+};
+struct WireSite { int slot; void *detour; void **next; uintptr_t address = 0; };
+template <int Vt, size_t OtherArgs> WireSite MakeWireSite() {
+    using Hook = WireDraw<Vt, std::make_index_sequence<OtherArgs>>;
+    return {Vt, reinterpret_cast<void *>(&Hook::Draw), reinterpret_cast<void **>(&Hook::next)};
+}
+WireSite g_wireSites[] = {MakeWireSite<70, 2>(), MakeWireSite<71, 4>(), MakeWireSite<72, 3>(), MakeWireSite<73, 7>()};
+
+void WireframeUnhook() {
+    g_wireframeReady = false;
+    for (auto &s : g_wireSites) {
+        if (s.address) HookRemoveLink(nullptr, s.address, s.detour);
+        s.address = 0;
+    }
+}
+
+void WireframeBegin(void *device) {
+    if (!device || g_wireframeOwners.empty()) return;
+    if (g_wireframeReady) {
+        const bool same = std::all_of(std::begin(g_wireSites), std::end(g_wireSites), [&](const WireSite &s) {
+            return s.address == Slot<uintptr_t>(device, s.slot);
+        });
+        if (!same) WireframeUnhook();
+    }
+    if (!g_wireframeReady) {
+        std::string error;
+        for (auto &s : g_wireSites) {
+            const auto at = Slot<uintptr_t>(device, s.slot);
+            if (!at || !HookAdd(nullptr, at, s.detour, s.next, &error)) {
+                WireframeUnhook();
+                return;
+            }
+            s.address = at;
+        }
+        g_wireframeReady = true;
+    }
+    g_wireframeDevice = device;
+}
+
+void WireframeEnd() {
+    g_wireframeDevice = nullptr;
+    if (g_wireframeReady && g_wireframeOwners.empty()) WireframeUnhook();
+}
 
 void *Device8() {
     if (!game::g_ls3d || !game::Ls3d().d3dDevice) return nullptr;
@@ -169,7 +250,9 @@ int __stdcall hkRender(void *driver, void *scene) {
     int r;
     {
         ProfPhaseScope ph(1);
+        if (g_world) WireframeBegin(dev);
         r = g_world ? RenderWithVisibility(0, oRender, driver, scene) : oRender(driver, scene);
+        WireframeEnd();
     }
     if (g_world) {
         ScaleAfterRender();   // (their own sizes back before anything of the game's reads them)
@@ -267,6 +350,7 @@ void RenderInit() {
 }
 
 void RenderStage(int stage) {
+    if (g_depth == 1 && (stage == 1 || stage == 2)) WireframeEnd();
     if (stage != 1 || g_depth != 1 || g_stage1ThisRender) return;   // the outermost scene's, once
     g_stage1ThisRender = true;
     g_stage1++;
@@ -291,6 +375,23 @@ void RenderStage(int stage) {
         GfxMarkTiming(GfxTimingMark::BridgeEnd);
     }
     if (g_world) GfxViewsShowNow();     // view.show: views copied onto the frame
+}
+
+int SceneWireframe(MmlMod *owner, int enabled) {
+    if (GetCurrentThreadId() != MainThread()) return 0;
+    if (!enabled) {
+        SceneWireframeModGone(owner);
+        return 1;
+    }
+    if (!g_hooked) return 0;
+    if (std::find(g_wireframeOwners.begin(), g_wireframeOwners.end(), owner) == g_wireframeOwners.end())
+        g_wireframeOwners.push_back(owner);
+    return 1;
+}
+
+void SceneWireframeModGone(MmlMod *owner) {
+    g_wireframeOwners.erase(std::remove(g_wireframeOwners.begin(), g_wireframeOwners.end(), owner), g_wireframeOwners.end());
+    if (g_wireframeOwners.empty() && !g_wireframeDevice && g_wireframeReady) WireframeUnhook();
 }
 
 void RenderViewWorld(int handle) {
@@ -856,6 +957,8 @@ bool RenderMethod(const std::string &method, const std::string &paramsJson, std:
     if (method != "render.state") return false;
     void *dev = Device8();
     json out = {{"hooked", g_hooked}, {"renders", g_renders}, {"world_renders", g_worldRenders}, {"stage1", g_stage1},
+                {"wireframe", {{"owners", g_wireframeOwners.size()}, {"ready", g_wireframeReady},
+                               {"draws", g_wireframeDraws}}},
                 {"presents", g_presents}, {"last_scene_world", g_lastWorld}};
     char b[32];
     snprintf(b, sizeof b, "0x%08X", static_cast<unsigned>(reinterpret_cast<uintptr_t>(g_lastScene)));

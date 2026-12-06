@@ -109,6 +109,23 @@ std::vector<Capture> g_captures;
 std::vector<float> g_realHeld, g_realPressed;   // the captured slots' values before they were written 0
 std::vector<uint8_t> g_sampledCaptures;
 
+struct CameraAction { MmlMod *owner; int first, count; float held, pressed; ULONGLONG until; };
+std::vector<CameraAction> g_cameraActions;
+
+bool GeneralCapture(int first, int count) {
+    return std::any_of(g_captures.begin(), g_captures.end(), [first, count](const Capture &c) {
+        return !c.key && !c.camera && c.code >= first && c.code < first + count;
+    });
+}
+
+void KeepActionSample(int slot, uintptr_t held, uintptr_t pressed) {
+    if (g_sampledCaptures[slot]) return;
+    g_sampledCaptures[slot] = 1;
+    g_realHeld[slot] = g_realPressed[slot] = 0;
+    MemRead(held + 4 * slot, &g_realHeld[slot], 4);
+    MemRead(pressed + 4 * slot, &g_realPressed[slot], 4);
+}
+
 void __fastcall UpdateHook(uintptr_t controls, void *edx, int flag) {
     JoyBeforeControls();   // (a joystick plugged in: the game's opened again before it is read)
     g_update(controls, edx, flag);
@@ -129,7 +146,7 @@ void __fastcall UpdateHook(uintptr_t controls, void *edx, int flag) {
     }
     int n = SlotCount();
     g_sampledCaptures.clear();
-    if (!g_captures.empty() && n > 0) {
+    if ((!g_captures.empty() || !g_cameraActions.empty()) && n > 0) {
         g_sampledCaptures.resize(n, 0);
         g_realHeld.resize(n);
         g_realPressed.resize(n);
@@ -137,13 +154,23 @@ void __fastcall UpdateHook(uintptr_t controls, void *edx, int flag) {
         for (const Capture &c : g_captures) {
             if (c.key || c.code < 0 || c.code >= n || g_sampledCaptures[c.code] ||
                 (c.camera && !CameraProviderActive(c.mod))) continue;
-            g_sampledCaptures[c.code] = 1;
-            g_realHeld[c.code] = g_realPressed[c.code] = 0;
-            MemRead(held + 4 * c.code, &g_realHeld[c.code], 4);
-            MemRead(pressed + 4 * c.code, &g_realPressed[c.code], 4);
+            KeepActionSample(c.code, held, pressed);
             WriteSlot(c.code, 0.0f, 0.0f);
         }
+        if (!g_cameraActions.empty() && MissionState() == MML_MISSION_RUNNING) {
+            const auto now = GetTickCount64();
+            for (const CameraAction &a : g_cameraActions) {
+                if (now >= a.until || a.first + a.count > n || !CameraProviderActive(a.owner)) continue;
+                if (GeneralCapture(a.first, a.count)) continue;
+                for (int i = 0; i < a.count; ++i) {
+                    const int slot = a.first + i;
+                    KeepActionSample(slot, held, pressed);
+                    WriteSlot(slot, i == 0 ? a.held : 0.0f, i == 0 ? a.pressed : 0.0f);
+                }
+            }
+        }
     }
+    g_cameraActions.clear();
 }
 
 // ---- the keyboard as mods see it (mml.h key_down, key_pressed, hotkey): the state of the last read, the injected
@@ -471,8 +498,8 @@ bool MakeHold(const json &p, DWORD now, Hold *h, std::string *err) {
         } else if (p.contains("turn")) {
             // The player on foot, turned by an angle: the "Aim X" axis given, over some updates, the sum the player's
             // code makes that angle of (game_build.h mouseSensitivity). At most 5 degrees an update.
-            float sens = 0;
-            if (!g_actionsOk || !game::Exe().mouseSensitivity || !MemRead(game::Exe().mouseSensitivity, &sens, 4) || sens < 0.001f) {
+            const float scale = AimAxisScale();
+            if (!g_actionsOk || !scale) {
                 *err = "turn: the mouse sensitivity is not known (or the controls' update is not hooked)";
                 return false;
             }
@@ -482,7 +509,7 @@ bool MakeHold(const json &p, DWORD now, Hold *h, std::string *err) {
             if (frames < least) frames = least;
             if (frames > 100000) { *err = "frames: 1..100000"; return false; }
             h->slot = SlotOf("Aim X", &h->name);
-            h->value = deg * 3.14159265f / 180.0f / (5.0f * sens) / static_cast<float>(frames);
+            h->value = deg * 3.14159265f / 180.0f / scale / static_cast<float>(frames);
             h->frames = frames;
             h->turn = deg;
         } else if (p.contains("action")) {
@@ -692,6 +719,34 @@ float ActionValue(int slot, bool pressed) {
     return best;
 }
 
+float AimAxisScale() {
+    float sensitivity = 0;
+    if (!game::g_exe || !game::Exe().mouseSensitivity ||
+        !MemRead(game::Exe().mouseSensitivity, &sensitivity, sizeof sensitivity) ||
+        !std::isfinite(sensitivity) || sensitivity < 0.001f) return 0;
+    return 5.0f * sensitivity;
+}
+
+int CameraActionSend(MmlMod *mod, int slot, float held, float pressed) {
+    if (GetCurrentThreadId() != MainThread() || !g_actionsOk || !CameraProviderActive(mod) ||
+        MissionState() != MML_MISSION_RUNNING || slot < 0 || slot >= SlotCount() ||
+        !(held >= -1.0f && held <= 1.0f) || !(pressed >= 0.0f && pressed <= 1.0f)) return 0;
+    int first, count;
+    SlotGroup(slot, &first, &count);
+    if (GeneralCapture(first, count)) return 0;
+    const CameraAction sample{mod, first, count, held, pressed, GetTickCount64() + 100};
+    auto it = std::find_if(g_cameraActions.begin(), g_cameraActions.end(), [&](const CameraAction &a) {
+        return a.owner == mod && a.first == first;
+    });
+    if (it == g_cameraActions.end()) g_cameraActions.push_back(sample);
+    else *it = sample;
+    return 1;
+}
+
+void CameraActionsClear(MmlMod *mod) {
+    std::erase_if(g_cameraActions, [mod](const CameraAction &a) { return !mod || a.owner == mod; });
+}
+
 bool KeyCapture(MmlMod *mod, int key, bool on) {
     if (key <= 0 || key > 255 || VirtualKeys()) return false;
     auto it = std::find_if(g_captures.begin(), g_captures.end(), [&](const Capture &c) { return c.mod == mod && c.key && c.code == key; });
@@ -717,11 +772,13 @@ bool ActionCapture(MmlMod *mod, int slot, bool on, bool camera) {
     return true;
 }
 void CameraCapturesRemove(MmlMod *mod) {
+    CameraActionsClear(mod);
     g_captures.erase(std::remove_if(g_captures.begin(), g_captures.end(), [&](const Capture &c) {
         return c.mod == mod && c.camera;
     }), g_captures.end());
 }
 void CapturesRemove(MmlMod *mod) {
+    CameraActionsClear(mod);
     g_captures.erase(std::remove_if(g_captures.begin(), g_captures.end(), [&](const Capture &c) { return c.mod == mod; }), g_captures.end());
 }
 json CapturesJson() {

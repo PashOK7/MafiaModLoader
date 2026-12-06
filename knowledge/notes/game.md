@@ -906,6 +906,13 @@ Four things, each the game's own, all needed for the whole city in one frame:
   NOSYSLOCK for every call (each person's shadow), writes at the same place and draws; 1.2's shadows go through a
   ring of NOOVERWRITE appends and a DISCARD (IGraph::DrawIndexedPrimitive).
 
+  On system Direct3D 8, the 1.0 grouped unlock is at `ls3d+66272` with
+  return address `+66275`. It returned through `CDriverVertexBufferMT::Unlock`
+  and `D3DKMTUnlock2` in the long-frame traces. The separate shadow call
+  returned at `+6A028`. A billboard buffer lock returned to `+761C`, and
+  an indexed object draw at `+381AD` entered `D3DKMTLock2` inside the runtime.
+  [Measurements](../../docs/JOURNAL.md#2026-12-06--long-frames-attributed-to-direct3d-buffer-waits).
+
 - **ours** The game thread's x87 control word as the game enters the loader's frame: `0x007F` in both builds (24
   bits of precision, round to nearest, every exception masked): the game's Direct3D made without
   `D3DCREATE_FPU_PRESERVE` (measured 2026-10-17, `fpu.state`; host/fpu.cpp raises it to `0x027F` around the mods).

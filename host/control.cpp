@@ -59,6 +59,55 @@ MmlMod *g_lockedBy;
 bool g_locked, g_lockedByBridge;
 void *g_lockedPlayer;
 
+using HumanMoveFn = void(__fastcall *)(void *, void *, unsigned);
+using HumanJumpFn = bool(__fastcall *)(void *, void *);
+HumanMoveFn oHumanMove;
+HumanJumpFn oHumanJump;
+struct KinematicControl { MmlMod *owner; ULONGLONG sectorUpdate = 0; };
+std::unordered_map<void *, KinematicControl> g_kinematic;
+
+bool KinematicOnFoot(void *human) {
+    MmlActorState state{sizeof state};
+    if (!ActorState(human, &state) || !state.alive || !state.frame ||
+        (state.kind != MML_ACTOR_PLAYER && state.kind != MML_ACTOR_HUMAN)) return false;
+    void *vehicle = nullptr;
+    return MemRead(reinterpret_cast<uintptr_t>(human) + game::kHumanVehicle, &vehicle, sizeof vehicle) && !vehicle;
+}
+
+void __fastcall MoveKinematic(void *human, void *edx, unsigned ms) {
+    if (g_kinematic.find(human) == g_kinematic.end() || game::at<void *>(human, game::kHumanVehicle)) {
+        oHumanMove(human, edx, ms);
+        return;
+    }
+    game::at<float>(human, game::kHumanFallSpeed) = 0;
+    int &state = game::at<int>(human, E().humanMoveState);
+    if (state == game::kHumanStateAir) state = 1;
+}
+
+bool __fastcall JumpKinematic(void *human, void *edx) {
+    if (g_kinematic.find(human) != g_kinematic.end() && !game::at<void *>(human, game::kHumanVehicle)) return false;
+    return oHumanJump(human, edx);
+}
+
+bool EnsureKinematicHooks() {
+    if (oHumanMove && oHumanJump) return true;
+    const auto &e = E();
+    if (!e.humanMoveState || !e.actorSetPos || !e.frameSetPos || !e.sceneMoved) return false;
+    constexpr uint8_t move[] = {0x83,0xEC,0x60,0x8B,0x44,0x24,0x64,0x56};
+    constexpr uint8_t jump[] = {0x83,0xEC,0x08,0x56,0x8B,0xF1};
+    uint8_t actualMove[sizeof move], actualJump[sizeof jump];
+    if (!MemRead(e.humanMove, actualMove, sizeof actualMove) || memcmp(move, actualMove, sizeof move) ||
+        !MemRead(e.humanJump, actualJump, sizeof actualJump) || memcmp(jump, actualJump, sizeof jump)) return false;
+    std::string err;
+    auto *moveHook = reinterpret_cast<void *>(&MoveKinematic);
+    if (HookAdd(nullptr, e.humanMove, moveHook, reinterpret_cast<void **>(&oHumanMove), &err) &&
+        HookAdd(nullptr, e.humanJump, reinterpret_cast<void *>(&JumpKinematic), reinterpret_cast<void **>(&oHumanJump), &err)) return true;
+    if (oHumanMove) HookRemoveLink(nullptr, e.humanMove, moveHook);
+    oHumanMove = nullptr;
+    HWARN("kinematic motion: %s", err.c_str());
+    return false;
+}
+
 struct VHook { MmlMod *mod; MmlVehicleFn fn; void *user; };
 VHook g_vhook;
 EngineFn oEngine;
@@ -463,6 +512,39 @@ int CarDynamics(void *car, MmlCarDynamics *state) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
+int CarWheelContact(void *car, int wheel, MmlWheelContact *out) {
+    if (GetCurrentThreadId() != MainThread() || !game::g_exe || !car || wheel < 0 || !out) return 0;
+    __try {
+        if (out->size < sizeof *out || KindOf(car) != MML_VEHICLE_CAR ||
+            !E().vehWheels || !E().vehWheelCount) return 0;
+        const game::Car body(car);
+        if (body.WheelCount() > 32) return 0;
+        void *native = body.Wheel(wheel);
+        if (!native) return 0;
+        const auto flags = game::at<uint32_t>(native, game::kWheelFlags);
+        MmlWheelContact sample{};
+        sample.size = sizeof sample;
+        sample.material = -1;
+        if (flags & game::kWheelTouched) sample.flags |= MML_WHEEL_TOUCHED;
+        if (flags & 0x40000000u) sample.flags |= MML_WHEEL_DETACHED;
+        if ((flags & game::kWheelOnGround) && !(sample.flags & MML_WHEEL_DETACHED)) {
+            // S_wheel fields shared by both retail solvers (knowledge/notes/vehicle_physics.md).
+            sample.flags |= MML_WHEEL_GROUNDED;
+            const auto material = game::at<uint32_t>(native, 0xB4);
+            if (material <= 255) sample.material = static_cast<int>(material);
+            sample.point = game::at<MmlVec3>(native, 0x28);
+            sample.normal = game::at<MmlVec3>(native, 0x40);
+            sample.velocity = game::at<MmlVec3>(native, 0x4C);
+            sample.rolling = game::at<MmlVec3>(native, 0x58);
+            sample.tire_force = game::at<MmlVec3>(native, 0x7C);
+            sample.suspension_force = game::at<float>(native, game::kWheelForce);
+            sample.slip_sine = game::at<float>(native, 0x108);
+        }
+        *out = sample;
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
 int CarAddVelocity(void *car, const MmlVec3 *linear, const MmlVec3 *angular) {
     if (!game::g_exe || !car || (!linear && !angular)) return 0;
     __try {
@@ -506,17 +588,65 @@ int VehicleSupportHook(MmlMod *mod, MmlVehicleSupportFn fn, void *user) {
 }
 
 void ControlModGone(MmlMod *mod) {
+    ControlKinematicModGone(mod);
     if (g_support.mod == mod) g_support = {};
     if (g_vhook.mod == mod) { g_vhook = VHook{}; g_kinds = MML_VEHICLES_CARS; }
     if (mod && g_lockedBy == mod && g_locked) { SetLock(false); g_lockedBy = nullptr; }
 }
 void ControlMissionClose() {   // (the player goes with the mission: the next one's starts free)
+    g_kinematic.clear();
     g_flown.clear();   // (its actors go with it)
     g_moves.clear();
     g_locked = false;
     g_lockedBy = nullptr;
     g_lockedByBridge = false;
     g_lockedPlayer = nullptr;
+}
+
+int HumanKinematic(MmlMod *mod, void *human, bool enabled) {
+    if (GetCurrentThreadId() != MainThread() || !mod || !human) return 0;
+    auto found = g_kinematic.find(human);
+    if (found != g_kinematic.end() && found->second.owner != mod) return 0;
+    if (!enabled) { g_kinematic.erase(human); return 1; }
+    if (!KinematicOnFoot(human) || !EnsureKinematicHooks()) return 0;
+    g_kinematic.try_emplace(human, KinematicControl{mod});
+    return 1;
+}
+
+int HumanKinematicMove(MmlMod *mod, void *human, const MmlVec3 *world) {
+    if (GetCurrentThreadId() != MainThread() || !world || !std::isfinite(world->x) ||
+        !std::isfinite(world->y) || !std::isfinite(world->z)) return 0;
+    auto found = g_kinematic.find(human);
+    if (found == g_kinematic.end() || found->second.owner != mod || !KinematicOnFoot(human)) return 0;
+    using ActorPosition = void(__fastcall *)(void *, void *, float, float, float);
+    using FramePosition = void(__fastcall *)(void *, void *, const V3 *);
+    using SceneMoved = void(__fastcall *)(void *, void *, void *);
+    const auto &e = E();
+    const ULONGLONG now = GetTickCount64();
+    const bool updateSector = now - found->second.sectorUpdate >= 500;
+    if (updateSector) found->second.sectorUpdate = now;
+    bool moved = false;
+    auto place = [&] {
+        void *frame = game::at<void *>(human, game::kActorFrame);
+        const V3 pos = game::ToParentPoint(frame, {world->x, world->y, world->z});
+        if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z)) return;
+        reinterpret_cast<ActorPosition>(e.actorSetPos)(human, nullptr, pos.x, pos.y, pos.z);
+        reinterpret_cast<FramePosition>(e.frameSetPos)(frame, nullptr, &pos);
+        moved = FrameRefresh(frame, false) != 0;
+        if (moved && updateSector) if (void *mission = game::Mission())
+            if (void *scene = game::at<void *>(mission, game::kMissionScene))
+                reinterpret_cast<SceneMoved>(e.sceneMoved)(scene, nullptr, frame);
+    };
+    return !Guarded(place) && moved;
+}
+
+void ControlActorGone(void *actor) { g_kinematic.erase(actor); }
+
+void ControlKinematicModGone(MmlMod *mod) {
+    for (auto it = g_kinematic.begin(); it != g_kinematic.end();) {
+        if (it->second.owner == mod) it = g_kinematic.erase(it);
+        else ++it;
+    }
 }
 
 bool ControlMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok) {

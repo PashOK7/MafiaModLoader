@@ -550,6 +550,12 @@ struct ExeBuild {
     // G_IndicatorsClass::DrawAll: stock scope texture guard, continuation, and native reticle draw.
     uintptr_t hudScopeTexture, hudScopeContinue, hudScopeReticle;
     int hudScopeVertexStack; // EDX points to the 18 TL vertices at ESP + this displacement
+    uintptr_t progDecodeInstruction, progDecodeParams, progUnknownOpcodeBranch;
+    // Dropped inventory items. Native state changes, the pickup registry's callers (return PCs), the
+    // hierarchical local bounding box updater, and C_PhThing velocities (linear followed by angular).
+    uintptr_t droppedState, actorSetState, droppedAddReturn, droppedSettleReturn, droppedLoadReturn, frameBounds;
+    int droppedVelocity;
+    uintptr_t droppedInventoryInsert, droppedWeaponChanged;
 };
 
 // LS3DF.dll (relocated: RVAs).
@@ -887,6 +893,8 @@ inline const ExeBuild kExe12 = {
     0x4BADD0, 0x484230, 0x5882B9, 0x2131,
     0x423600, 0x490B40,
     0x5FB6BD, 0x5FB6DE, 0x5FBB1C, 0x8C,
+    0x463960, 0x461C70, 0x46D406,
+    0x4436C0, 0x406DA0, 0x443942, 0x44381B, 0x55ED98, 0x60FC48, 0x220, 0x6092B0, 0x57EC20,
 };
 
 inline const ExeBuild kExe10 = {
@@ -1046,6 +1054,8 @@ inline const ExeBuild kExe10 = {
     0x506C00, 0x4D5160, 0x4A8829, 0x2071,
     0x46A670, 0x4E1D90,
     0x54D7AD, 0x54D7CB, 0x54DC03, 0x7C,
+    0x5B1B60, 0x5AFE70, 0x5BB326,
+    0x48A1D0, 0x44C750, 0x48A432, 0x48A32B, 0x61CB68, 0x6242F8, 0x1E0, 0x55B2D0, 0x49F180,
 };
 
 inline const Ls3dBuild kLs3d12 = {"1.2", 0x62030, 0x1AAE0, 0x313A0, 0x603E0, 0x1C5B0, 0x72100, 0x9C538, 0x3DFF0,
@@ -1135,6 +1145,23 @@ inline const Ls3dBuild kLs3d10 = {"1.0", 0x5ED80, 0x1A8A0, 0x305B0, 0x5D070, 0x1
 inline const ExeBuild *g_exe;
 inline const Ls3dBuild *g_ls3d;
 inline const ExeBuild &Exe() { return *g_exe; }
+
+struct HumanCollisionBuild { uintptr_t deactivate, activate; };
+inline HumanCollisionBuild HumanCollision() {
+    return g_exe == &kExe10 ? HumanCollisionBuild{0x4963D0,0x496430}
+                            : HumanCollisionBuild{0x575F60,0x575FC0};
+}
+
+struct PublicPhysicsBuild {
+    uintptr_t vtable, tick, update, refresh, insert, erase;
+    int mass, linear, angular;
+};
+// C_public_physics GameInit and C_PhThing::{AI,Update,ExternalImpuls,GameDone}.
+inline const PublicPhysicsBuild &PublicPhysics() {
+    static constexpr PublicPhysicsBuild v12{0x6248F8,0x45A690,0x45A7A0,0x460220,0x5C36C0,0x5C38B0,0x210,0x220,0x22C};
+    static constexpr PublicPhysicsBuild v10{0x63C9B8,0x4BF120,0x4BF260,0x4C5670,0x57E7F0,0x57E9E0,0x190,0x1E0,0x1EC};
+    return g_exe == &kExe10 ? v10 : v12;
+}
 inline const Ls3dBuild &Ls3d() { return *g_ls3d; }
 
 // Functions whose first 16 bytes are the same in every build: a build is the one that has all of them at its

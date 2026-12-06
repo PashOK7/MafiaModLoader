@@ -9,6 +9,7 @@ pub use sys::MmlVehicleBody as VehicleBody;
 pub use sys::MmlCarInteraction as CarInteraction;
 pub use sys::MmlRoadSeat as RoadSeat;
 pub use sys::MmlCarDynamics as CarDynamics;
+pub use sys::MmlWheelContact as WheelContact;
 pub use sys::MmlRailwayMotionState as RailwayMotionState;
 pub use sys::MmlTransportOccupant as TransportOccupant;
 pub use sys::MmlTransportShot as TransportShot;
@@ -94,6 +95,13 @@ impl Host {
         let mut state: CarDynamics = unsafe { core::mem::zeroed() };
         state.size = core::mem::size_of::<CarDynamics>() as u32;
         (unsafe { f(self.module, car.as_ptr(), &mut state) } != 0).then_some(state)
+    }
+    /// Contact state from the last native wheel solve. Sample from the game thread after the mission tick.
+    pub fn car_wheel_contact(&self, car: Actor, wheel: i32) -> Option<WheelContact> {
+        let f = host_fn!(self, car_wheel_contact)?;
+        let mut sample: WheelContact = unsafe { core::mem::zeroed() };
+        sample.size = core::mem::size_of::<WheelContact>() as u32;
+        (unsafe { f(self.module, car.as_ptr(), wheel, &mut sample) } != 0).then_some(sample)
     }
     pub fn car_add_velocity(&self, car: Actor, linear: Option<Vec3>, angular: Option<Vec3>) -> bool {
         let Some(f) = host_fn!(self, car_add_velocity) else { return false; };

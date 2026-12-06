@@ -142,6 +142,7 @@ int __fastcall hkMissionClose(void *self, void *edx) {
     SoundMissionClose();    // (the 3D sounds, likewise)
     ControlMissionClose();
     InteractMissionClose();
+    DroppedItemsReset();
     HudMissionClose();
     StateMissionClose();      // (the invulnerable people go with the mission)
     AnimsMissionClose();
@@ -174,6 +175,7 @@ void __fastcall hkActorDtor(void *self, void *edx) {
     PropsActorGone(self);
     InteractActorGone(self);
     StateActorGone(self);
+    ControlActorGone(self);
     AnimsActorGone(self);
     HitsActorGone(self);
     ScaleActorGone(self);
@@ -246,6 +248,7 @@ void Frame() {
     AsiCompatFrame();
     if (!g_modsStarted) {
         g_modsStarted = true;
+        DroppedItemsInit();
         ModsInit();
     }
     DrawFrame();

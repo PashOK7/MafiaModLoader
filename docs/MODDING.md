@@ -751,6 +751,126 @@ Rust exposes `Host::camera_provider`, `camera_provider_release` and `camera_acti
 size checks for older hosts. Inspect ordered candidates and the applied provider with `camera.state`.
 The provider changes the main view. Stereo cameras still use `scene_view` and can supply their own poses.
 
+A controller client can send an analog action through `camera_action_send` from `FRAME`. Only the
+applied main camera provider can queue samples. Each sample replaces the action's binding pair for
+one native input update. Submit a held value in `[-1, 1]` and a pressed value in `[0, 1]`. An ordinary
+`action_capture` takes priority, and `action_held` and `action_pressed` keep the original input.
+The host drops an unapplied sample after 100 ms, on provider removal or at mission close.
+`Host::camera_action_send` has the same contract in Rust.
+
+For stereo, register two `scene_view` cameras with separate eye poses and asymmetric tangents.
+In the main `gfx_pass`, select the two matching handles from `MmlGfxFrame.views` and check `fresh`
+on both before submitting a pair. `MmlGfxView.color_texture` is the borrowed Direct3D 11 texture.
+The headset client manages its frame timing, swapchain and synchronization before either texture is
+reused. The auxiliary cameras preserve the game's listener and the main camera's state.
+
+#### Native wheel telemetry for force feedback
+
+Poll `car_dynamics` for body speed and `car_wheel_contact` for each indexed wheel in `MISSION_TICK`.
+Set `MmlWheelContact.size` before the call. A grounded sample has the contact point and normal,
+rolling direction, world-space velocity and tyre force, spring force in newtons, native material ID
+and the native sine of the lateral slip angle. A valid wheel without support returns its state flags,
+zeroed contact fields and material `-1`. The material ID can be resolved through `material_name`.
+A client computes its own force-feedback effects from these measurements. The SDK query does not
+change the solver or drive the steering device. Rust exposes `Host::car_wheel_contact`.
+
+#### Ragdoll hand constraints
+
+`ragdoll_grip` calls the registered physics provider through its fault guard on the game thread.
+Initialize `MmlRagdollGrip.size`. Use `TRACE` to pick a surface, `GRAB` to acquire a handle,
+`MOVE` to send a world-space hand target and `GRIP_STATE` to sample the held surface and any
+nearby external contact. `RELEASE` returns the handle and optionally supplies a release velocity
+in world metres per second. A handle belongs to the requesting mod. Keep it only for as long as
+the corresponding grip is live. A failed operation may indicate a removed body or lost tracking.
+The host cancels a client's grips on fault or unload. The provider handles physics-world resets.
+The C and C++ declarations and the Rust `RagdollGrip` type live in the public SDK. The Jolt provider's
+physical limits and lifecycle are in [Ragdoll interoperability](RAGDOLL_INTEROP.md#controller-grips).
+
+#### Dropped inventory items
+
+`dropped_items` lists the native items registered by a weapon drop or restored from a save.
+Use `dropped_item_state` to refresh a token. The token follows the frame and ammunition from
+the flying actor to its native pickup record. Collecting an item or reloading the world retires
+its token. Use the snapshot's local model bounds with its world pose for selection. The borrowed
+frame follows the native scene's lifetime.
+
+A simulation can call `dropped_item_control` to own movement. Keep the initial linear and angular
+velocities from the flying snapshot, then wait for the pickup phase before writing poses.
+`dropped_item_pose` writes the native model pose and the game's pickup position together.
+A controller uses `dropped_item_grab` to take temporary pose control. An existing simulation retains
+its claim. The holder writes position in world metres and a world quaternion in `w,x,y,z` order.
+On release the holder can pass a linear velocity in metres per second. The simulation observes the
+new `release_sequence` and resumes from the visible pose. A controller fault or unload releases
+its grab with zero requested velocity. Clients should release on loss of physical tracking.
+
+`dropped_item_pickup` inserts the selected record into an on-foot player's inventory within two
+metres. Native inventory rules decide whether it fits. On success the world record is removed and
+the held weapon model is refreshed. The regular Action menu can still collect the item. Game saves
+store the moved native pickup and its ammunition, and restored pickups receive fresh tokens.
+Use `MML_HAS(H, dropped_item_pickup)` in C or C++. The Rust wrappers are in `mml::people`.
+
+#### Model geometry for physics
+
+`frame_meshes` reads the rigid visual mesh pieces under a live frame. It accepts props,
+native pickup models and actor model roots through the same query. Each piece supplies its
+vertex and triangle arrays with the matrix that places them in the world. The arrays belong
+to the host. Copy them when cooking a shape that lives beyond the frame. Use `skin_get` for
+skinned models to read the rest mesh, weights and bind matrices.
+
+An optional `prop_physics_provider` owns the simulation of SDK props. It receives create,
+impulse and remove requests. It publishes each pose through `prop_physics_pose` in world
+metres with a `w,x,y,z` quaternion. The regular prop functions are still the entry points for
+creating and pushing the object. `prop_body` returns the native actor for props using the
+engine backend. A model provider owns its solver body. On a host without a registered
+provider the existing engine prop physics is used.
+
+`prop_physics_provider_ex` accepts `MML_PROP_PHYSICS_NATIVE` to also take nearby native mission
+objects made by `create_physicalobject`. The CREATE request includes the original actor, its
+frame, mass and linear and angular velocity. A provider returning 1 takes physics and keeps
+the actor available to the script. `prop_physics_pose` and `prop_physics_motion` publish the
+solver pose and velocities for the engine's save and restore paths. `destroy_physicalobject`
+removes the body through the same provider. Provider withdrawal returns surviving actors to
+native physics. A provider can defer a transfer by returning 0 while the area loads. The request's
+`size` indicates the available fields when a client works with multiple SDK versions.
+
+For a simulated corpse, `bullet_shape(mod, person, NULL, MML_BULLET_EXTERNAL_SHAPE)`
+excludes its native volumes from projectile queries while the mod supplies the nearest hit
+through `projectile_trace`. Unload and ordinary shape removal stop this exclusion. Check
+`MML_HAS(H, frame_meshes)` before using this mode.
+
+For a ground corpse whose moving contacts the mod simulates, call
+`human_corpse_collision(mod, person, 1)` on the game thread. The host takes the native
+moving proxies out of the dynamic grid and records the original registration. Refresh
+the claim while the solver owns the body and call with zero on release. The host also
+restores registration on owner teardown, and forgets the claim when the actor or mission
+is destroyed. Calls cannot suppress a living human's moving colliders. Check
+`MML_HAS(H, human_corpse_collision)`. Rust exposes these calls alongside `frame_meshes`
+and the prop provider operations.
+
+#### World wireframe and mission script diagnostics
+
+`scene_wireframe(mod, 1)` requests wireframe triangle fills during the main world's geometry phase.
+`scene_wireframe(mod, 0)` releases the request. Multiple mods may request it. The host restores the
+fill mode after each affected draw, and the final release, unload or fault removes the request.
+The host leaves HUD drawing, auxiliary views and shadow passes outside the wireframe phase.
+The game thread can inspect `render.state.wireframe` for owners, hook readiness and affected draws.
+The append-only host field is available in C and C++ with `MML_HAS(H, scene_wireframe)` and in Rust
+through `Host::scene_wireframe`.
+
+Subscribe to `MML_EVENT_SCRIPT_DEBUG_TEXT` to receive the formatted `debug_text` output from the
+native mission interpreter. Copy `ev.name` if keeping it past the callback. `ev.actor` holds the
+script's owner when available. The host delivers the events on the game thread after the interpreter
+returns. The Developer Tools example shows them in its optional Diagnostics panel. See the
+[script syntax](SCRIPTS.md#script-debug-messages).
+
+Developer Tools uses `human_kinematic` to claim an on-foot person's position and
+`human_kinematic_move` to set it in world coordinates. Native movement and jumping resume when
+the claim ends. The host rejects a second owner and releases claims on actor destruction, mission
+close, unload or fault. The example uses `item_ammo_capacity` to obtain the magazine and reserve
+for the equipped item. `aim_axis_scale` supplies the native on-foot aim sensitivity in radians per
+input unit. All four calls are available in the Rust SDK and can be discovered on older native
+hosts with `MML_HAS`.
+
 ### The game's camera: its modes, its field of view
 
 `camera_override` draws the frame from a camera of the mod's while the game's camera goes on as it was. The game's
@@ -1128,13 +1248,11 @@ H->frame_world(M, H->actor_frame(M, H->human_player(M)), w); /* any frame's worl
   person's animation on a person's model (a prop of `Tommy.i3d` walks in place), a door's or a crane's on its model.
   Returns its length in ms (0: no such file). Once, it stops at its end in its last pose; `prop_anim_stop` leaves the
   pose it reached; `prop_anim_state` says where it is.
-- **Its physics**: `prop_physics(M, prop, &(MmlPropPhysics){.mass = 2})` makes a prop in the world a physical object
-  as the scripts' `create_physicalobject` makes one (C_public_physics: a box from its model's bounds put among the
-  collision's moving objects): a car is stopped by it, it falls when pushed or given a `velocity`, and it lies still
-  (in the air too) until something wakes it: `prop_push(M, prop, impulse, at)` (kg m/s at a point of the world;
-  NULL its centre). `prop_physics(M, prop, NULL)` leaves it where it lies, an ordinary prop again. A physical prop
-  moved by `prop_place` is made again at rest at its new place at the next frame (the game deletes its old object
-  at its next tick); attached to a frame, it is no longer physical. `prop_body` gives its object (an actor).
+- **Its physics.** `prop_physics(M, prop, &(MmlPropPhysics){.mass = 2})` makes a world prop physical.
+  The registered model provider uses its visual geometry. Otherwise the engine uses the model's bounds.
+  `prop_push(M, prop, impulse, at)` applies an impulse in kg m/s at the chosen world point.
+  Pass NULL for the model origin. `prop_physics(M, prop, NULL)` leaves it where it lies as an ordinary prop.
+  Moving a physical prop with `prop_place` creates a body at rest at the new pose. An attachment removes physics.
 - `call props.list`, `prop.create {"model", "at": [x, y, z] | "player", "ahead", "up", "parent": "player" | "car" |
   "0x...", "bone": "r_hand", "frame", "pos", "rot" | "dir", "scale"}`, `prop.place`, `prop.attach {"prop", "parent",
   "keep"}`, `prop.show {"prop", "on"}`, `prop.remove {"prop" | "all"}`, `prop.anim {"prop", "play", "loop", "weight"

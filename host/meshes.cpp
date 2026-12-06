@@ -521,10 +521,8 @@ int ScenePieces(MmlMod *mod, MmlMeshPiece *out, int max) {
     return n;
 }
 
-int ActorMeshes(void *actor, MmlMeshPiece *out, int max, uint32_t flags) {
-    if (flags & ~MML_ACTOR_MESH_HIDDEN_ROOT) return -1;
-    void *model = ActorFrame(actor);
-    if (!model) return -1;
+int FrameMeshes(void *model, MmlMeshPiece *out, int max, uint32_t flags) {
+    if (!model || max < 0 || (flags & ~MML_ACTOR_MESH_HIDDEN_ROOT)) return -1;
     std::vector<void *> frames;
     // (its own frames that are shown: not into another model, a person sitting in a car, nor below a hidden frame)
     auto w = [&] {
@@ -572,6 +570,10 @@ int ActorMeshes(void *actor, MmlMeshPiece *out, int max, uint32_t flags) {
         if (Guarded(g) && got) n++;
     }
     return n;
+}
+
+int ActorMeshes(void *actor, MmlMeshPiece *out, int max, uint32_t flags) {
+    return FrameMeshes(ActorFrame(actor), out, max, flags);
 }
 
 void MeshesFrame() {

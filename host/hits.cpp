@@ -87,6 +87,21 @@ constexpr int kExclArray = 0x2B8, kExclCount = 0x2BC, kExclThird = 0x2B0, kObjFl
 constexpr uint32_t kObjPerson = 0x100;
 struct Shape { MmlMod *mod; void *person; bool pedestrian; std::vector<MmlCapsule> parts; V3 centre; float radius; };
 std::vector<Shape> g_shapes;
+struct CorpseCollision { MmlMod *owner; void *person; unsigned registered; uint8_t enabled; };
+std::vector<CorpseCollision> g_corpseCollisions;
+constexpr int kHumanMovingProxies = 0x688, kHumanMovingCount = 0x690, kHumanMovingEnabled = 0x694;
+constexpr int kDynamicGridCell = 0x0C;
+using HumanCollisionFn = void(__fastcall *)(void *, void *, unsigned);
+
+void RestoreCorpseCollision(const CorpseCollision &claim) {
+    auto apply = [&] {
+        auto activate = reinterpret_cast<HumanCollisionFn>(game::HumanCollision().activate);
+        if (claim.registered & 2) activate(claim.person, nullptr, 1);
+        if (claim.registered & 1) activate(claim.person, nullptr, 2);
+        game::at<uint8_t>(claim.person, kHumanMovingEnabled) = claim.enabled;
+    };
+    if (game::g_exe && HumanKnown(claim.person)) Guarded(apply);
+}
 using RayFn = void *(__fastcall *)(void *coll, void *edx, const V3 *from, const V3 *delta, V3 *hit, V3 *normal, int flag);
 RayFn oRay;
 bool g_rayHooked;
@@ -487,7 +502,8 @@ bool EnsureRay(std::string *err) {
 
 // a person's capsules set (count 0: taken away); one set a person, the last mod's
 bool ShapeSet(MmlMod *mod, void *person, const MmlCapsule *parts, int count, std::string *err) {
-    bool removing = count <= 0 || !parts;   // (a mod takes away its own; a new set replaces anyone's)
+    const bool external = count == MML_BULLET_EXTERNAL_SHAPE && !parts;
+    bool removing = !external && (count <= 0 || !parts);
     g_shapes.erase(std::remove_if(g_shapes.begin(), g_shapes.end(),
                                   [&](const Shape &s) { return s.person == person && (!removing || s.mod == mod); }),
                    g_shapes.end());
@@ -496,6 +512,10 @@ bool ShapeSet(MmlMod *mod, void *person, const MmlCapsule *parts, int count, std
     if (!ped && !HumanKnown(person)) { *err = "neither a person (humans_list) nor a traffic pedestrian (pedestrians_list)"; return false; }
     if (count > 64) { *err = "64 capsules a person at most"; return false; }
     if (!EnsureRay(err)) return false;
+    if (external) {
+        g_shapes.push_back({mod, person, ped, {}, {}, 0.f});
+        return true;
+    }
     Shape s{mod, person, ped, std::vector<MmlCapsule>(parts, parts + count), {0, 0, 0}, 0};
     V3 lo = At(parts[0].a), hi = lo;
     for (const MmlCapsule &c : s.parts)
@@ -655,12 +675,48 @@ int BulletShapeSet(MmlMod *mod, void *person, const MmlCapsule *parts, int count
     return ShapeSet(mod, person, parts, count, err) ? 1 : 0;
 }
 
+int HumanCorpseCollision(MmlMod *mod, void *person, bool suppress) {
+    if (!game::g_exe || !HumanKnown(person) || GetCurrentThreadId() != MainThread()) return 0;
+    const auto claim = std::find_if(g_corpseCollisions.begin(), g_corpseCollisions.end(),
+        [&](const CorpseCollision &entry) { return entry.person == person; });
+    if (claim != g_corpseCollisions.end() && claim->owner != mod) return 0;
+    bool dead = false;
+    auto readAlive = [&] { dead = game::at<uint8_t>(person, game::kActorAlive) == 0; };
+    if (!Guarded(readAlive)) return 0;
+    if (!suppress || !dead) {
+        if (claim != g_corpseCollisions.end()) {
+            RestoreCorpseCollision(*claim);
+            g_corpseCollisions.erase(claim);
+        }
+        return !suppress;
+    }
+    unsigned registered = 0;
+    uint8_t enabled = 0;
+    auto deactivate = [&] {
+        const auto count = game::at<unsigned>(person, kHumanMovingCount);
+        auto *const *proxies = game::at<void **>(person, kHumanMovingProxies);
+        if (!proxies || count > 64) return;
+        enabled = game::at<uint8_t>(person, kHumanMovingEnabled);
+        for (unsigned i = 0; i < count; ++i) {
+            const auto proxy = proxies[i];
+            if (proxy && game::at<void *>(proxy, kDynamicGridCell)) registered |= game::at<unsigned>(proxy, kObjFlags) & 3u;
+        }
+        if (registered) reinterpret_cast<HumanCollisionFn>(game::HumanCollision().deactivate)(person, nullptr, 0);
+    };
+    if (!Guarded(deactivate)) return 0;
+    if (claim == g_corpseCollisions.end()) g_corpseCollisions.push_back({mod,person,registered,enabled});
+    else if (registered) { claim->registered |= registered; claim->enabled = enabled; }
+    return 1;
+}
+
 void HitsActorGone(void *actor) {
+    std::erase_if(g_corpseCollisions, [&](const CorpseCollision &claim) { return claim.person == actor; });
     g_shapes.erase(std::remove_if(g_shapes.begin(), g_shapes.end(), [&](const Shape &s) { return s.person == actor; }), g_shapes.end());
     g_takes.erase(std::remove_if(g_takes.begin(), g_takes.end(), [&](const Take &t) { return t.who == actor; }), g_takes.end());
     if (g_last.person == actor) g_last = {};
 }
 void HitsMissionClose() {
+    g_corpseCollisions.clear();
     g_shapes.clear();
     g_takes.clear();
     g_last = {};
@@ -703,6 +759,11 @@ int HumanHitCall(void *person, const MmlHumanHit *hit, std::string *err) {
 }
 
 void HitsModGone(MmlMod *mod) {
+    std::erase_if(g_corpseCollisions, [&](const CorpseCollision &claim) {
+        if (claim.owner != mod) return false;
+        RestoreCorpseCollision(claim);
+        return true;
+    });
     HitFilterSet(mod, nullptr, nullptr);
     ProjectileRemove(mod);
     g_shapes.erase(std::remove_if(g_shapes.begin(), g_shapes.end(), [&](const Shape &s) { return s.mod == mod; }), g_shapes.end());

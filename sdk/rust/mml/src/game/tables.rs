@@ -318,6 +318,18 @@ pub struct Exe {
     pub hudScopeContinue: usize,
     pub hudScopeReticle: usize,
     pub hudScopeVertexStack: i32,
+    pub progDecodeInstruction: usize,
+    pub progDecodeParams: usize,
+    pub progUnknownOpcodeBranch: usize,
+    pub droppedState: usize,
+    pub actorSetState: usize,
+    pub droppedAddReturn: usize,
+    pub droppedSettleReturn: usize,
+    pub droppedLoadReturn: usize,
+    pub frameBounds: usize,
+    pub droppedVelocity: i32,
+    pub droppedInventoryInsert: usize,
+    pub droppedWeaponChanged: usize,
 }
 
 /// LS3DF.dll's, as RVAs (add the module's base; the int members are offsets): game_build.h Ls3dBuild.
@@ -774,6 +786,18 @@ pub static EXE_12: Exe = Exe {
     hudScopeContinue: 0x5FB6DE,
     hudScopeReticle: 0x5FBB1C,
     hudScopeVertexStack: 0x8C,
+    progDecodeInstruction: 0x463960,
+    progDecodeParams: 0x461C70,
+    progUnknownOpcodeBranch: 0x46D406,
+    droppedState: 0x4436C0,
+    actorSetState: 0x406DA0,
+    droppedAddReturn: 0x443942,
+    droppedSettleReturn: 0x44381B,
+    droppedLoadReturn: 0x55ED98,
+    frameBounds: 0x60FC48,
+    droppedVelocity: 0x220,
+    droppedInventoryInsert: 0x6092B0,
+    droppedWeaponChanged: 0x57EC20,
 };
 
 pub static EXE_10: Exe = Exe {
@@ -1089,6 +1113,18 @@ pub static EXE_10: Exe = Exe {
     hudScopeContinue: 0x54D7CB,
     hudScopeReticle: 0x54DC03,
     hudScopeVertexStack: 0x7C,
+    progDecodeInstruction: 0x5B1B60,
+    progDecodeParams: 0x5AFE70,
+    progUnknownOpcodeBranch: 0x5BB326,
+    droppedState: 0x48A1D0,
+    actorSetState: 0x44C750,
+    droppedAddReturn: 0x48A432,
+    droppedSettleReturn: 0x48A32B,
+    droppedLoadReturn: 0x61CB68,
+    frameBounds: 0x6242F8,
+    droppedVelocity: 0x1E0,
+    droppedInventoryInsert: 0x55B2D0,
+    droppedWeaponChanged: 0x49F180,
 };
 
 pub static LS3D_12: Ls3d = Ls3d {

@@ -78,3 +78,11 @@ interfaces only, so a controller that arrives in between can be in DirectInput's
 notifications and no IJoy. The loader now compares the lists once after subscribing and again three seconds
 later for a driver still starting. These startup checks open missing devices without probing already opened
 ones. A device-interface notification still takes the debounced check and retry path.
+
+The startup retry used to run DirectInput enumeration in the controls update. A cold
+1.0 replay measured 10.231 ms in that update while enumerating a single attached
+controller. Automatic checks now create and enumerate their own DirectInput instance
+on a Windows pool worker. The game thread consumes the latest current snapshot before
+running its controls. An explicit rescan still returns synchronously, and game-owned
+IJoy objects are only read, created and reacquired on the game thread.
+[Timing and replay](../../docs/JOURNAL.md#2026-12-06--frame-time-with-ragdoll-unloaded).

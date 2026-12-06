@@ -152,6 +152,18 @@ bool ValidName(const std::string &s) {
 
 } // namespace
 
+int ItemAmmoCapacity(int item, int *magazine, int *reserve) {
+    if (!Known() || !magazine || !reserve || item <= 0 || GetCurrentThreadId() != MainThread()) return 0;
+    __try {
+        uint8_t *table = GameTable();
+        if (!table || item >= GameCount()) return 0;
+        auto *record = table + static_cast<size_t>(item) * kRec;
+        *magazine = game::at<int>(record, game::kItemMagazine);
+        *reserve = game::at<int>(record, game::kItemReserve);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
 // (game_hooks.cpp) every frame: the table ours once the game has it, should ids be kept from earlier runs.
 void ItemsFrame() {
     if (!Known()) return;
@@ -216,13 +228,32 @@ std::string ItemOwner(int id) {
 }
 
 bool ItemsMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok) {
-    if (method != "items.state" && method != "items.define") return false;
+    if (method != "items.state" && method != "items.define" && method != "items.dropped" && method != "items.pickup")
+        return false;
     *ok = false;
     json p = json::parse(paramsJson.empty() ? "null" : paramsJson, nullptr, false);
     if (!p.is_object()) p = json::object();
     auto dump = [](const json &j) { return j.dump(-1, ' ', false, json::error_handler_t::replace); };
     try {
-        if (method == "items.state") {
+        if (method == "items.dropped") {
+            const int count = DroppedItems(nullptr, 0);
+            if (count < 0) { *reply = "dropped items unavailable"; return true; }
+            std::vector<MmlDroppedItem> items(count);
+            const int written = DroppedItems(items.data(), count);
+            auto vec = [](const MmlVec3 &v) { return json::array({v.x, v.y, v.z}); };
+            json list = json::array();
+            for (int i = 0; i < written; ++i) {
+                const auto &item = items[i];
+                list.push_back({{"id", item.id}, {"phase", item.phase}, {"item", item.item}, {"loaded", item.loaded},
+                                {"reserve", item.reserve}, {"controlled", item.controlled != 0}, {"held", item.held != 0},
+                                {"pos", vec(item.position)}, {"rotation", item.rotation}, {"linear", vec(item.linear)},
+                                {"angular", vec(item.angular)}, {"bounds_min", vec(item.bounds_min)},
+                                {"bounds_max", vec(item.bounds_max)}});
+            }
+            *reply = dump({{"items", list}});
+        } else if (method == "items.pickup") {
+            *reply = dump({{"collected", DroppedItemPickup(nullptr, p.value("id", 0u)) != 0}});
+        } else if (method == "items.state") {
             Load();
             json list = json::array();
             for (const auto &kv : g_defs) {

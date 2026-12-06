@@ -26,6 +26,23 @@ can.
 A mission must be running: programs step in the mission's tick, so they wait while the pause menu is open. Both
 builds (seen in the 1.2 and the 1.0 labs, 2026-10-14).
 
+## Script debug messages
+
+The loader supports these diagnostics in the native mission interpreter on builds 1.0 and 1.2.
+
+```text
+debug_text "Mission loaded"
+debug_text "Fuel tank = %n%%", 12
+debug_text "Driver model: %a", 3
+```
+
+`%n` inserts the float register, `%a` inserts the actor register's model frame name, and `%%`
+inserts a percent sign. `%n` and `%a` use the optional register index after the quoted message.
+Missing values are shown as `?` and an empty actor register as `(null)`. Use up to 159 bytes of
+text. The loader forwards the formatted messages as `SCRIPT_DEBUG_TEXT` events, with the text in
+`data.name` in `events.since`. The queue holds up to 256 messages per mission tick. Developer Tools
+can show the eight most recent messages on screen while the mission runs.
+
 The common things need no program: see "The world without a program" below (`spawn`, `teleport`, `give`).
 
 ## The world without a program

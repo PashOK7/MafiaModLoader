@@ -9,7 +9,8 @@ use core::ptr;
 
 pub use sys::{
     MmlExhaust as Exhaust, MmlLight as Light, MmlParticle as Particle, MmlParticleDef as ParticleDef, MmlPropAnim as PropAnim,
-    MmlPropPhysics as PropPhysics, MmlShape as Shape, MmlWater as Water, MmlWebNode as WebNode,
+    MmlPropPhysics as PropPhysics, MmlPropPhysicsRequest as PropPhysicsRequest,
+    MmlShape as Shape, MmlWater as Water, MmlWebNode as WebNode,
 };
 
 unsafe extern "C-unwind" fn on_exhaust<F: Fn(&Exhaust) -> bool>(e: *const sys::MmlExhaust, user: *mut c_void) -> c_int {
@@ -17,6 +18,20 @@ unsafe extern "C-unwind" fn on_exhaust<F: Fn(&Exhaust) -> bool>(e: *const sys::M
 }
 unsafe extern "C-unwind" fn on_particle<F: Fn(&mut Particle) -> bool>(p: *mut sys::MmlParticle, user: *mut c_void) -> c_int {
     guard("a particle hook", || (*(user as *const F))(&mut *p) as c_int)
+}
+unsafe extern "C-unwind" fn on_prop_physics<F: Fn(&PropPhysicsRequest) -> bool>(
+    request: *const PropPhysicsRequest, user: *mut c_void,
+) -> c_int {
+    guard("a prop physics provider", || {
+        if request.is_null() { return 0; }
+        let size = request.cast::<u32>().read() as usize;
+        let minimum = core::mem::offset_of!(PropPhysicsRequest, native_actor);
+        if size < minimum { return 0; }
+        let mut copy = core::mem::MaybeUninit::<PropPhysicsRequest>::zeroed();
+        ptr::copy_nonoverlapping(request.cast::<u8>(), copy.as_mut_ptr().cast::<u8>(),
+            size.min(core::mem::size_of::<PropPhysicsRequest>()));
+        (*(user as *const F))(&copy.assume_init()) as c_int
+    })
 }
 
 fn opt<T>(o: &Option<T>) -> *const T {
@@ -125,6 +140,43 @@ impl Host {
     /// A prop in the world made a physical object (None: no longer)
     pub fn prop_physics(&self, prop: Frame, physics: Option<PropPhysics>) -> bool {
         unsafe { f!(self, prop_physics)(self.module, prop.as_ptr(), opt(&physics)) > 0 }
+    }
+    pub fn prop_physics_provider<F: Fn(&PropPhysicsRequest) -> bool + 'static>(&self, provider: F) -> bool {
+        let Some(register) = host_fn!(self, prop_physics_provider) else { return false; };
+        let user = keep(provider);
+        let ok = unsafe {
+            register(self.module, as_c!(on_prop_physics::<F>, *const PropPhysicsRequest, *mut c_void; c_int), user) == 1
+        };
+        if ok { slot("prop_physics_provider", user); } else { release(user); }
+        ok
+    }
+
+    pub fn prop_physics_provider_release(&self) -> bool {
+        let Some(register) = host_fn!(self, prop_physics_provider) else { return false; };
+        let ok = unsafe { register(self.module, None, ptr::null_mut()) == 1 };
+        if ok { slot("prop_physics_provider", ptr::null_mut()); }
+        ok
+    }
+
+    /// Also accept script-owned physical actors when `flags` includes `MML_PROP_PHYSICS_NATIVE`.
+    pub fn prop_physics_provider_ex<F: Fn(&PropPhysicsRequest) -> bool + 'static>(&self, flags: u32, provider: F) -> bool {
+        let Some(register) = host_fn!(self, prop_physics_provider_ex) else { return false; };
+        let user = keep(provider);
+        let ok = unsafe {
+            register(self.module, as_c!(on_prop_physics::<F>, *const PropPhysicsRequest, *mut c_void; c_int), user, flags) == 1
+        };
+        if ok { slot("prop_physics_provider", user); } else { release(user); }
+        ok
+    }
+
+    pub fn prop_physics_pose(&self, prop: Frame, position: &crate::Vec3, rotation: &[f32; 4]) -> bool {
+        host_fn!(self, prop_physics_pose)
+            .is_some_and(|f| unsafe { f(self.module, prop.as_ptr(), position, rotation.as_ptr()) } == 1)
+    }
+    /// Keep a script-created actor's engine save and handoff velocities current.
+    pub fn prop_physics_motion(&self, frame: Frame, linear: &crate::Vec3, angular: &crate::Vec3) -> bool {
+        host_fn!(self, prop_physics_motion)
+            .is_some_and(|f| unsafe { f(self.module, frame.as_ptr(), linear, angular) } == 1)
     }
     /// an impulse (kg m/s) at a point of the world (None: its centre)
     pub fn prop_push(&self, prop: Frame, impulse: [f32; 3], at: Option<[f32; 3]>) -> bool {

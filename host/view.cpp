@@ -739,6 +739,7 @@ bool CameraProviderActive(MmlMod *mod) { return mod && g_activeProvider == mod &
 
 void FrameCameraMissionClosed() {
     g_activeProvider = nullptr;
+    CameraActionsClear(nullptr);
 }
 
 void FrameCameraBegin(void *scene) {

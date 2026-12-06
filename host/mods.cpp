@@ -61,6 +61,10 @@ struct Command { MmlMod *mod; std::string help; MmlCommandFn fn; void *user; };
 std::map<std::string, Command> g_commands;
 struct Service { MmlMod *mod; uint32_t version; const void *table; };
 std::map<std::string, Service> g_services;
+struct GripProvider { MmlMod *owner; MmlRagdollGripFn fn; void *user; };
+GripProvider g_gripProvider{};
+std::vector<MmlMod *> g_gripClients;
+bool g_callingGrip;
 struct Posted { MmlMod *mod; void (*fn)(void *); void *user; };
 std::mutex g_postMx;
 std::vector<Posted> g_posted;
@@ -74,6 +78,75 @@ ModEntry *ById(const std::string &id) {
 }
 bool Alive(const MmlMod *m) { return m && m->alive; }
 const char *Who(const MmlMod *m) { return m ? m->entry->id.c_str() : "?"; }
+
+int CallGrip(MmlMod *client, MmlRagdollGrip *request) {
+    if (!g_gripProvider.fn || g_callingGrip) return 0;
+    struct Args { GripProvider provider; MmlMod *client; MmlRagdollGrip *request; int result; };
+    Args args{g_gripProvider, client, request, 0};
+    g_callingGrip = true;
+    const bool ok = ModCall(args.provider.owner, [](void *user) {
+        auto &a = *static_cast<Args *>(user);
+        a.result = a.provider.fn(a.client, a.request, a.provider.user);
+    }, &args, "ragdoll grip service");
+    g_callingGrip = false;
+    return ok && args.result == 1;
+}
+
+void GripModGone(MmlMod *mod) {
+    if (g_gripProvider.owner == mod) {
+        g_gripProvider = {};
+        g_gripClients.clear();
+        return;
+    }
+    if (!std::erase(g_gripClients, mod)) return;
+    MmlRagdollGrip request{};
+    request.size = sizeof request;
+    request.op = MML_RAGDOLL_CANCEL_CLIENT;
+    CallGrip(mod, &request);
+}
+
+int GripProviderSet(MmlMod *mod, MmlRagdollGripFn fn, void *user) {
+    if (GetCurrentThreadId() != MainThread() || !Alive(mod) || mod->entry->faulted || g_callingGrip ||
+        (g_gripProvider.owner && g_gripProvider.owner != mod)) return 0;
+    if (g_gripProvider.fn && (g_gripProvider.fn != fn || g_gripProvider.user != user)) {
+        MmlRagdollGrip request{};
+        request.size = sizeof request;
+        request.op = MML_RAGDOLL_CANCEL_ALL;
+        CallGrip(nullptr, &request);
+        GripModGone(mod);
+        if (mod->entry->faulted) return 0;
+    }
+    if (fn) g_gripProvider = {mod, fn, user};
+    return 1;
+}
+
+bool FiniteGripVector(const MmlVec3 &v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
+
+int GripRequest(MmlMod *mod, MmlRagdollGrip *request) {
+    if (GetCurrentThreadId() != MainThread() || !Alive(mod) || mod->entry->faulted || !request ||
+        request->size < sizeof *request || !g_gripProvider.fn) return 0;
+    if (request->op < MML_RAGDOLL_TRACE || request->op > MML_RAGDOLL_GRIP_STATE) return 0;
+    if (request->op != MML_RAGDOLL_RELEASE && MissionState() != MML_MISSION_RUNNING) return 0;
+    switch (request->op) {
+    case MML_RAGDOLL_TRACE:
+    case MML_RAGDOLL_GRAB:
+        if (!FiniteGripVector(request->from) || !FiniteGripVector(request->to)) return 0;
+        break;
+    case MML_RAGDOLL_MOVE:
+        if (!FiniteGripVector(request->target)) return 0;
+        break;
+    case MML_RAGDOLL_RELEASE:
+        if (request->release_velocity && !FiniteGripVector(*request->release_velocity)) return 0;
+        break;
+    default: break;
+    }
+    MmlRagdollGrip result = *request;
+    if (!CallGrip(mod, &result)) return 0;
+    if (request->op == MML_RAGDOLL_GRAB &&
+        std::find(g_gripClients.begin(), g_gripClients.end(), mod) == g_gripClients.end()) g_gripClients.push_back(mod);
+    *request = result;
+    return 1;
+}
 
 // ---- calls into mods, each behind __try: a fault marks the mod for unloading instead of killing the game
 thread_local uintptr_t t_faultAt, t_faultData;   // the last fault caught: where, and the address it touched
@@ -91,6 +164,8 @@ void Faulted(MmlMod *m, const char *where, DWORD code) {
     if (GetCurrentThreadId() == MainThread()) { // other-thread faults unload at the next frame
         AtmosphereModGone(m);
         ScopeLensModGone(m);
+        SceneWireframeModGone(m);
+        ControlKinematicModGone(m);
     }
     char touched[48] = "";
     if (code == EXCEPTION_ACCESS_VIOLATION)
@@ -110,6 +185,10 @@ void Faulted(MmlMod *m, const char *where, DWORD code) {
     json data = {{"name", Who(m)}, {"where", where}, {"exception", code8}, {"at", DescribeAddress(t_faultAt)}, {"stack", stack}};
     if (code == EXCEPTION_ACCESS_VIOLATION) data["touched"] = DescribeAddress(t_faultData);
     EventsRecord("MOD_FAULTED", data.dump(-1, ' ', false, json::error_handler_t::replace));
+    if (GetCurrentThreadId() == MainThread()) {
+        GripModGone(m);
+        DroppedItemsModGone(m);
+    }
 }
 // Every call into a mod goes through one of these: behind the fault guard, with the x87 at 53 bits (fpu.cpp) and the
 // game's word given back after, a fault too.
@@ -1065,6 +1144,8 @@ bool LoadModDll(ModEntry *e, std::string *err) {
 bool UnloadMod(ModEntry *e, const char *why) {
     MmlMod *m = e->current;
     if (!m) return false;
+    GripModGone(m);
+    DroppedItemsModGone(m);
     SceneOwnedRemove(m);
     if (!e->entry64.empty()) SidecarModUnload(e->id, why);
     if (e->unload && !e->faulted) {
@@ -1085,6 +1166,7 @@ bool UnloadMod(ModEntry *e, const char *why) {
     GfxRemove(m);
     AtmosphereModGone(m);
     ScopeLensModGone(m);
+    SceneWireframeModGone(m);
     ViewRemove(m, 0);
     GeomRemove(m);
     EffectsModGone(m);
@@ -1715,6 +1797,62 @@ void ModsInit() {
     };
     g_host.scope_lens_state = [](MmlMod *m, MmlScopeLensState *out) -> int {
         return Alive(m) && GetCurrentThreadId() == MainThread() && ScopeLensState(m, out);
+    };
+    g_host.scene_wireframe = [](MmlMod *m, int enabled) -> int {
+        return Alive(m) && !m->entry->faulted && SceneWireframe(m, enabled);
+    };
+    g_host.human_kinematic = [](MmlMod *m, void *human, int enabled) -> int {
+        return Alive(m) && !m->entry->faulted && HumanKinematic(m, human, enabled != 0);
+    };
+    g_host.human_kinematic_move = [](MmlMod *m, void *human, const MmlVec3 *world) -> int {
+        return Alive(m) && !m->entry->faulted && HumanKinematicMove(m, human, world);
+    };
+    g_host.item_ammo_capacity = ItemAmmoCapacity;
+    g_host.aim_axis_scale = AimAxisScale;
+    g_host.camera_action_send = [](MmlMod *m, int slot, float held, float pressed) -> int {
+        return Alive(m) && !m->entry->faulted && CameraActionSend(m, slot, held, pressed);
+    };
+    g_host.car_wheel_contact = [](MmlMod *m, void *car, int wheel, MmlWheelContact *out) -> int {
+        return Alive(m) && !m->entry->faulted && CarWheelContact(car, wheel, out);
+    };
+    g_host.ragdoll_grip_provider = GripProviderSet;
+    g_host.ragdoll_grip = GripRequest;
+    g_host.dropped_items = [](MmlMod *m, MmlDroppedItem *out, int capacity) {
+        return Alive(m) && !m->entry->faulted ? DroppedItems(out, capacity) : -1;
+    };
+    g_host.dropped_item_state = [](MmlMod *m, uint32_t id, MmlDroppedItem *out) -> int {
+        return Alive(m) && !m->entry->faulted && DroppedItemState(id, out);
+    };
+    g_host.dropped_item_control = [](MmlMod *m, uint32_t id, int enabled) -> int {
+        return Alive(m) && (!enabled || !m->entry->faulted) && DroppedItemControl(m, id, enabled != 0);
+    };
+    g_host.dropped_item_pose = [](MmlMod *m, uint32_t id, const MmlVec3 *pos, const float rot[4]) -> int {
+        return Alive(m) && !m->entry->faulted && DroppedItemPose(m, id, pos, rot);
+    };
+    g_host.dropped_item_grab = [](MmlMod *m, uint32_t id, int held, const MmlVec3 *velocity) -> int {
+        return Alive(m) && (!held || !m->entry->faulted) && DroppedItemGrab(m, id, held != 0, velocity);
+    };
+    g_host.dropped_item_pickup = [](MmlMod *m, uint32_t id) -> int {
+        return Alive(m) && !m->entry->faulted && DroppedItemPickup(m, id);
+    };
+    g_host.frame_meshes = [](MmlMod *m, void *root, MmlMeshPiece *out, int cap, uint32_t flags) {
+        return Alive(m) && !m->entry->faulted && GetCurrentThreadId() == MainThread()
+            ? FrameMeshes(root, out, cap, flags) : -1;
+    };
+    g_host.prop_physics_provider = [](MmlMod *m, MmlPropPhysicsFn fn, void *user) -> int {
+        return Alive(m) && !m->entry->faulted && PropPhysicsProvider(m, fn, user);
+    };
+    g_host.prop_physics_pose = [](MmlMod *m, void *prop, const MmlVec3 *pos, const float rot[4]) -> int {
+        return Alive(m) && !m->entry->faulted && PropPhysicsPose(m, prop, pos, rot);
+    };
+    g_host.prop_physics_provider_ex = [](MmlMod *m, MmlPropPhysicsFn fn, void *user, uint32_t flags) -> int {
+        return Alive(m) && !m->entry->faulted && PropPhysicsProvider(m, fn, user, flags);
+    };
+    g_host.prop_physics_motion = [](MmlMod *m, void *frame, const MmlVec3 *linear, const MmlVec3 *angular) -> int {
+        return Alive(m) && !m->entry->faulted && PropPhysicsMotion(m, frame, linear, angular);
+    };
+    g_host.human_corpse_collision = [](MmlMod *m, void *person, int suppress) -> int {
+        return Alive(m) && !m->entry->faulted && HumanCorpseCollision(m, person, suppress != 0);
     };
     g_host.ped_motion_provider = [](MmlMod *m, const MmlPedMotionProvider *provider) -> int {
         if (!Alive(m)) return 0;

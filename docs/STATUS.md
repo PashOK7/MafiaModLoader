@@ -1,5 +1,86 @@
 # Current project status
 
+Mafia10Fixes runs the updated D3d8to9/9Ex wrapper with the loader's
+vertex/index-buffer renaming. The native audit attributed 41.6 ms of a
+72.5 ms frame to buffer unlocks and locks. The updated wrapper excludes
+the DirectDraw busy-wait hooks in its Direct3D path. Across 6,399
+captured renders, the phase peaked at 18.9 ms on 1.0 and 23.1 ms on 1.2.
+Readback matched all checked pages. A separate 77.6 ms frame spent
+6.0 ms in scene rendering.
+[Measurements and installation](JOURNAL.md#2026-12-06--long-frames-attributed-to-direct3d-buffer-waits).
+
+The 1.0 frame audit with ragdoll unloaded identified a repeatable DirectInput
+enumeration spike and a separate intermittent stall during scene rendering.
+Automatic controller enumeration is now queued on a worker; native device
+creation and reacquisition still run with the game's controls update.
+The isolated host passed the drive and impact checks on both builds and is
+running in Mafia10Fixes.
+[Frame attribution](JOURNAL.md#2026-12-06--frame-time-with-ragdoll-unloaded).
+
+Mafia10Fixes is running ragdoll `EB2EF936…`. The update lets visible posed
+mission corpses join the shared skeletal provider, and retries temporarily
+unavailable native corpse bindings. Both builds passed the story corpse
+reveal, impact and hide check, as well as 42 live item and prop checks each.
+On 1.0 system Direct3D 8, the matched three-hit replay reduced peak ragdoll
+hit-handler time from 10.0–11.3 ms to 5.6–5.8 ms. The full frame still peaked
+at 28.1–31.4 ms in these runs.
+[Mission and performance checks](JOURNAL.md#2026-12-06--mission-placed-corpses-and-impact-profiling).
+
+Mafia10Fixes has the December 6 road, drop and grouped-impact fixes. The latest owner
+incident contained three vehicle impacts in 200 ms and peaked at 109 ms of wall time.
+The targeted Phantom replay hit all three actors with final peaks of 43 ms on 1.0 and
+35 ms on 1.2. Both retail builds passed 42 live checks for ground contact, corpse
+interactions, weapon impacts, holds and native props.
+[Audit and run results](JOURNAL.md#2026-12-06--ragdoll-regression-audit).
+
+The follow-up matched replay on 1.0 system Direct3D 8 recorded 33.1–33.5 ms peaks
+with the pre-update ragdoll and 30.2–32.3 ms with the final DLL. Brief frame spikes
+remain possible with both versions.
+[Matched repeat runs](JOURNAL.md#comparison-with-the-pre-update-dll).
+
+The earlier December 6 dropped-weapon settling build was tested in Mafia10Fixes. The sampled
+pickups stayed asleep and kept the same poses across 90 samples each. Both retail builds
+passed 41 live checks, including floor clearance, projectile wakeup, and a second stable
+rest after impact. See the [settling journal](JOURNAL.md#2026-12-06--dropped-weapon-settling).
+
+The December 6 corpse and weapon regression fix is installed in Mafia10Fixes. The host grants
+the ragdoll mod scoped control of the duplicate native moving collider on ground corpses.
+The mod keeps sleeping-body skin positions synchronized, uses the weapon model's footprint for
+floor support and gives supported weapons a visible response to downward hits. All 36 live
+checks passed in each retail build. Mafia10Fixes loaded the checked binaries and resumed the
+owner's saved freeride with all three weapons. See the
+[regression journal](JOURNAL.md#2026-12-06--corpse-and-grounded-weapon-regression-fix).
+
+The December 6 model-physics update is installed in Mafia10Fixes. The loaded host and ragdoll
+matched the tested hashes on native Direct3D 8. The update covers native mission props,
+transport contact proxies and canine ragdolls alongside weapon drops, hats and SDK props.
+Each lab passed 28 weapon and prop checks. The headwear follow-up verified that the hat releases
+above the road and carries its motion through the handoff. See the
+[validation journal](JOURNAL.md#2026-12-06--native-model-physics-completion).
+
+The December 6 dropped-item update moves nearby weapon drops into the ragdolls' Jolt
+world through the public SDK. The fixture passed 17 checks per build with dxwrapper
+and 17 more on 1.0 with native Direct3D 8. This included contact with a Jolt ragdoll,
+controller pose and release, and the original Action pickup and save paths. The verified
+loader and ragdoll binaries are installed in Mafia10Fixes. Windows returned error 740
+when the bridge started that copy. See the [dropped-item contract](MODDING.md#dropped-inventory-items)
+and [validation journal](JOURNAL.md#2026-12-06--physical-dropped-items).
+
+The December 6 SDK interoperability update adds scoped controller input, native wheel contact
+telemetry and an owner-tracked ragdoll grip service. A synthetic stereo client passed 17 live
+checks per build with dxwrapper. An additional 17 checks passed in 1.0 on native Direct3D 8.
+That loader and the matching Jolt provider are installed and hash-verified in Mafia10Fixes.
+Windows returned error 740 when the bridge started the owner copy. See the
+[interop contracts](RAGDOLL_INTEROP.md#controller-grips) and
+[validation journal](JOURNAL.md#2026-12-06--controller-input-wheel-telemetry-and-ragdoll-grips).
+
+The December 6 local SDK update moves Developer Tools onto the public host table.
+Its 11-check runtime fixture passed on each game build. The isolated installation build was tested
+with native Direct3D 8 in 1.0 and dxwrapper in 1.2. Its loader and Developer Tools files were
+installed and hash-verified in Mafia10Fixes. Windows returned error 740 when launching that copy
+from the bridge. See [SDK contracts](MODDING.md#world-wireframe-and-mission-script-diagnostics)
+and the [validation journal](JOURNAL.md#2026-12-06--developer-tools-on-the-public-host-table).
+
 The November 26 source update adds shared SDK services for cameras, physical
 actors and transport, fixes native menu navigation, and adds the opt-in Story
 Reset example. Vehicle traces record heading and steering. The trajectory

@@ -374,6 +374,11 @@ impl Host {
         (unsafe { state(self.module, &mut out) } != 0).then_some(out)
     }
 
+    /// Request or release wireframe on the main world's triangle draws.
+    pub fn scene_wireframe(&self, enabled: bool) -> bool {
+        host_fn!(self, scene_wireframe).is_some_and(|set| unsafe { set(self.module, enabled as i32) != 0 })
+    }
+
     // ---- the graphics bridge (the mod says "gfx": true in its mod.json and is on when the game starts)
     /// A pass over the frame (lower `order` first); its handle. f runs each frame of the mission's world.
     pub fn gfx_pass<F: Fn(&GfxFrame) + 'static>(&self, order: i32, f: F) -> Option<i32> {
@@ -596,6 +601,10 @@ impl Host {
         let Some(capture) = host_fn!(self, camera_action_capture) else { return false; };
         unsafe { capture(self.module, action, on as c_int) != 0 }
     }
+    /// Supply the selected camera provider's analog sample and edge for the next native update only.
+    pub fn camera_action_send(&self, action: i32, held: f32, pressed: f32) -> bool {
+        host_fn!(self, camera_action_send).is_some_and(|send| unsafe { send(self.module, action, held, pressed) != 0 })
+    }
     /// The ray through a screen point (800x600 units): its origin and unit direction
     pub fn camera_ray(&self, x: f32, y: f32) -> Option<([f32; 3], [f32; 3])> {
         let (mut o, mut d) = ([0f32; 3], [0f32; 3]);
@@ -763,6 +772,18 @@ impl Host {
 }
 
 impl Host {
+    /// Rigid visual meshes under a live frame, with optional hidden-root traversal.
+    pub fn frame_meshes<R>(&self, root: crate::Frame, flags: u32, f: impl FnOnce(&[MeshPiece]) -> R) -> Option<R> {
+        let get = host_fn!(self, frame_meshes)?;
+        let n = unsafe { get(self.module, root.as_ptr(), ptr::null_mut(), 0, flags) };
+        if n < 0 { return None; }
+        let mut v = vec![sys::MmlMeshPiece::default(); n as usize];
+        let n = unsafe { get(self.module, root.as_ptr(), v.as_mut_ptr(), v.len() as c_int, flags) };
+        if n < 0 { return None; }
+        let pieces: Vec<_> = v[..(n as usize).min(v.len())].iter().map(MeshPiece).collect();
+        Some(f(&pieces))
+    }
+
     /// Actor meshes with optional hidden-root traversal for physical geometry. Child visibility is respected.
     pub fn actor_meshes_ex<R>(&self, actor: Actor, flags: u32, f: impl FnOnce(&[MeshPiece]) -> R) -> Option<R> {
         let get = f!(self, actor_meshes_ex);

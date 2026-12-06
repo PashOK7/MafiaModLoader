@@ -16,6 +16,8 @@ pub use sys::MmlProjectileSegment as ProjectileSegment;
 pub use sys::MmlProjectileHit as ProjectileHit;
 pub use sys::{MmlDogHit as DogHit, MmlDogState as DogState};
 pub use sys::MmlFrameLocalPose as FrameLocalPose;
+pub use sys::MmlRagdollGrip as RagdollGrip;
+pub use sys::MmlDroppedItem as DroppedItem;
 pub use sys::{MmlActorState as ActorState, MmlHumanMotionState as HumanMotionState, MmlPedestrianState as PedestrianState};
 pub struct FrameInfo { pub kind: u32, pub name: String, pub rotation: [f32; 4] }
 pub struct FramePoseWrite<'a> {
@@ -24,7 +26,86 @@ pub struct FramePoseWrite<'a> {
     pub rotation: Option<&'a [f32; 4]>,
 }
 
+unsafe extern "C-unwind" fn on_ragdoll_grip<F>(
+    client: *mut sys::MmlMod, request: *mut RagdollGrip, user: *mut c_void,
+) -> c_int
+where F: Fn(*mut sys::MmlMod, &mut RagdollGrip) -> bool {
+    guard("a ragdoll grip provider", || {
+        request.as_mut().is_some_and(|request| (*(user as *const F))(client, request)) as c_int
+    })
+}
+
 impl Host {
+    /// Register the physics provider for controller grips. The client pointer is an opaque identity.
+    pub fn ragdoll_grip_provider<F>(&self, provider: F) -> bool
+    where F: Fn(*mut sys::MmlMod, &mut RagdollGrip) -> bool + 'static {
+        let Some(register) = host_fn!(self, ragdoll_grip_provider) else { return false; };
+        let user = keep(provider);
+        let ok = unsafe {
+            register(self.module, as_c!(on_ragdoll_grip::<F>, *mut sys::MmlMod, *mut RagdollGrip, *mut c_void; c_int),
+                     user) != 0
+        };
+        if ok { slot("ragdoll_grip_provider", user); } else { release(user); }
+        ok
+    }
+
+    pub fn ragdoll_grip_provider_release(&self) -> bool {
+        let Some(register) = host_fn!(self, ragdoll_grip_provider) else { return false; };
+        let ok = unsafe { register(self.module, None, ptr::null_mut()) != 0 };
+        if ok { slot("ragdoll_grip_provider", ptr::null_mut()); }
+        ok
+    }
+
+    /// Query or drive a provider's ragdoll grip from the game thread.
+    ///
+    /// # Safety
+    /// A non-null actor must be a live engine actor. `release_velocity`, if non-null,
+    /// must point to a readable `Vec3` for the duration of this call.
+    pub unsafe fn ragdoll_grip(&self, request: &mut RagdollGrip) -> bool {
+        request.size = core::mem::size_of::<RagdollGrip>() as u32;
+        host_fn!(self, ragdoll_grip).is_some_and(|f| f(self.module, request) != 0)
+    }
+
+    /// The native dropped inventory items in the current world. For the game thread.
+    pub fn dropped_items(&self) -> Vec<DroppedItem> {
+        let Some(f) = host_fn!(self, dropped_items) else { return Vec::new(); };
+        let count = unsafe { f(self.module, ptr::null_mut(), 0) };
+        if count <= 0 { return Vec::new(); }
+        let mut items = Vec::with_capacity(count as usize);
+        let written = unsafe { f(self.module, items.as_mut_ptr(), count) };
+        if (0..=count).contains(&written) {
+            unsafe { items.set_len(written as usize); }
+        }
+        items
+    }
+
+    pub fn dropped_item(&self, id: u32) -> Option<DroppedItem> {
+        let f = host_fn!(self, dropped_item_state)?;
+        let mut item: DroppedItem = unsafe { core::mem::zeroed() };
+        item.size = core::mem::size_of::<DroppedItem>() as u32;
+        (unsafe { f(self.module, id, &mut item) } != 0).then_some(item)
+    }
+
+    pub fn dropped_item_control(&self, id: u32, enabled: bool) -> bool {
+        host_fn!(self, dropped_item_control)
+            .is_some_and(|f| unsafe { f(self.module, id, i32::from(enabled)) } != 0)
+    }
+
+    pub fn dropped_item_pose(&self, id: u32, position: &crate::Vec3, rotation: &[f32; 4]) -> bool {
+        host_fn!(self, dropped_item_pose)
+            .is_some_and(|f| unsafe { f(self.module, id, position, rotation.as_ptr()) } != 0)
+    }
+
+    pub fn dropped_item_grab(&self, id: u32, held: bool, release_velocity: Option<&crate::Vec3>) -> bool {
+        host_fn!(self, dropped_item_grab).is_some_and(|f| unsafe {
+            f(self.module, id, i32::from(held), release_velocity.map_or(ptr::null(), |v| v))
+        } != 0)
+    }
+
+    pub fn dropped_item_pickup(&self, id: u32) -> bool {
+        host_fn!(self, dropped_item_pickup).is_some_and(|f| unsafe { f(self.module, id) } != 0)
+    }
+
     pub fn actor_state(&self, actor: Actor) -> Option<ActorState> {
         let f = host_fn!(self, actor_state)?;
         let mut state: ActorState = unsafe { core::mem::zeroed() };
@@ -54,6 +135,14 @@ impl Host {
     }
     pub fn human_clear_fall_speed(&self, human: Actor) -> bool {
         host_fn!(self, human_clear_fall_speed).is_some_and(|f| unsafe { f(self.module, human.as_ptr()) != 0 })
+    }
+    /// Take or release exclusive control of an on-foot person's position.
+    pub fn human_kinematic(&self, human: Actor, enabled: bool) -> bool {
+        host_fn!(self, human_kinematic).is_some_and(|f| unsafe { f(self.module, human.as_ptr(), enabled as i32) != 0 })
+    }
+    /// Place a person whose position this mod controls, using world coordinates.
+    pub fn human_kinematic_move(&self, human: Actor, position: crate::Vec3) -> bool {
+        host_fn!(self, human_kinematic_move).is_some_and(|f| unsafe { f(self.module, human.as_ptr(), &position) != 0 })
     }
     pub fn pedestrian_state(&self, element: Actor) -> Option<PedestrianState> {
         let f = host_fn!(self, pedestrian_state)?;
@@ -546,6 +635,20 @@ impl Host {
     pub fn bullet_shape(&self, person: Actor, parts: &[Capsule]) -> bool {
         unsafe { f!(self, bullet_shape)(self.module, person.as_ptr(), parts.as_ptr(), parts.len() as c_int) != 0 }
     }
+
+    /// Suspend or restore an articulated corpse's native moving collision proxies.
+    pub fn human_corpse_collision(&self, person: Actor, suppress: bool) -> bool {
+        host_fn!(self, human_corpse_collision)
+            .is_some_and(|f| unsafe { f(self.module, person.as_ptr(), suppress as c_int) } != 0)
+    }
+
+    /// Let a projectile provider trace the corpse instead of the native volumes.
+    pub fn bullet_shape_external(&self, person: Actor) -> bool {
+        if host_fn!(self, frame_meshes).is_none() { return false; }
+        unsafe {
+            f!(self, bullet_shape)(self.module, person.as_ptr(), ptr::null(), sys::MML_BULLET_EXTERNAL_SHAPE) != 0
+        }
+    }
     /// Told (the closure, with the frame) when LS3D is about to free a frame or mesh the mod keeps; the watch ends
     /// there
     pub fn frame_watch<F: Fn(Frame) + 'static>(&self, frame: Frame, f: F) -> bool {
@@ -609,6 +712,12 @@ impl Host {
     /// the rounds of the item in a slot (-1 leaves one as it is)
     pub fn item_ammo_set(&self, human: Actor, slot: i32, loaded: i32, reserve: i32) -> bool {
         unsafe { f!(self, item_ammo_set)(self.module, human.as_ptr(), slot, loaded, reserve) != 0 }
+    }
+    /// The magazine capacity and ordinary reserve declared for an item.
+    pub fn item_ammo_capacity(&self, item: i32) -> Option<(i32, i32)> {
+        let f = host_fn!(self, item_ammo_capacity)?;
+        let (mut magazine, mut reserve) = (0, 0);
+        (unsafe { f(item, &mut magazine, &mut reserve) } != 0).then_some((magazine, reserve))
     }
     /// an item taken from a person (every slot with it)
     pub fn human_take_item(&self, human: Actor, item: i32) -> bool {

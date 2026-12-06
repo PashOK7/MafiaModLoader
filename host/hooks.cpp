@@ -252,6 +252,31 @@ bool HookMid(MmlMod *owner, uintptr_t target, MmlMidFn fn, void *user, std::stri
     return true;
 }
 
+bool HookTakenBranch(uintptr_t at, MmlMidFn fn, std::string *err) {
+    std::lock_guard<std::recursive_mutex> lk(g_mx);
+    uint8_t before[6];
+    if (!fn || !MemRead(at, before, sizeof before) || before[0] != 0x0F || (before[1] & 0xF0) != 0x80) {
+        if (err) *err = "not a near conditional branch";
+        return false;
+    }
+    MidEntry *entry = NewMid();
+    if (!entry) { if (err) *err = "no memory for the stub"; return false; }
+    uint32_t oldOffset;
+    memcpy(&oldOffset, before + 2, sizeof oldOffset);
+    entry->mod = nullptr;
+    entry->fn = fn;
+    entry->user = nullptr;
+    entry->next = reinterpret_cast<void *>(at + sizeof before + oldOffset);
+    WriteMidStub(entry, at);
+    uint8_t after[] = {before[0], before[1], 0, 0, 0, 0};
+    const uint32_t offset = reinterpret_cast<uintptr_t>(entry->code) - at - sizeof after;
+    memcpy(after + 2, &offset, sizeof offset);
+    if (PatchAdd(nullptr, at, before, after, sizeof after, err)) return true;
+    entry->freedAt = GetTickCount64();
+    g_freeMids.push_back(entry);
+    return false;
+}
+
 bool PatchAdd(MmlMod *owner, uintptr_t at, const void *expect, const void *bytes, size_t n, std::string *err) {
     std::lock_guard<std::recursive_mutex> lk(g_mx);
     if (!at || !bytes || !n || n > 4096) { *err = "no address, no bytes, or more than 4096"; return false; }

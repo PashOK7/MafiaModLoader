@@ -1,7 +1,7 @@
 {
   "id": "devtools",
-  "name": "Developer tools: the player kept from harm, endless ammo, flying, a free camera, the field of view, the HUD hidden",
-  "version": "0.1.0",
+  "name": "Developer tools",
+  "version": "0.2.0",
   "type": "native",
   "entry": "devtools.dll",
   "enabled": false,
@@ -31,6 +31,13 @@
           {"key": "fov", "label": "Field of view (0: the game's)", "min": 0, "max": 130, "step": 5, "unit": "deg"},
           {"key": "hide_hud", "label": "The game's HUD hidden"},
           {"key": "hud_hotkey", "label": "The HUD on and off", "kind": "key"}
+        ]
+      },
+      {
+        "title": "Diagnostics",
+        "controls": [
+          {"key": "wireframe", "label": "World wireframe"},
+          {"key": "script_debug", "label": "Mission script debug messages"}
         ]
       }
     ]

@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <unordered_map>
 #include <vector>
 #include "json.hpp"
 #include "mml/game/game_build.h"
@@ -67,15 +68,147 @@ struct Prop {
     void *physGone = nullptr;  // one taken out, not destroyed yet
     bool want = false; MmlPropPhysics wantP{};   // physics to make once physGone is destroyed
     MmlPropPhysics physP{};
+    bool external = false;
 };
 std::vector<Prop> g_props;
 unsigned g_made;
+struct PhysicsProvider { MmlMod *owner; MmlPropPhysicsFn fn; void *user; uint32_t flags; };
+PhysicsProvider g_provider{};
+bool g_inProvider;
+std::unordered_map<void *, void *> g_nativeProps;  // script actor to its adopted frame
+ULONGLONG g_nativeScanAt;
+constexpr int kPublicPhysicsKind = 0x20, kDynamicPrimitive = 0xB8, kDynamicNode = 0xC4;
+
+int CallProvider(const MmlPropPhysicsRequest &request) {
+    if (!g_provider.fn || g_inProvider) return 0;
+    struct Args { PhysicsProvider provider; const MmlPropPhysicsRequest &request; int result; };
+    Args args{g_provider, request, 0};
+    g_inProvider = true;
+    const bool ok = ModCall(args.provider.owner, [](void *user) {
+        auto &a = *static_cast<Args *>(user);
+        a.result = a.provider.fn(&a.request, a.provider.user);
+    }, &args, "prop physics provider");
+    g_inProvider = false;
+    return ok ? args.result : 0;
+}
+
+void ReleaseExternal(Prop &p) {
+    if (!p.external) return;
+    p.external = false;
+    CallProvider({sizeof(MmlPropPhysicsRequest), MML_PROP_PHYSICS_REMOVE, p.frame});
+}
 
 const game::ExeBuild &E() { return game::Exe(); }
 bool Known() { return game::g_exe && E().modelCache && E().modelOpen && E().i3dDriver && E().frameSetPos && E().sceneMoved; }
 bool AnimKnown() { return game::g_exe && E().animCache && E().animOpen && E().missionAddAnim && E().missionDelAnim; }
 bool PhysKnown() {
     return game::g_exe && E().physCtor && E().physInitBox && E().physImpulse && E().physSize && E().gameNew && E().gameAddTemp && E().gameRemoveTemp;
+}
+
+template <class F> DWORD Guarded(F &f);
+
+using NativeStep = int(__fastcall *)(void *, void *, unsigned);
+using NativeImpulse = int(__fastcall *)(void *, void *, const V3 *, const V3 *);
+using NativeRefresh = void(__fastcall *)(void *, void *);
+using NativeGrid = void(__fastcall *)(void *, void *, void *);
+NativeStep g_nativeTick, g_nativeUpdate;
+NativeImpulse g_nativeImpulse;
+
+int __fastcall NativeTick(void *actor, void *reg, unsigned ms) {
+    return g_nativeProps.contains(actor) ? 0 : g_nativeTick(actor, reg, ms);
+}
+int __fastcall NativeUpdate(void *actor, void *reg, unsigned ms) {
+    return g_nativeProps.contains(actor) ? 0 : g_nativeUpdate(actor, reg, ms);
+}
+int __fastcall NativePush(void *actor, void *reg, const V3 *impulse, const V3 *point) {
+    const auto found = g_nativeProps.find(actor);
+    if (found == g_nativeProps.end()) return g_nativeImpulse(actor, reg, impulse, point);
+    if (!impulse || !point) return 0;
+    MmlPropPhysicsRequest request{sizeof request, MML_PROP_PHYSICS_IMPULSE, found->second};
+    request.impulse = {impulse->x, impulse->y, impulse->z};
+    request.point = {point->x, point->y, point->z};
+    request.native_actor = actor;
+    return CallProvider(request);
+}
+
+bool InstallNativePhysics() {
+    if (!game::g_exe) return false;
+    const auto &layout = game::PublicPhysics();
+    std::string err;
+    return (g_nativeTick || HookAdd(nullptr, layout.tick, reinterpret_cast<void *>(NativeTick),
+             reinterpret_cast<void **>(&g_nativeTick), &err)) &&
+           (g_nativeUpdate || HookAdd(nullptr, layout.update, reinterpret_cast<void *>(NativeUpdate),
+             reinterpret_cast<void **>(&g_nativeUpdate), &err)) &&
+           (g_nativeImpulse || HookAdd(nullptr, E().physImpulse, reinterpret_cast<void *>(NativePush),
+             reinterpret_cast<void **>(&g_nativeImpulse), &err));
+}
+
+void ReleaseNativePhysics(void *actor, void *frame, bool restore) {
+    if (restore) {
+        const auto &layout = game::PublicPhysics();
+        auto refresh = [&] {
+            reinterpret_cast<NativeRefresh>(layout.refresh)(actor, nullptr);
+            reinterpret_cast<NativeGrid>(layout.insert)(game::Collision(), nullptr,
+                static_cast<uint8_t *>(actor) + kDynamicPrimitive);
+            game::at<unsigned>(actor, 0x9C) = 0;  // wake the native box after a handoff
+        };
+        Guarded(refresh);
+    }
+    MmlPropPhysicsRequest request{sizeof request, MML_PROP_PHYSICS_REMOVE, frame};
+    request.native_actor = actor;
+    CallProvider(request);
+}
+
+void ClearNativePhysics(bool restore) {
+    auto adopted = std::move(g_nativeProps);
+    g_nativeProps.clear();
+    for (const auto &[actor, frame] : adopted) ReleaseNativePhysics(actor, frame, restore);
+    g_nativeScanAt = 0;
+}
+
+void NativePropsFrame() {
+    if (!(g_provider.flags & MML_PROP_PHYSICS_NATIVE) || !g_provider.fn) return;
+    const auto now = GetTickCount64();
+    if (now < g_nativeScanAt) return;
+    g_nativeScanAt = now + 250;
+    std::vector<void *> actors;
+    auto list = [&] { game::ListActors(&actors); };
+    if (Guarded(list)) return;
+    const auto &layout = game::PublicPhysics();
+    for (void *actor : actors) {
+        if (!g_provider.fn || g_nativeProps.contains(actor)) continue;
+        MmlPropPhysicsRequest request{sizeof request, MML_PROP_PHYSICS_CREATE};
+        auto read = [&] {
+            if (game::at<int>(actor, game::kActorType) != kPublicPhysicsKind ||
+                game::at<uintptr_t>(actor, 0) != layout.vtable ||
+                !game::at<void *>(actor, kDynamicNode)) return;
+            request.frame = game::at<void *>(actor, game::kActorFrame);
+            request.native_actor = actor;
+            request.initial.mass = game::at<float>(actor, layout.mass);
+            const auto v = game::at<V3>(actor, layout.linear);
+            request.initial.velocity[0] = v.x;
+            request.initial.velocity[1] = v.y;
+            request.initial.velocity[2] = v.z;
+            const auto spin = game::at<V3>(actor, layout.angular);
+            request.angular_velocity = {spin.x, spin.y, spin.z};
+        };
+        if (Guarded(read) || !request.frame || CallProvider(request) != 1) continue;
+        auto erase = [&] {
+            reinterpret_cast<NativeGrid>(layout.erase)(game::Collision(), nullptr,
+                static_cast<uint8_t *>(actor) + kDynamicPrimitive);
+        };
+        if (Guarded(erase)) {
+            ReleaseNativePhysics(actor, request.frame, false);
+            continue;
+        }
+        g_nativeProps.emplace(actor, request.frame);
+    }
+}
+
+void *NativePropActor(void *frame) {
+    for (const auto &[actor, adoptedFrame] : g_nativeProps)
+        if (adoptedFrame == frame) return actor;
+    return nullptr;
 }
 
 using AnimOpenFn = int(__fastcall *)(uintptr_t cache, void *edx, const char *file, void **set, int, int);
@@ -212,7 +345,7 @@ bool PropPlace(void *prop, const float *pos, const float *rot, float scale, std:
     Q q = rot ? Q{rot[0], rot[1], rot[2], rot[3]} : Q{};
     V3 s{scale, scale, scale};
     // (a physical prop keeps its place in its actor: taken out, moved, made again, at rest)
-    bool physical = pr->phys || pr->want;
+    bool physical = pr->phys || pr->want || pr->external;
     MmlPropPhysics again = pr->want ? pr->wantP : pr->physP;
     for (float &v : again.velocity) v = 0;
     if (physical) PropPhysics(prop, nullptr, err);
@@ -230,7 +363,7 @@ bool PropAttach(void *prop, void *parent, bool keepWorld, std::string *err) {
     Prop *pr = Find(prop);
     if (!pr) { *err = "not a prop (props.list)"; return false; }
     if (parent && InChain(parent, prop)) { *err = "the parent is the prop or below it"; return false; }
-    if (parent && (pr->phys || pr->want)) PropPhysics(prop, nullptr, err);   // (only a prop in the world is physical)
+    if (parent && (pr->phys || pr->want || pr->external)) PropPhysics(prop, nullptr, err);
     auto f = [&] {
         float w[16], pw[16], pinv[16], local[16];
         memcpy(w, game::WorldMatrix(prop), sizeof w);
@@ -376,6 +509,7 @@ void SavePlacement(void *actor, void *frame, bool unlink) {
     Guarded(f);
 }
 void TakePhysicsOut(Prop &p) {
+    ReleaseExternal(p);
     if (!p.phys) return;
     void *phys = p.phys;
     SavePlacement(phys, p.frame, false);   // (it stays where it lies)
@@ -389,7 +523,7 @@ void TakePhysicsOut(Prop &p) {
 bool PropPhysics(void *prop, const MmlPropPhysics *p, std::string *err) {
     Prop *pr = Find(prop);
     if (!pr) { *err = "not a prop (props.list)"; return false; }
-    if (!PhysKnown()) { *err = "physical objects are not known for this build"; return false; }
+    if (g_inProvider) { *err = "prop physics cannot be recreated from its provider callback"; return false; }
     if (!p) {
         pr->want = false;
         TakePhysicsOut(*pr);
@@ -403,6 +537,13 @@ bool PropPhysics(void *prop, const MmlPropPhysics *p, std::string *err) {
         pr->wantP = *p;
         return true;
     }
+    if (g_provider.fn && CallProvider({sizeof(MmlPropPhysicsRequest), MML_PROP_PHYSICS_CREATE, prop, *p}) == 1) {
+        pr->external = true;
+        pr->physP = *p;
+        return true;
+    }
+    if (g_provider.fn) { *err = "the prop physics provider refused this model"; return false; }
+    if (!PhysKnown()) { *err = "physical objects are not known for this build"; return false; }
     void *phys = MakePhysics(prop, *p, err);
     if (!phys) return false;
     pr->phys = phys;
@@ -413,7 +554,7 @@ bool PropPhysics(void *prop, const MmlPropPhysics *p, std::string *err) {
 bool PropPush(void *prop, const float impulse[3], const float *at, std::string *err) {
     Prop *pr = Find(prop);
     if (!pr) { *err = "not a prop (props.list)"; return false; }
-    if (!pr->phys) { *err = pr->want ? "its physics is made at the next frame" : "the prop is not physical (prop_physics)"; return false; }
+    if (!pr->phys && !pr->external) { *err = pr->want ? "its physics is made at the next frame" : "the prop is not physical (prop_physics)"; return false; }
     V3 i{impulse[0], impulse[1], impulse[2]}, a;
     if (at) {
         a = {at[0], at[1], at[2]};
@@ -421,6 +562,11 @@ bool PropPush(void *prop, const float impulse[3], const float *at, std::string *
         float w[16];
         if (!FrameWorld(prop, w)) { *err = "no place"; return false; }
         a = {w[12], w[13], w[14]};
+    }
+    if (pr->external) {
+        if (CallProvider({sizeof(MmlPropPhysicsRequest), MML_PROP_PHYSICS_IMPULSE, prop, {}, {i.x,i.y,i.z}, {a.x,a.y,a.z}}) == 1) return true;
+        *err = "the prop physics provider refused the impulse";
+        return false;
     }
     auto f = [&] { reinterpret_cast<ImpulseFn>(E().physImpulse)(pr->phys, nullptr, &i, &a); };
     if (Guarded(f)) { *err = "the impulse faulted"; return false; }
@@ -441,13 +587,14 @@ int PropDisableShadowReceivers(MmlMod *mod, void *prop) {
 }
 
 void PropsFrame() {
+    NativePropsFrame();
     for (Prop &p : g_props) {
         if (!p.want || p.physGone) continue;
         p.want = false;
         std::string err;
-        void *phys = MakePhysics(p.frame, p.wantP, &err);
-        if (phys) { p.phys = phys; p.physP = p.wantP; }
-        else Log(MML_LOG_WARN, "props", "%s: physics not made again: %s", p.model.c_str(), err.c_str());
+        const auto pending = p.wantP;
+        if (!PropPhysics(p.frame, &pending, &err))
+            Log(MML_LOG_WARN, "props", "%s: physics not made again: %s", p.model.c_str(), err.c_str());
     }
 }
 
@@ -478,13 +625,64 @@ bool PropRemove(void *prop, std::string *err) {
 }
 
 void PropsModGone(MmlMod *mod) {
+    if (g_provider.owner == mod) {
+        g_provider = {};
+        ClearNativePhysics(true);
+        for (auto &p : g_props) p.external = false;
+    }
     std::vector<void *> mine;
     for (const Prop &p : g_props) if (p.mod == mod) mine.push_back(p.frame);
     std::string err;
     for (void *f : mine) PropRemove(f, &err);
 }
+int PropPhysicsProvider(MmlMod *mod, MmlPropPhysicsFn fn, void *user, uint32_t flags) {
+    if (GetCurrentThreadId() != MainThread() || g_inProvider || (g_provider.owner && g_provider.owner != mod)) return 0;
+    if ((flags & ~MML_PROP_PHYSICS_NATIVE) || ((flags & MML_PROP_PHYSICS_NATIVE) && !InstallNativePhysics())) return 0;
+    ClearNativePhysics(true);
+    for (auto &p : g_props) ReleaseExternal(p);
+    g_provider = fn ? PhysicsProvider{mod, fn, user, flags} : PhysicsProvider{};
+    return 1;
+}
+
+int PropPhysicsPose(MmlMod *mod, void *prop, const MmlVec3 *position, const float rotation[4]) {
+    if (GetCurrentThreadId() != MainThread() || g_provider.owner != mod || !position || !rotation) return 0;
+    auto *p = Find(prop);
+    void *native = NativePropActor(prop);
+    if ((!p || !p->external) && !native) return 0;
+    MmlVec3 local;
+    if (!FrameWorldToParent(prop, position, &local)) return 0;
+    Q q{rotation[0], rotation[1], rotation[2], rotation[3]};
+    const float len = std::hypot(std::hypot(q.w, q.x), std::hypot(q.y, q.z));
+    if (!std::isfinite(len) || len < 1e-6f) return 0;
+    float desired[16], parent[16];
+    q = {q.w/len,q.x/len,q.y/len,q.z/len};
+    QuatMatrix(q, desired);
+    if (void *f = FrameParent(prop); f && FrameWorld(f, parent))
+        q = QuatOf(M3::FromWorld(desired) * M3::FromWorld(parent).T());
+    const float localRotation[] = {q.w,q.x,q.y,q.z};
+    if (!FrameLocalWrite(prop, &local, localRotation) || !FrameRefresh(prop, false)) return 0;
+    auto move = [&] {
+        IntoWorld(prop);
+        if (native) reinterpret_cast<NativeRefresh>(game::PublicPhysics().refresh)(native, nullptr);
+    };
+    return Guarded(move) == 0;
+}
+int PropPhysicsMotion(MmlMod *mod, void *frame, const MmlVec3 *linear, const MmlVec3 *angular) {
+    if (GetCurrentThreadId() != MainThread() || g_provider.owner != mod || !linear || !angular) return 0;
+    void *native = NativePropActor(frame);
+    if (!native) return 0;
+    const auto finite = [](MmlVec3 value) { return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z); };
+    if (!finite(*linear) || !finite(*angular)) return 0;
+    const auto &layout = game::PublicPhysics();
+    auto write = [&] {
+        game::at<V3>(native, layout.linear) = {linear->x,linear->y,linear->z};
+        game::at<V3>(native, layout.angular) = {angular->x,angular->y,angular->z};
+    };
+    return Guarded(write) == 0;
+}
 void PropsMissionClose() {   // (before the mission's world goes: the props unlinked and released; the physical objects
                              // go with the mission's actors, each releasing its own reference)
+    ClearNativePhysics(false);
     for (Prop &p : g_props) {
         if (p.phys) p.physGone = p.phys;   // (the mission deletes its temporary actors itself)
         p.phys = nullptr;
@@ -493,6 +691,7 @@ void PropsMissionClose() {   // (before the mission's world goes: the props unli
     g_props.clear();
 }
 void PropsActorGone(void *actor) {   // (its destructor, before the game's: props on it go into the world)
+    if (auto native = g_nativeProps.extract(actor); !native.empty()) ReleaseNativePhysics(actor, native.mapped(), false);
     bool ours = false;
     for (Prop &p : g_props) {
         if (p.physGone == actor) { p.physGone = nullptr; ours = true; }
@@ -599,7 +798,8 @@ json PropJson(const Prop &p) {
         j["anim"] = {{"file", a.anim}, {"playing", a.playing != 0}, {"loop", a.loop != 0}, {"ms", a.time_ms}, {"length_ms", a.length_ms},
                      {"weight", a.weight}};
     }
-    if (p.phys) j["physics"] = {{"actor", HexOf(p.phys)}, {"mass", p.physP.mass > 1 ? p.physP.mass : 1.0f}};
+    if (p.external) j["physics"] = {{"backend", "model"}, {"mass", p.physP.mass > 1 ? p.physP.mass : 1.0f}};
+    else if (p.phys) j["physics"] = {{"actor", HexOf(p.phys)}, {"mass", p.physP.mass > 1 ? p.physP.mass : 1.0f}};
     else if (p.want) j["physics"] = {{"pending", true}};
     return j;
 }

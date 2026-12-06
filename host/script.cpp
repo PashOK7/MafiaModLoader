@@ -20,6 +20,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <deque>
 #include <memory>
 #include "json.hpp"
 #include "mml/game/game.h"
@@ -101,6 +103,122 @@ std::string FrameName(uintptr_t frame) {
     for (size_t i = 0; i + 1 < sizeof buf; i++)
         if (!MemRead(p + i, buf + i, 1) || !buf[i]) { buf[i] = 0; break; }
     return buf;
+}
+
+// Retail builds leave debug_text unwired. Store its operand in the instruction itself, so the
+// interpreter owns its lifetime in exactly the same way as the operands of its other commands.
+constexpr uint32_t kOpDebugText = 0x4D4C;
+struct DebugOperand { char text[160]; int reg; };
+using DecodeParamsFn = char(__fastcall *)(uintptr_t, void *, const char *, uint32_t *);
+DecodeFn oDebugDecode;
+DecodeParamsFn oDebugParams;
+struct DebugMessage { void *owner; std::string text; };
+std::deque<DebugMessage> g_debugMessages;
+
+const char *SkipSpaces(const char *s) {
+    while (*s == ' ' || *s == '\t') ++s;
+    return s;
+}
+
+int __fastcall DecodeDebug(uintptr_t prog, void *edx, const char *line, int *len) {
+    constexpr char keyword[] = "debug_text";
+    constexpr size_t length = sizeof keyword - 1;
+    if (line && !_strnicmp(line, keyword, length) &&
+        (!line[length] || line[length] == ' ' || line[length] == '\t')) {
+        if (len) *len = static_cast<int>(length);
+        return kOpDebugText;
+    }
+    return oDebugDecode(prog, edx, line, len);
+}
+
+char __fastcall DecodeDebugParams(uintptr_t prog, void *edx, const char *args, uint32_t *instr) {
+    if (!instr || instr[0] != kOpDebugText) return oDebugParams(prog, edx, args, instr);
+    if (!args) return 0;
+    const char *start = SkipSpaces(args);
+    const char *end;
+    int reg = -1;
+    if (*start == '"') {
+        end = strchr(++start, '"');
+        if (!end) return 0;
+        const char *rest = SkipSpaces(end + 1);
+        if (*rest == ',') {
+            const char *number = SkipSpaces(rest + 1);
+            char *tail;
+            const long index = strtol(number, &tail, 10);
+            if (tail == number || index < 0 || index > 65535) return 0;
+            reg = static_cast<int>(index);
+            rest = SkipSpaces(tail);
+        }
+        if (*rest && *rest != '\r' && *rest != '\n') return 0;
+    } else {
+        end = start + strcspn(start, "\r\n");
+        while (end > start && (end[-1] == ' ' || end[-1] == '\t')) --end;
+    }
+    if (static_cast<size_t>(end - start) >= sizeof(DebugOperand::text)) return 0;
+    auto *operand = static_cast<DebugOperand *>(GameNew(sizeof(DebugOperand)));
+    if (!operand) return 0;
+    memcpy(operand->text, start, end - start);
+    operand->reg = reg;
+    instr[1] = reinterpret_cast<uintptr_t>(operand);
+    return 1;
+}
+
+std::string ExpandDebugValue(uintptr_t prog, char kind, int reg) {
+    if (reg < 0) return "?";
+    if (kind == 'n') {
+        const uintptr_t base = R32(prog + kFlt);
+        float value;
+        if (!base || static_cast<unsigned>(reg) >= R32(prog + kFltCount) ||
+            !MemRead(base + 4 * reg, &value, sizeof value)) return "?";
+        char number[32];
+        snprintf(number, sizeof number, "%.7g", static_cast<double>(value));
+        return number;
+    }
+    const uintptr_t base = R32(prog + kAct);
+    if (!base || static_cast<unsigned>(reg) >= R32(prog + kActCount)) return "?";
+    const uintptr_t actor = R32(base + 4 * reg);
+    if (!actor) return "(null)";
+    const std::string name = FrameName(R32(actor + game::kActorFrame));
+    return name.empty() ? "?" : name;
+}
+
+void RunDebugText(MmlMidContext *ctx, void *) {
+    if (ctx->eax != kOpDebugText - 1 || g_debugMessages.size() >= 256) return;
+    const uintptr_t prog = ctx->ebp;
+    const unsigned pc = R32(prog + kPc);
+    if (pc >= Instructions(prog)) return;
+    const uintptr_t instr = R32(prog + kInstrBegin) + 8 * pc;
+    if (R32(instr) != kOpDebugText) return;
+    DebugOperand operand{};
+    if (!MemRead(R32(instr + 4), &operand, sizeof operand)) return;
+    operand.text[sizeof operand.text - 1] = 0;
+    std::string expanded;
+    for (const char *p = operand.text; *p; ++p) {
+        if (*p == '%' && p[1] == '%') { expanded += *++p; continue; }
+        if (*p == '%' && (p[1] == 'n' || p[1] == 'a')) { expanded += ExpandDebugValue(prog, *++p, operand.reg); continue; }
+        expanded += *p;
+    }
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, expanded.c_str(), -1, nullptr, 0))
+        expanded = AcpToUtf8(expanded.c_str());
+    g_debugMessages.push_back({reinterpret_cast<void *>(R32(prog + kOwner)), std::move(expanded)});
+}
+
+void DispatchDebugText() {
+    // Deliver after the interpreter returns. Subscribers may stop scripts or remove their actors.
+    for (size_t count = g_debugMessages.size(); count && !g_debugMessages.empty(); --count) {
+        auto message = std::move(g_debugMessages.front());
+        g_debugMessages.pop_front();
+        MmlEvent ev{};
+        ev.type = MML_EVENT_SCRIPT_DEBUG_TEXT;
+        ev.actor = message.owner;
+        ev.name = message.text.c_str();
+        Dispatch(ev);
+    }
+}
+
+template <size_t N> bool CodeMatches(uintptr_t at, const unsigned char (&bytes)[N]) {
+    unsigned char actual[N];
+    return at && MemRead(at, actual, N) && memcmp(actual, bytes, N) == 0;
 }
 
 // The registers now: the floats up to the last that is not 0, the actors and frames that are set.
@@ -393,7 +511,7 @@ bool ScriptExec(const char *code, void *owner, void *const *acts, int nacts, con
 
 // Each mission tick (after the mission's own): every running program one step, as the game's entities run theirs.
 void ScriptTick(int ms) {
-    if (g_scripts.empty()) return;
+    if (g_scripts.empty()) { DispatchDebugText(); return; }
     for (int id : RunningIds()) {
         Script *s = Find(id);   // (a callback may run or stop others)
         if (!s || s->state != MML_SCRIPT_RUNNING || !s->prog) continue;
@@ -414,14 +532,46 @@ void ScriptTick(int ms) {
         if (pc >= n || atEnd) End(s, MML_SCRIPT_DONE, "", true);
     }
     Trim();
+    DispatchDebugText();
 }
 
 void ScriptMissionClose() {
+    g_debugMessages.clear();
     for (int id : RunningIds())
         if (Script *s = Find(id)) End(s, MML_SCRIPT_STOPPED, "the mission closed", true);
 }
 
+void ScriptDebugInit() {
+    if (!Known()) return;
+    const auto &e = E();
+    const unsigned char decode12[] = {0xB8, 0x00, 0x38, 0x00, 0x00};
+    const unsigned char decode10[] = {0xB8, 0x04, 0x37, 0x00, 0x00};
+    const unsigned char params[] = {0x8B, 0x54, 0x24, 0x04, 0x83, 0xEC, 0x40};
+    const unsigned char branch12[] = {0x0F, 0x87, 0x8A, 0xC5, 0x00, 0x00};
+    const unsigned char branch10[] = {0x0F, 0x87, 0xAE, 0xC3, 0x00, 0x00};
+    const bool is10 = &e == &game::kExe10;
+    if (!CodeMatches(e.progDecodeInstruction, is10 ? decode10 : decode12) ||
+        !CodeMatches(e.progDecodeParams, params) || !CodeMatches(e.progUnknownOpcodeBranch, is10 ? branch10 : branch12)) {
+        HLOG("script: debug_text disabled, native code does not match");
+        return;
+    }
+    auto *decode = reinterpret_cast<void *>(&DecodeDebug);
+    auto *parse = reinterpret_cast<void *>(&DecodeDebugParams);
+    std::string err;
+    if (!HookAdd(nullptr, e.progDecodeInstruction, decode, reinterpret_cast<void **>(&oDebugDecode), &err) ||
+        !HookAdd(nullptr, e.progDecodeParams, parse, reinterpret_cast<void **>(&oDebugParams), &err) ||
+        !HookTakenBranch(e.progUnknownOpcodeBranch, RunDebugText, &err)) {
+        if (oDebugParams) HookRemoveLink(nullptr, e.progDecodeParams, parse);
+        if (oDebugDecode) HookRemoveLink(nullptr, e.progDecodeInstruction, decode);
+        HLOG("script: debug_text disabled, %s", err.c_str());
+        return;
+    }
+    HLOG("script: debug_text installed");
+}
+
 void ScriptActorGone(void *actor) {
+    for (auto &message : g_debugMessages)
+        if (message.owner == actor) message.owner = nullptr;
     for (auto &s : g_scripts) {
         if (s->state != MML_SCRIPT_RUNNING || !s->prog) continue;
         uintptr_t prog = s->prog;

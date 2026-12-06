@@ -160,6 +160,7 @@ bool HookRemoveLink(MmlMod *owner, uintptr_t target, void *detour);   // one lin
 void HookRemoveAll(MmlMod *owner);
 bool HookMid(MmlMod *owner, uintptr_t target, MmlMidFn fn, void *user, std::string *err);   // a link that calls fn
                                                     // with the registers, anywhere in a function (mml.h hook_mid)
+bool HookTakenBranch(uintptr_t at, MmlMidFn fn, std::string *err);  // host-only; redirects the taken edge of a near Jcc
 bool PatchAdd(MmlMod *owner, uintptr_t at, const void *expect, const void *bytes, size_t n, std::string *err);   // code_patch
 bool PatchRemove(MmlMod *owner, uintptr_t at);      // its bytes put back (unless changed since: left, logged)
 void PatchRemoveAll(MmlMod *owner);                 // at the mod's unload
@@ -247,6 +248,9 @@ bool KeyDown(int key);
 bool KeyPressed(int key);
 int ActionSlotOf(const char *name);       // -1: no such action (or no game)
 float ActionValue(int slot, bool pressed);
+float AimAxisScale();
+int CameraActionSend(MmlMod *mod, int slot, float held, float pressed);
+void CameraActionsClear(MmlMod *mod);  // null clears all pending samples
 bool HotkeyAdd(MmlMod *mod, const char *combo, MmlHotkeyFn fn, void *user);
 void HotkeysRemove(MmlMod *mod);
 
@@ -406,6 +410,7 @@ void ScriptTick(int ms);                  // after the mission's tick (game thre
 void ScriptMissionClose();                // every program stopped
 void ScriptActorGone(void *actor);        // out of every program's act[]
 bool ScriptMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok);
+void ScriptDebugInit();
 // An order's code compiled into a program already made (a C_entity's own, +0xA9C): its old instructions and
 // registers freed by its Done, `prefix` a line before the code (line 0), the registers given (frames in frm[]), pc 0.
 bool ScriptCompileInto(uintptr_t prog, const char *prefix, const char *code, void *const *acts, int nacts, const float *flts,
@@ -479,6 +484,9 @@ bool EffectsMethod(const std::string &method, const std::string &paramsJson, std
 // props (props.cpp): models in the world without actors, made, placed, attached, shown, removed
 void *PropCreate(MmlMod *mod, const char *model, void *parent, const float *pos, const float *rot, float scale, std::string *err);
 bool PropPlace(void *prop, const float *pos, const float *rot, float scale, std::string *err);
+int PropPhysicsProvider(MmlMod *mod, MmlPropPhysicsFn fn, void *user, uint32_t flags = 0);
+int PropPhysicsPose(MmlMod *mod, void *prop, const MmlVec3 *position, const float rotation[4]);
+int PropPhysicsMotion(MmlMod *mod, void *frame, const MmlVec3 *linear, const MmlVec3 *angular);
 bool PropAttach(void *prop, void *parent, bool keepWorld, std::string *err);
 bool PropShow(void *prop, bool on, std::string *err);
 bool PropRemove(void *prop, std::string *err);
@@ -517,6 +525,7 @@ bool SceneFocus(MmlMod *mod, const float *lo, const float *hi);   // null lo: no
 bool SceneReady(MmlMod *mod, const float *lo, const float *hi);   // every visual of the box is among the pieces
 int ScenePieces(MmlMod *mod, MmlMeshPiece *out, int max);
 int ActorMeshes(void *actor, MmlMeshPiece *out, int max, uint32_t flags = 0); // -1: no model/invalid flags
+int FrameMeshes(void *root, MmlMeshPiece *out, int max, uint32_t flags);
 void MeshesFrame();                       // every frame of a loaded mission: the walk, the scans
 void MeshesMissionClose();
 void MeshesModGone(MmlMod *mod);
@@ -639,6 +648,10 @@ bool ActionCapture(MmlMod *mod, int slot, bool on, bool camera = false);
 void CameraCapturesRemove(MmlMod *mod);
 void CapturesRemove(MmlMod *mod);
 int PlayerLock(MmlMod *mod, int on);
+int HumanKinematic(MmlMod *mod, void *human, bool enabled);
+int HumanKinematicMove(MmlMod *mod, void *human, const MmlVec3 *world);
+void ControlActorGone(void *actor);
+void ControlKinematicModGone(MmlMod *mod);
 int VehicleHook(MmlMod *mod, MmlVehicleFn fn, void *user);
 int VehicleBody(void *car, MmlVehicleBody *read, const MmlVehicleBody *write);
 int VehicleKinds(MmlMod *mod, unsigned kinds);   // which vehicles the hook is told of (MML_VEHICLES_*)
@@ -665,6 +678,7 @@ int HumanClearFallSpeed(void *human);
 int PedestrianState(void *element, MmlPedestrianState *state);
 int PedestrianSyncFramePosition(void *element, const MmlVec3 *world);
 int CarDynamics(void *car, MmlCarDynamics *state);
+int CarWheelContact(void *car, int wheel, MmlWheelContact *out);
 int CarAddVelocity(void *car, const MmlVec3 *linear, const MmlVec3 *angular);
 int CarWheelIndex(void *car, void *visual);
 int ActorsList(int kind, void **out, int capacity);
@@ -751,7 +765,17 @@ const char *GameTextOwn(uint32_t id);                       // (menus.cpp) the g
 bool GameTextSet(uint32_t id, const std::string &utf8);     // (menus.cpp) one of the game's ids answered by the loader
 bool GameTextsReady();                                      // (menus.cpp) the text database hooked (once)
 void ItemsFrame();                        // every frame: the table ours once the game has it (ids kept from earlier runs)
+void DroppedItemsInit();
+void DroppedItemsReset();
+void DroppedItemsModGone(MmlMod *mod);
+int DroppedItems(MmlDroppedItem *out, int capacity);
+int DroppedItemState(uint32_t id, MmlDroppedItem *out);
+int DroppedItemControl(MmlMod *mod, uint32_t id, bool enabled);
+int DroppedItemPose(MmlMod *mod, uint32_t id, const MmlVec3 *position, const float rotation[4]);
+int DroppedItemGrab(MmlMod *mod, uint32_t id, bool held, const MmlVec3 *velocity);
+int DroppedItemPickup(MmlMod *mod, uint32_t id);
 int ItemDefine(const std::string &mod, const MmlItemDef &def, std::string *err);   // the id, 0: refused
+int ItemAmmoCapacity(int item, int *magazine, int *reserve);
 int ItemFind(const std::string &mod, const std::string &name);
 std::string ItemOwner(int id);            // "mod/name" of a mod's item, "" for the game's
 bool ItemsMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok);
@@ -782,6 +806,7 @@ void HitsActorGone(void *actor);
 void HitsMissionClose();
 int HitsShapeOf(void *person, MmlHumanHit *hit); // consumes the matching bullet contact, 1 + capsule index
 int BulletShapeSet(MmlMod *mod, void *person, const MmlCapsule *parts, int count, std::string *err);
+int HumanCorpseCollision(MmlMod *mod, void *person, bool suppress);
 bool HitsMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok);
 // the traffic's pedestrians (pedestrians.cpp): their elements, from the managers' arrays and the game's list
 std::vector<void *> PedestrianElements();
@@ -865,6 +890,8 @@ void RenderStage(int stage);              // (draw.cpp) the scene's callback was
 void RenderPresent(void *dev8);           // (screenshot.cpp) the device's Present, before the frame is shown
 void *RenderDevice(int version);          // mml.h render_device
 int RenderCamera(MmlRenderCamera *out);   // mml.h render_camera
+int SceneWireframe(MmlMod *owner, int enabled);
+void SceneWireframeModGone(MmlMod *owner);
 // Native D3D8 sniper optics (scope_lens.cpp).
 bool ScopeLensSet(MmlMod *owner, const MmlScopeLensSettings *settings, std::string *error);
 bool ScopeLensState(MmlMod *owner, MmlScopeLensState *out);
