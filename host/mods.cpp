@@ -88,7 +88,10 @@ int NoteFault(EXCEPTION_POINTERS *x) {
 void Faulted(MmlMod *m, const char *where, DWORD code) {
     if (!m || m->entry->faulted) return;
     m->entry->faulted = true;
-    if (GetCurrentThreadId() == MainThread()) AtmosphereModGone(m); // other-thread faults unload at the next frame
+    if (GetCurrentThreadId() == MainThread()) { // other-thread faults unload at the next frame
+        AtmosphereModGone(m);
+        ScopeLensModGone(m);
+    }
     char touched[48] = "";
     if (code == EXCEPTION_ACCESS_VIOLATION)
         snprintf(touched, sizeof touched, ", touching 0x%08X", static_cast<unsigned>(t_faultData));
@@ -1081,6 +1084,7 @@ bool UnloadMod(ModEntry *e, const char *why) {
     DrawRemove(m);
     GfxRemove(m);
     AtmosphereModGone(m);
+    ScopeLensModGone(m);
     ViewRemove(m, 0);
     GeomRemove(m);
     EffectsModGone(m);
@@ -1702,6 +1706,16 @@ void ModsInit() {
     g_host.railway_motion_state = [](MmlMod *m, void *railway, MmlRailwayMotionState *state) -> int {
         return Alive(m) && RailwayMotionState(railway, state);
     };
+    g_host.scope_lens_set = [](MmlMod *m, const MmlScopeLensSettings *settings) -> int {
+        if (!Alive(m) || m->entry->faulted || GetCurrentThreadId() != MainThread()) return 0;
+        std::string error;
+        if (ScopeLensSet(m, settings, &error)) return 1;
+        Log(MML_LOG_WARN, Who(m), "scope_lens_set: %s", error.c_str());
+        return 0;
+    };
+    g_host.scope_lens_state = [](MmlMod *m, MmlScopeLensState *out) -> int {
+        return Alive(m) && GetCurrentThreadId() == MainThread() && ScopeLensState(m, out);
+    };
     g_host.ped_motion_provider = [](MmlMod *m, const MmlPedMotionProvider *provider) -> int {
         if (!Alive(m)) return 0;
         std::string error;
@@ -1749,6 +1763,7 @@ void ModsShutdown() {
 }
 
 bool Subscribed(MmlEventType type) {
+    if (ScopeLensOwner() && (type == MML_EVENT_RENDER_BEGIN || type == MML_EVENT_RENDER_WORLD)) return true;
     for (const Sub &s : g_subs)
         if (s.type == type && Alive(s.mod) && !s.mod->entry->faulted) return true;
     return false;
@@ -1759,7 +1774,6 @@ void Dispatch(const MmlEvent &ev) {
     CarTraceEvent(ev);
     EventsFromDispatch(ev);   // (events.cpp: kept for agents)
     StatsEvent(ev);           // (stats.cpp: what the player did)
-    if (g_subs.empty()) return;
     std::vector<Sub> subs = g_subs;   // a handler may subscribe; a faulted mod is unloaded only at the next frame
     for (const Sub &s : subs) {
         if (s.type != ev.type || !Alive(s.mod) || s.mod->entry->faulted) continue;
@@ -1772,6 +1786,14 @@ void Dispatch(const MmlEvent &ev) {
         }
         if (before.tick && Alive(s.mod)) CarTraceAfterMod(before, ModIdOf(s.mod));
         if (ex) Faulted(s.mod, ("its handler of event " + std::to_string(ev.type)).c_str(), ex);
+    }
+    if (ev.type == MML_EVENT_RENDER_BEGIN || ev.type == MML_EVENT_RENDER_WORLD ||
+        ev.type == MML_EVENT_DEVICE_RESET_BEGIN || ev.type == MML_EVENT_MISSION_CLOSE) {
+        MmlMod *owner = ScopeLensOwner();
+        if (Alive(owner) && !owner->entry->faulted) {
+            ProfScope ps(owner, "native scope lens");
+            if (const DWORD ex = SafeEvent(ScopeLensEvent, &ev, nullptr)) Faulted(owner, "native scope lens", ex);
+        }
     }
 }
 

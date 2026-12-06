@@ -267,6 +267,28 @@ H->render_camera(&cam);          /* view, proj (the device's), eye, axes, fields
 - Mods that use `game.h` (the player, cars) call `game::Detect(H->module_base("LS3DF.dll"))` in `mml_mod_load`
   first: its helpers read the build's addresses.
 
+### Native sniper optics
+
+`scope_lens_set` acquires or updates a native D3D8 sniper lens in Mafia 1.2 and 1.0. All settings are copied.
+One mod owns the lens at a time. Passing NULL releases the caller's claim. Unload and a mod fault release it
+automatically. Both calls run on the game thread. The API is a suffix of API 1, so check `MML_HAS` first.
+
+```c
+MmlScopeLensSettings lens = {sizeof lens};
+lens.distortion = 0.04f;
+lens.eye_shadow = 0.70f;
+if (MML_HAS(H, scope_lens_state) && H->scope_lens_set(M, &lens)) {
+    MmlScopeLensState state = {sizeof state};
+    H->scope_lens_state(M, &state);
+}
+```
+
+In Rust use `Host::scope_lens_set(Some(settings))`, `Host::scope_lens_state()` and `scope_lens_set(None)`.
+The wrappers set the structure size. The host only draws in the game's sniper camera mode, before its HUD.
+After a successful draw the host suppresses the old textured quad and positions the game's reticle.
+The host restores the graphics state and recreates its resources after a device reset. The effect works on plain D3D8
+and with dxwrapper. [Sniper Lens](../mods/examples/sniper_lens/README.md) shows a mod with configurable presets.
+
 ### Effects over the frame (the graphics bridge)
 
 The owner-scoped `scene_atmosphere` / `scene_atmosphere_state` SDK service accepts explicit, copied physical

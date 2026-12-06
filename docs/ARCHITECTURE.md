@@ -62,6 +62,9 @@ except the intro videos), on the game thread, where `LoadLibrary` is safe.
   bounded draw-free collection and explicit source residency provide prepared native geometry/material inputs.
   Callback borrows must be copied before return; missing coverage is explicit. CPU-only owned jobs cannot call
   the game/host/D3D immediate APIs. Contracts: `SCENE_RADIANCE_SNAPSHOT.md`, `SCENE_RESIDENCY.md` and MODDING.
+- **Native sniper optics** (`scope_lens.cpp`). The host owns the D3D8 targets, shaders, camera tracking and both
+  versions of the stock HUD hooks. One mod supplies copied effect settings through the SDK. Persistence and
+  presentation presets live in the mod. Unload and fault release the owner and restore the stock HUD path.
 - **Hook chains** (`hooks.cpp`). MinHook allows one detour per function; mods may want the same function. Each hooked
   function gets one MinHook hook whose detour is a 7-byte x86 thunk `jmp [head]` (FF 24 25 abs32, SIB absolute);
   RTSS's scanner misreads the former FF 25 abs32 encoding as RIP-relative on focus return. The shared crash/profile

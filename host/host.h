@@ -865,6 +865,12 @@ void RenderStage(int stage);              // (draw.cpp) the scene's callback was
 void RenderPresent(void *dev8);           // (screenshot.cpp) the device's Present, before the frame is shown
 void *RenderDevice(int version);          // mml.h render_device
 int RenderCamera(MmlRenderCamera *out);   // mml.h render_camera
+// Native D3D8 sniper optics (scope_lens.cpp).
+bool ScopeLensSet(MmlMod *owner, const MmlScopeLensSettings *settings, std::string *error);
+bool ScopeLensState(MmlMod *owner, MmlScopeLensState *out);
+MmlMod *ScopeLensOwner();
+void ScopeLensEvent(const MmlEvent *event, void *);
+void ScopeLensModGone(MmlMod *owner);
 bool RenderMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok);
 // The game's vertex and index buffers renamed (vbrename.cpp): installed on its Direct3D 9 device when it is made
 void VbRenameInstall(void *device9);   // (an IDirect3DDevice9)

@@ -10441,3 +10441,235 @@ labs. The 1.0 cursor test also failed the foreground-confinement assertion.
 Both lab hosts and water manifests were verified after restoring the comparison
 configuration. The owner's installation was left alone. This update ships
 source only.
+
+### 2026-12-05 — Sniper Lens example (Mafia 1.0)
+
+The example draws a fixed-function D3D8 mesh over a copy of the world before
+the native reticle. In 1.0, `G_Camera::SetSniperMode` at `0x5DC0B0`
+selects mode 5 and the native HUD draws its scope texture under mask
+`0x20000`. The lab used the Mosin-Nagant (item 14, scoped flag `0x4000`).
+The mod queries the SDK camera state and uses no executable addresses.
+
+The 1.0 lab drew the effect at 1024×768 on plain Direct3D 8. The frozen
+before/after frames in `build/sniper-lens-20261205` show the changing outer
+geometry and pixel-identical center and ammo regions. The lens resumed
+after a live resize to 1280×720 and after hot reload. The successful draw
+count stopped outside the scope, and unload left native mode 5 active.
+The restored dxwrapper setup also drew the lens at 1280×720 with HRESULT
+zero. The lab was closed and its original wrapper hash was restored.
+
+`W:/Mafia10Fixes` received the new, enabled mod folder. The built,
+installed and live DLLs all hashed to
+`5804B7EA3FB0B751A2373690C434E8EF5D81380E3692F1AA197D4388E0B6D92F`.
+The regular automated launch returned Windows error 740. A process-local
+RunAsInvoker test confirmed the installed mod loaded on the owner's game
+at its profile menu, where all three settings were visible through the
+panel service. Scope rendering was validated in the lab. The owner
+verification process was closed after the runtime and hash checks.
+
+### 2026-12-05 — Sniper Lens 0.2.0 reflections and rounded rim
+
+The 1.0 scope example replaces the neutral aperture and reflected light
+on the game's Direct3D 8 device. The native `DrawAll` texture-pointer
+test at `0x54D7AD` guards the `2sight` quad. After a successful
+replacement frame the owner-scoped hook takes its existing branch to
+`0x54D7CB`, where the game draws the reticle geometry. The modulation
+uses nine filtered samples of thresholded scene colour for a defocused
+reflection. A second radial bend and feathered black mask form the rim.
+
+At 1024×768 on plain D3D8 the matched rim on/off screenshots had identical
+center pixels and changed pixels at the aperture edge only. The matched
+reflection on/off screenshots differed by at most 2 levels in 8-bit
+luma on the shadowed facade and 14 with bright sky in the frame. The lab
+kept drawing after the live resize to 1280×720. The restored dxwrapper
+lab also drew at 1280×720 and retained native mode 5 after unloading
+the mod. Screenshots are in `build/sniper-lens-reflections-20261205`.
+
+The owner's running Mafia10Fixes process 6412 hot-reloaded 0.2.0 and
+reported 1,394 successful draws, each with a reflection pass and the
+baked overlay skipped. The installed and loaded DLLs matched
+`B9AE86EAD1B2C36AA79311E96E47393B3385C1597499A04EE1DA55BE80FF3B55`.
+Previous mod files are in the game's
+`mml/backup-sniper-lens-20261205-020` directory.
+
+### 2026-12-05 — Sniper Lens 0.2.1 widescreen and reflection limits
+
+The former inverse reflection scale sent the upper and lower aperture
+outside the source UV rectangle. Border addressing supplied black and
+the nine offset samples produced visible horizontal bands. The new
+mapping fits all taps within the source, over the complete circular
+aperture. The two-segment response starts at 184 on an 8-bit scene color
+channel and rejoins the previous response at 235, with equal output
+from there through white before quantization. The glass counter-bend
+now covers the final 8% of radius.
+
+The verified 1.0 HUD site at `0x54DC03` sees the native reticle's 18
+transformed, 32-byte vertices in the draw packet before submission. The
+owner-scoped hook scales their X positions around screen center for a
+replacement frame. The main mesh uses the aspect of the rendered
+projection for its source sampling.
+
+The lab on plain Direct3D 8 drew at 1280×720 and through live resizes to
+1680×720 and 1024×768. The restored dxwrapper setup drew at 1680×720
+and stopped updating the lens after exiting the scope. The 16:9 and
+21:9 bright-sky captures each measured 669×668 pixels across the
+aperture at the same luma threshold. Switching reflections on raised
+luma by approximately 1.80 at the top, 1.87 at the center and 1.92
+at the bottom in the matched sky image. Captures are saved in
+`build/sniper-lens-widescreen-20261205`.
+
+The running owner copy hot-reloaded 0.2.1. The installed and loaded
+DLLs matched `F5283F03A81FA759F8B2C93D997F2E970827E15FA2473276C8A847FEB357BD91`.
+The owner's game confirmed 1,427 successful scope draws at 1133×768.
+The prior mod files are under `mml/backup-sniper-lens-20261205-021`.
+
+### 2026-12-05 — Sniper Lens 0.3.0 glass and reflection softness
+
+The outer refraction band is now 12% of radius, up from 8%. A separate
+rim blur uses one horizontal and vertical filter pair and blends in only
+in the same outer band. Reflection highlights feed a separable filter
+at three increasing scales. A single filtered reflection is composited
+with inverse destination color so it adds more to a dark pixel and
+zero to a white pixel. Both effects share two half-resolution targets.
+The pass restores the game's color target, depth and viewport before
+compositing into the frame.
+
+On plain Direct3D 8, switching rim blur on in a matched 1024×768 frame
+kept the measured center pixel-identical and changed the rim by up to
+10 luma levels. The matched reflection capture raised luma by an
+average of 6.68 for source-frame pixels at 20–60 luma, while the
+230–255 band was pixel-identical in luma. Native drawing continued after
+a live resize to 1280×720. The restored dxwrapper setup drew both effects
+at 1680×720 and preserved the native scope on unload. Screenshots are in
+`build/sniper-lens-blur-20261205`.
+
+The owner process 6412 hot-reloaded 0.3.0. The installed and loaded DLLs
+matched `E113B2B990082AC0CD2A6CAEA26B7D186976616AEF5F4FC65BDB7F4C2386680D`.
+The running game confirmed 1,616 successful rim and reflection draws
+at 1133×768. Prior files are under `mml/backup-sniper-lens-20261205-030`.
+
+### 2026-12-05 — Sniper Lens 0.4.0 glass wear and eyepiece shadow
+
+The scope adds a procedural lens-space scattering mask to the same
+filtered highlight image used by reflections. Polishing marks,
+hairline scratches and specks become visible where highlights illuminate
+them. The eyepiece tracks the rendered pose across frames, shades the
+aperture asymmetrically during movement and eases back at rest.
+Glass wear and eyepiece shadow have independent live settings.
+
+Matched plain D3D8 captures at 1024×768 showed no luma difference
+from glass wear in the shaded scene and up to seven levels in the lit
+scene. At the same final camera pose, the recent-turn shadow darkened
+one side by up to 47 luma levels. The center 200×200 pixel crop matched
+the settled frame. Native aim input produced 29 additional shadow draws.
+The effect resumed after a resize to 1280×720. The restored dxwrapper lab
+drew both effects at 1680×720 and preserved the native scope on unload.
+Captures are in `build/sniper-lens-eyepiece-20261205`.
+
+Mafia10Fixes hot-reloaded 0.4.0 in process 6412. The installed and loaded
+DLLs matched `869C4636A7DF1C173649238A837CF139B41541598AC82851A93F5BE69A962027`.
+The running owner's game confirmed 1,728 successful glass draws at
+1133×768. Prior files are under `mml/backup-sniper-lens-20261205-040`.
+
+### 2026-12-05 — Sniper Lens 0.5.0 optical finish
+
+The housing has a dark shoulder and a narrow inner bevel lit by
+corresponding sectors of the scene highlights. A second, offset optical
+image compresses the brightest filtered colors into a cool glint.
+The soft edge samples red and blue radially on either side of green.
+The initial shadow seats over 220 ms. A smoothed positional anchor
+drives the crescent during lateral and vertical camera motion.
+
+Matched 1024×768 native D3D8 captures show a local reflection, a lit
+bevel and color separation with a pixel-identical center for the
+edge settings. A slow lateral camera move drew the crescent and it
+returned to center at rest. Rotation from a fixed position added zero
+shadow draws. Entering the scope drew the seating transition and
+resizing to 1280×720 kept the current entry count. The restored
+dxwrapper lab passed at 1680×720, with 36 new shadow draws during a
+native strafe. Unload preserved native scope mode. Captures are in
+`build/sniper-lens-optics-20261205`.
+
+Mafia10Fixes hot-reloaded 0.5.0 in process 6412. The installed and loaded
+DLLs matched `0173DA0FCE4311850F1D28F781007598DE455712EAF3144F9D7762B12C28032A`.
+The owner process returned 1,640 successful draws for each of the
+three light and edge additions. Prior files are under
+`mml/backup-sniper-lens-20261205-050`.
+
+### 2026-12-05 — Sniper Lens 0.5.1 angular eyepiece
+
+The angular eyepiece follows a damped world-space direction projected into
+the rendered camera's right and up axes. Inside the fixed near aperture, the
+shifted far aperture occludes one side and carries the scene-lit bevel. The
+existing translation and entry seating remain part of the full offset.
+`sniper_lens.status` exposes rotation separately as `tube_offset`.
+
+In the 1.0 lab on native Direct3D 8 at 1024×768, fixed-position 3°/s pans
+in opposite directions gave about 9 and 8.5 pixels of projected motion
+with the crescent changing sides. Matched captures had pixel-identical
+inner 200×200 crops. A 48°/s pan stayed inside the preset travel limit.
+The angular offset settled to zero and native idle drift stayed under
+one pixel. The native `Aim X` action also drove the effect. A live resize
+to 1280×720 preserved the entry count. The restored dxwrapper setup passed
+native aim at 1680×720, and unload preserved the native scope mode.
+Matched stills are in `build/sniper-lens-tube-20261205`.
+
+Mafia10Fixes hot-reloaded 0.5.1 in process 6412, generation 7. The live
+status reported successful scope and optical layer draws. The installed and
+loaded DLLs matched `6FB55F18B0C528BD587370A1F6C7FFF419CC0F8BF687AE0605C973673C672133`.
+Prior files are under `mml/backup-sniper-lens-20261205-051`.
+
+### 2026-12-05 — Sniper Lens 0.5.2 shadow edge and sight picture
+
+The occlusion calculation uses the aligned field stop's transmission through
+the whole rim. The displaced stop can now extinguish the remaining band
+between the crescent and the outer mask. The angular tube offset gives the
+world samples and native reticle a shared displacement at 16% of field-stop
+travel. `sight_offset_px` reports the shared translation in display pixels.
+
+At 1680×720 on dxwrapper, matched raw captures across a bright sky sector
+showed mean RGB falling from 31.63 to 0.15 (8-bit) at radii 0.96–0.98 in the
+moving shadow. Resting sky differed by at most one channel level. A city
+capture showed about seven pixels of horizontal motion in both the world
+image and reticle. The diagonal capture measured six horizontal and five
+vertical pixels of image motion, with a six-pixel reticle shift on the
+horizontal axis. On native Direct3D 8 at 1024×768, simultaneous native
+aim input produced offsets of −4.125 and −1.8125 pixels. The offsets settled
+to zero and unload left the native scope active. Captures are in
+`build/sniper-lens-shadow-20261205`.
+
+Mafia10Fixes hot-reloaded 0.5.2 in process 6412, generation 8. The live
+scope drew successfully and both DLL copies matched
+`33B4A38FE1D617ED9A1A87E71CC54692D6E61C4CC34324A9CB66C8D8B6C6B2A2`.
+Prior files are under `mml/backup-sniper-lens-20261205-052`.
+
+### 2026-12-05 — Native sniper optics SDK and Sniper Lens 0.6.0
+
+The loader owns the native D3D8 copy, shaders, aperture mesh, camera tracking and stock scope hooks.
+`scope_lens_set` copies an owner's settings and `scope_lens_state` reports its last render and counters.
+The host restores the original HUD on release, unload or fault. Both calls are suffix additions to API 1.
+The example only supplies a preset, handles configuration changes and formats diagnostics through the SDK.
+The 1.2 and 1.0 scope branch, continuation and reticle vertices were verified in disassembly.
+
+The C++ example drew all effects and kept the native reticle aligned during simultaneous X/Y aim on 1.0
+(native D3D8, 1024×768) and 1.2 (dxwrapper, 1680×720 on the registered Countryside lab). The 1.2 pass
+resumed after live resize to 1280×720 and reload preserved native scope mode. The C and Rust callers
+both proved owner exclusion and drew when granted ownership. The C probe's deliberate guarded fault
+restored the stock scope frame pixel for pixel in a frozen scene. The Rust probe released explicitly,
+and regenerated ABI and game tables passed the generated-file checks. The laboratories' previous files
+were restored.
+
+The installed binaries were built from main `1401752` plus the scope SDK change and example, with
+unrelated working-copy changes excluded. The host hash is
+`8F5DAD2A1010C06AB50D99D17F91A102BDF5A2F9944EC693B972824508645797`.
+The installed and live mod DLLs match
+`20C1F76BA408E87C219AF20414E861614F208079AC19D9CAE063B12AF3EE3504`.
+Mafia10Fixes loaded 0.6.0 in process 8808. The game resumed from
+`before-scope-sdk-20261205` and returned to the pause menu in `mise17-mesto`.
+The ordinary background launch returned Windows error 740. The retry used the existing process-local
+RunAsInvoker procedure. The installation backup is `mml/backup-scope-sdk-20261205-060`.
+
+The full offline suite exited 0 with ALL PASSED. The initial MCP smoke run used the existing
+November binary and failed four crash-triage assertions. A separate release build of the MCP
+server from the current source passed the entire smoke suite. The active MCP executable was
+left in place.

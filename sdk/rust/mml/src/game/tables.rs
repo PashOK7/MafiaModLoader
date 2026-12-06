@@ -314,6 +314,10 @@ pub struct Exe {
     pub trafficDriverDead: i32,
     pub carReceiveHit: usize,
     pub railwayReceiveHit: usize,
+    pub hudScopeTexture: usize,
+    pub hudScopeContinue: usize,
+    pub hudScopeReticle: usize,
+    pub hudScopeVertexStack: i32,
 }
 
 /// LS3DF.dll's, as RVAs (add the module's base; the int members are offsets): game_build.h Ls3dBuild.
@@ -766,6 +770,10 @@ pub static EXE_12: Exe = Exe {
     trafficDriverDead: 0x2131,
     carReceiveHit: 0x423600,
     railwayReceiveHit: 0x490B40,
+    hudScopeTexture: 0x5FB6BD,
+    hudScopeContinue: 0x5FB6DE,
+    hudScopeReticle: 0x5FBB1C,
+    hudScopeVertexStack: 0x8C,
 };
 
 pub static EXE_10: Exe = Exe {
@@ -1077,6 +1085,10 @@ pub static EXE_10: Exe = Exe {
     trafficDriverDead: 0x2071,
     carReceiveHit: 0x46A670,
     railwayReceiveHit: 0x4E1D90,
+    hudScopeTexture: 0x54D7AD,
+    hudScopeContinue: 0x54D7CB,
+    hudScopeReticle: 0x54DC03,
+    hudScopeVertexStack: 0x7C,
 };
 
 pub static LS3D_12: Ls3d = Ls3d {

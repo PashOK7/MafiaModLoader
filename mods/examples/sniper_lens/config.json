@@ -1,0 +1,13 @@
+{
+  "on": true,
+  "distortion": 0.04,
+  "rim": 0.10,
+  "rim_blur": 0.80,
+  "reflections": 0.42,
+  "ghost": 0.40,
+  "bevel": 0.65,
+  "fringe": 0.60,
+  "glass_wear": 0.45,
+  "eye_shadow": 0.70,
+  "vignette": 0.12
+}

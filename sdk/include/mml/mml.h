@@ -532,6 +532,25 @@ typedef struct MmlRenderCamera {
     int width, height;      /* the viewport, pixels */
 } MmlRenderCamera;
 
+/* Native sniper optics. The host copies every field. Zero disables an individual effect.
+ * Distortion 0..0.25, rim 0..0.16, reflections 0..0.8, vignette 0..0.35; other amounts 0..1. */
+typedef struct MmlScopeLensSettings {
+    uint32_t size;
+    float distortion, rim, rim_blur, reflections, vignette;
+    float glass_wear, eye_shadow, bevel, ghost, fringe;
+} MmlScopeLensSettings;
+
+typedef struct MmlScopeLensState {
+    uint32_t size;
+    int scoped;
+    uint32_t width, height, result; /* last render HRESULT bit pattern */
+    float radius, sample_x, seating;
+    float eye_offset[2], tube_offset[2], sight_offset_px[2];
+    uint32_t draws, baked_skipped, reticle_draws, rim_blur_draws, reflection_draws;
+    uint32_t glass_draws, eye_shadow_draws, bevel_draws, ghost_draws, fringe_draws, entry_draws;
+    char stage[32];
+} MmlScopeLensState;
+
 /* The graphics bridge's frame (gfx_pass). Its constants are cbuffer MmlFrame of mml/gfx/frame.hlsli (b0), which a
  * pass's shaders include. */
 /* Owned atmospheric aerial perspective (scene_atmosphere). Explicit physical/display parameters; no weather
@@ -2370,6 +2389,12 @@ typedef struct MmlHost {
     int (*frame_world_to_parent)(MmlMod *mod, void *frame, const MmlVec3 *world, MmlVec3 *local);
     int (*prop_disable_shadow_receivers)(MmlMod *mod, void *prop);
     int (*railway_motion_state)(MmlMod *mod, void *railway, MmlRailwayMotionState *state);
+
+    /* Native D3D8 sniper lens, including the stock reticle. Game thread only. One owner at a time.
+     * NULL releases the caller's claim. Unload and fault also release it. Returns 0 if another
+     * owner holds the lens, settings are invalid or the native draw sites cannot be verified. */
+    int (*scope_lens_set)(MmlMod *mod, const MmlScopeLensSettings *settings);
+    int (*scope_lens_state)(MmlMod *mod, MmlScopeLensState *out); /* owner only; set out->size */
 } MmlHost;
 
 #define MML_ACTOR_MESH_HIDDEN_ROOT 0x1u

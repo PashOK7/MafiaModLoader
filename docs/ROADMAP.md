@@ -48,6 +48,14 @@ Historical owner PIDs and installed hashes are receipts, not instructions to con
 
 ## Done
 
+- **Sniper Lens example (2026-12-05).** Mafia 1.2 and 1.0 get scene-driven scope reflections,
+  a rounded, softly blurred glass edge, a circular widescreen aperture and the native reticle.
+  The scene-lit bevel, secondary glints and chromatic edge accompany a short scope entry.
+  Version 0.6.0 uses the owner-scoped native optics SDK for the whole rendering pass.
+  The host owns the build-specific HUD integration and Direct3D 8 resources. The moving
+  eyepiece shadow fades into the outer mask, with the world image and reticle moving together.
+  [Settings and implementation](../mods/examples/sniper_lens/README.md).
+
 - **Native motion SDK (2026-11-25).** Ragdoll 0.1.71 delegates game-build detection,
   actor and pedestrian state, clip timing, car velocity and wheel mapping, railway
   motion, and owned prop shadow policy to the host. The mod source no longer

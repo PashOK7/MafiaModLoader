@@ -1520,6 +1520,126 @@ const _: () = {
 };
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone)]
+pub struct MmlScopeLensSettings {
+    pub size: u32,
+    pub distortion: f32,
+    pub rim: f32,
+    pub rim_blur: f32,
+    pub reflections: f32,
+    pub vignette: f32,
+    pub glass_wear: f32,
+    pub eye_shadow: f32,
+    pub bevel: f32,
+    pub ghost: f32,
+    pub fringe: f32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlScopeLensSettings"][::core::mem::size_of::<MmlScopeLensSettings>() - 44usize];
+    ["Alignment of MmlScopeLensSettings"][::core::mem::align_of::<MmlScopeLensSettings>() - 4usize];
+    ["Offset of field: MmlScopeLensSettings::size"]
+        [::core::mem::offset_of!(MmlScopeLensSettings, size) - 0usize];
+    ["Offset of field: MmlScopeLensSettings::distortion"]
+        [::core::mem::offset_of!(MmlScopeLensSettings, distortion) - 4usize];
+    ["Offset of field: MmlScopeLensSettings::rim"]
+        [::core::mem::offset_of!(MmlScopeLensSettings, rim) - 8usize];
+    ["Offset of field: MmlScopeLensSettings::rim_blur"]
+        [::core::mem::offset_of!(MmlScopeLensSettings, rim_blur) - 12usize];
+    ["Offset of field: MmlScopeLensSettings::reflections"]
+        [::core::mem::offset_of!(MmlScopeLensSettings, reflections) - 16usize];
+    ["Offset of field: MmlScopeLensSettings::vignette"]
+        [::core::mem::offset_of!(MmlScopeLensSettings, vignette) - 20usize];
+    ["Offset of field: MmlScopeLensSettings::glass_wear"]
+        [::core::mem::offset_of!(MmlScopeLensSettings, glass_wear) - 24usize];
+    ["Offset of field: MmlScopeLensSettings::eye_shadow"]
+        [::core::mem::offset_of!(MmlScopeLensSettings, eye_shadow) - 28usize];
+    ["Offset of field: MmlScopeLensSettings::bevel"]
+        [::core::mem::offset_of!(MmlScopeLensSettings, bevel) - 32usize];
+    ["Offset of field: MmlScopeLensSettings::ghost"]
+        [::core::mem::offset_of!(MmlScopeLensSettings, ghost) - 36usize];
+    ["Offset of field: MmlScopeLensSettings::fringe"]
+        [::core::mem::offset_of!(MmlScopeLensSettings, fringe) - 40usize];
+};
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MmlScopeLensState {
+    pub size: u32,
+    pub scoped: ::core::ffi::c_int,
+    pub width: u32,
+    pub height: u32,
+    pub result: u32,
+    pub radius: f32,
+    pub sample_x: f32,
+    pub seating: f32,
+    pub eye_offset: [f32; 2usize],
+    pub tube_offset: [f32; 2usize],
+    pub sight_offset_px: [f32; 2usize],
+    pub draws: u32,
+    pub baked_skipped: u32,
+    pub reticle_draws: u32,
+    pub rim_blur_draws: u32,
+    pub reflection_draws: u32,
+    pub glass_draws: u32,
+    pub eye_shadow_draws: u32,
+    pub bevel_draws: u32,
+    pub ghost_draws: u32,
+    pub fringe_draws: u32,
+    pub entry_draws: u32,
+    pub stage: [::core::ffi::c_char; 32usize],
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlScopeLensState"][::core::mem::size_of::<MmlScopeLensState>() - 132usize];
+    ["Alignment of MmlScopeLensState"][::core::mem::align_of::<MmlScopeLensState>() - 4usize];
+    ["Offset of field: MmlScopeLensState::size"]
+        [::core::mem::offset_of!(MmlScopeLensState, size) - 0usize];
+    ["Offset of field: MmlScopeLensState::scoped"]
+        [::core::mem::offset_of!(MmlScopeLensState, scoped) - 4usize];
+    ["Offset of field: MmlScopeLensState::width"]
+        [::core::mem::offset_of!(MmlScopeLensState, width) - 8usize];
+    ["Offset of field: MmlScopeLensState::height"]
+        [::core::mem::offset_of!(MmlScopeLensState, height) - 12usize];
+    ["Offset of field: MmlScopeLensState::result"]
+        [::core::mem::offset_of!(MmlScopeLensState, result) - 16usize];
+    ["Offset of field: MmlScopeLensState::radius"]
+        [::core::mem::offset_of!(MmlScopeLensState, radius) - 20usize];
+    ["Offset of field: MmlScopeLensState::sample_x"]
+        [::core::mem::offset_of!(MmlScopeLensState, sample_x) - 24usize];
+    ["Offset of field: MmlScopeLensState::seating"]
+        [::core::mem::offset_of!(MmlScopeLensState, seating) - 28usize];
+    ["Offset of field: MmlScopeLensState::eye_offset"]
+        [::core::mem::offset_of!(MmlScopeLensState, eye_offset) - 32usize];
+    ["Offset of field: MmlScopeLensState::tube_offset"]
+        [::core::mem::offset_of!(MmlScopeLensState, tube_offset) - 40usize];
+    ["Offset of field: MmlScopeLensState::sight_offset_px"]
+        [::core::mem::offset_of!(MmlScopeLensState, sight_offset_px) - 48usize];
+    ["Offset of field: MmlScopeLensState::draws"]
+        [::core::mem::offset_of!(MmlScopeLensState, draws) - 56usize];
+    ["Offset of field: MmlScopeLensState::baked_skipped"]
+        [::core::mem::offset_of!(MmlScopeLensState, baked_skipped) - 60usize];
+    ["Offset of field: MmlScopeLensState::reticle_draws"]
+        [::core::mem::offset_of!(MmlScopeLensState, reticle_draws) - 64usize];
+    ["Offset of field: MmlScopeLensState::rim_blur_draws"]
+        [::core::mem::offset_of!(MmlScopeLensState, rim_blur_draws) - 68usize];
+    ["Offset of field: MmlScopeLensState::reflection_draws"]
+        [::core::mem::offset_of!(MmlScopeLensState, reflection_draws) - 72usize];
+    ["Offset of field: MmlScopeLensState::glass_draws"]
+        [::core::mem::offset_of!(MmlScopeLensState, glass_draws) - 76usize];
+    ["Offset of field: MmlScopeLensState::eye_shadow_draws"]
+        [::core::mem::offset_of!(MmlScopeLensState, eye_shadow_draws) - 80usize];
+    ["Offset of field: MmlScopeLensState::bevel_draws"]
+        [::core::mem::offset_of!(MmlScopeLensState, bevel_draws) - 84usize];
+    ["Offset of field: MmlScopeLensState::ghost_draws"]
+        [::core::mem::offset_of!(MmlScopeLensState, ghost_draws) - 88usize];
+    ["Offset of field: MmlScopeLensState::fringe_draws"]
+        [::core::mem::offset_of!(MmlScopeLensState, fringe_draws) - 92usize];
+    ["Offset of field: MmlScopeLensState::entry_draws"]
+        [::core::mem::offset_of!(MmlScopeLensState, entry_draws) - 96usize];
+    ["Offset of field: MmlScopeLensState::stage"]
+        [::core::mem::offset_of!(MmlScopeLensState, stage) - 100usize];
+};
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
 pub struct MmlAtmosphereSettings {
     pub size: u32,
     pub priority: i32,
@@ -5667,10 +5787,19 @@ pub struct MmlHost {
             state: *mut MmlRailwayMotionState,
         ) -> ::core::ffi::c_int,
     >,
+    pub scope_lens_set: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            settings: *const MmlScopeLensSettings,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub scope_lens_state: ::core::option::Option<
+        unsafe extern "C" fn(mod_: *mut MmlMod, out: *mut MmlScopeLensState) -> ::core::ffi::c_int,
+    >,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of MmlHost"][::core::mem::size_of::<MmlHost>() - 1140usize];
+    ["Size of MmlHost"][::core::mem::size_of::<MmlHost>() - 1148usize];
     ["Alignment of MmlHost"][::core::mem::align_of::<MmlHost>() - 4usize];
     ["Offset of field: MmlHost::size"][::core::mem::offset_of!(MmlHost, size) - 0usize];
     ["Offset of field: MmlHost::api_version"]
@@ -6180,6 +6309,10 @@ const _: () = {
         [::core::mem::offset_of!(MmlHost, prop_disable_shadow_receivers) - 1132usize];
     ["Offset of field: MmlHost::railway_motion_state"]
         [::core::mem::offset_of!(MmlHost, railway_motion_state) - 1136usize];
+    ["Offset of field: MmlHost::scope_lens_set"]
+        [::core::mem::offset_of!(MmlHost, scope_lens_set) - 1140usize];
+    ["Offset of field: MmlHost::scope_lens_state"]
+        [::core::mem::offset_of!(MmlHost, scope_lens_state) - 1144usize];
 };
 pub type MmlModLoadFn = ::core::option::Option<
     unsafe extern "C" fn(host: *const MmlHost, mod_: *mut MmlMod) -> ::core::ffi::c_int,

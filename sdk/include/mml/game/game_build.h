@@ -547,6 +547,9 @@ struct ExeBuild {
     uintptr_t trafficOccupantKill, railOccupantKill, trafficDriverClone;
     int trafficDriverDead;
     uintptr_t carReceiveHit, railwayReceiveHit;
+    // G_IndicatorsClass::DrawAll: stock scope texture guard, continuation, and native reticle draw.
+    uintptr_t hudScopeTexture, hudScopeContinue, hudScopeReticle;
+    int hudScopeVertexStack; // EDX points to the 18 TL vertices at ESP + this displacement
 };
 
 // LS3DF.dll (relocated: RVAs).
@@ -883,6 +886,7 @@ inline const ExeBuild kExe12 = {
     0x5716D0, 0x581EB0, 0x41C790, 0x582180, 0x5808C0, 0x587D70, 0x4CD600,
     0x4BADD0, 0x484230, 0x5882B9, 0x2131,
     0x423600, 0x490B40,
+    0x5FB6BD, 0x5FB6DE, 0x5FBB1C, 0x8C,
 };
 
 inline const ExeBuild kExe10 = {
@@ -1041,6 +1045,7 @@ inline const ExeBuild kExe10 = {
     0x491B50, 0x4A2400, 0x463740, 0x4A26D0, 0x4A0E10, 0x4A82E0, 0x519650,
     0x506C00, 0x4D5160, 0x4A8829, 0x2071,
     0x46A670, 0x4E1D90,
+    0x54D7AD, 0x54D7CB, 0x54DC03, 0x7C,
 };
 
 inline const Ls3dBuild kLs3d12 = {"1.2", 0x62030, 0x1AAE0, 0x313A0, 0x603E0, 0x1C5B0, 0x72100, 0x9C538, 0x3DFF0,

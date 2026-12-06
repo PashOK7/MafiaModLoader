@@ -13,7 +13,7 @@ pub use sys::{
     MmlFrameStats as FrameStats, MmlGameCamera as GameCamera, MmlGfxConstants as GfxConstants, MmlGfxShowStats as GfxShowStats,
     MmlGfxView as GfxView,
     MmlRenderCamera as RenderCamera, MmlShadowSettings as ShadowSettings, MmlSharedFence as SharedFence, MmlSharedTexture as SharedTexture,
-    MmlViewCamera as ViewCamera,
+    MmlViewCamera as ViewCamera, MmlScopeLensSettings as ScopeLensSettings, MmlScopeLensState as ScopeLensState,
 };
 
 /// The graphics bridge's frame as a pass gets it (mml.h MmlGfxFrame; its shaders' side: mml/gfx/frame.hlsli).
@@ -355,6 +355,23 @@ impl Host {
     pub fn render_camera(&self) -> Option<RenderCamera> {
         let mut c = RenderCamera { size: core::mem::size_of::<RenderCamera>() as u32, ..Default::default() };
         if unsafe { f!(self, render_camera)(&mut c) } != 0 { Some(c) } else { None }
+    }
+
+    /// Request or update the native D3D8 sniper lens. One owner at a time. None releases it.
+    pub fn scope_lens_set(&self, mut settings: Option<ScopeLensSettings>) -> bool {
+        let Some(set) = host_fn!(self, scope_lens_set) else { return false };
+        if let Some(settings) = settings.as_mut() {
+            settings.size = core::mem::size_of::<ScopeLensSettings>() as u32;
+        }
+        let settings = settings.as_ref().map_or(ptr::null(), |value| value as *const ScopeLensSettings);
+        unsafe { set(self.module, settings) != 0 }
+    }
+
+    /// Last frame and counters for this mod's native sniper lens.
+    pub fn scope_lens_state(&self) -> Option<ScopeLensState> {
+        let state = host_fn!(self, scope_lens_state)?;
+        let mut out = ScopeLensState { size: core::mem::size_of::<ScopeLensState>() as u32, ..Default::default() };
+        (unsafe { state(self.module, &mut out) } != 0).then_some(out)
     }
 
     // ---- the graphics bridge (the mod says "gfx": true in its mod.json and is on when the game starts)

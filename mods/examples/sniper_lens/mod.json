@@ -1,0 +1,27 @@
+{
+  "id": "sniper_lens",
+  "name": "Sniper Lens: rounded glass and scene reflections",
+  "version": "0.6.0",
+  "type": "native",
+  "entry": "sniper_lens.dll",
+  "enabled": false,
+  "builds": ["1.2", "1.0"],
+  "load_order": 100,
+  "depends": [],
+  "settings": {
+    "title": "Sniper Lens",
+    "controls": [
+      {"key": "on", "label": "On"},
+      {"key": "distortion", "label": "Lens distortion", "min": 0.0, "max": 0.25, "step": 0.01},
+      {"key": "rim", "label": "Rounded rim", "min": 0.0, "max": 0.16, "step": 0.01},
+      {"key": "rim_blur", "label": "Rim softness", "min": 0.0, "max": 1.0, "step": 0.05},
+      {"key": "reflections", "label": "Glass reflections", "min": 0.0, "max": 0.8, "step": 0.02},
+      {"key": "ghost", "label": "Secondary glints", "min": 0.0, "max": 1.0, "step": 0.05},
+      {"key": "bevel", "label": "Lit bevel", "min": 0.0, "max": 1.0, "step": 0.05},
+      {"key": "fringe", "label": "Color fringe", "min": 0.0, "max": 1.0, "step": 0.05},
+      {"key": "glass_wear", "label": "Glass wear", "min": 0.0, "max": 1.0, "step": 0.05},
+      {"key": "eye_shadow", "label": "Eyepiece shadow", "min": 0.0, "max": 1.0, "step": 0.05},
+      {"key": "vignette", "label": "Edge darkening", "min": 0.0, "max": 0.35, "step": 0.01}
+    ]
+  }
+}

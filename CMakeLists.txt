@@ -111,6 +111,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
         host/main.cpp host/paths.cpp host/log.cpp host/memory.cpp host/crash.cpp host/stack.cpp host/hooks.cpp host/mods.cpp host/game_hooks.cpp
         host/bridge.cpp host/tap.cpp host/start.cpp host/input.cpp host/joyplug.cpp host/fixes.cpp host/asi_compat.cpp host/screenshot.cpp host/draw.cpp host/config.cpp host/menus.cpp host/menus10.cpp host/script.cpp host/orders.cpp host/world.cpp host/lifecycle.cpp host/files.cpp host/render.cpp host/atmosphere.cpp host/gfx.cpp host/gfx_vk.cpp host/gamma.cpp host/fullscreen.cpp host/gather.cpp host/motion.cpp host/view.cpp host/geom.cpp host/prof.cpp host/d3dstats.cpp host/d3dmirror.cpp host/vbrename.cpp host/settings.cpp host/batch.cpp host/events.cpp host/native.cpp host/humans.cpp host/watch.cpp host/happen.cpp host/collide.cpp host/state.cpp host/lights.cpp host/effects.cpp host/props.cpp host/sound.cpp host/control.cpp host/interact.cpp host/hud.cpp host/saves.cpp host/anims.cpp host/hits.cpp host/pedestrians.cpp host/framelife.cpp host/worlddraw.cpp host/scale.cpp host/items.cpp host/stats.cpp host/models.cpp host/meshes.cpp host/shaders.cpp host/skin.cpp host/vdata.cpp host/shadows.cpp host/panel.cpp host/fpu.cpp host/gamecam.cpp host/sidecar.cpp host/video.cpp host/video_hw.cpp)
     target_sources(MafiaModLoader PRIVATE host/animals.cpp host/car_interaction.cpp host/frame_control.cpp host/transport.cpp host/car_trace.cpp host/ogg.cpp)
+    target_sources(MafiaModLoader PRIVATE host/scope_lens.cpp)
     # ($<0:> keeps Visual Studio from adding a per-configuration folder)
     set_target_properties(MafiaModLoader PROPERTIES SUFFIX ".asi" RUNTIME_OUTPUT_DIRECTORY ${MML_OUT}/$<0:>)
     target_include_directories(MafiaModLoader PRIVATE third_party/json host ${CMAKE_BINARY_DIR}/gen)
@@ -307,6 +308,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
     mml_add_mod(world_marker ${CMAKE_SOURCE_DIR}/mods/examples/world_marker mods/examples/world_marker/world_marker.cpp)
     mml_add_mod(depth_pulse ${CMAKE_SOURCE_DIR}/mods/examples/depth_pulse mods/examples/depth_pulse/depth_pulse.cpp
         SHADERS depth_pulse.hlsl:PsPulse:ps_5_0)
+    mml_add_mod(sniper_lens ${CMAKE_SOURCE_DIR}/mods/examples/sniper_lens mods/examples/sniper_lens/sniper_lens.cpp)
     mml_add_mod(hud_panel ${CMAKE_SOURCE_DIR}/mods/examples/hud_panel mods/examples/hud_panel/hud_panel.cpp
         SHADERS hud_panel.hlsl:PsPanel:ps_5_0)
     mml_add_mod(rear_mirror ${CMAKE_SOURCE_DIR}/mods/examples/rear_mirror mods/examples/rear_mirror/rear_mirror.cpp

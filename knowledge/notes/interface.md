@@ -214,6 +214,12 @@ known here: **pet1kk** (his notes only), **game** (also checked in our running 1
   sets `IGraph` state 0 to 1 and the driver's (`I3D_driver*` at `0x647ED8`) state 3 to 0; the console's drawing
   saves and restores the driver's state 3 around itself. The loading screens are not this pass
   (`GM_LoadProgress::Present` `0x5E3D40`: `IGraph` slots 16, 12 clear, 13, 17, the menu drawn, 14, 15 present).
+- **Scope texture and reticle.** Within `DrawAll`, 1.2's CMP/JZ at `0x5FB6BD` guards the
+  textured `2sight` draw and resumes at `0x5FB6DE`. The untextured reticle draw starts pushing
+  its arguments at `0x5FBB1C`, with EDX equal to ESP + 0x8C. The 1.0 equivalents are
+  `0x54D7AD`, `0x54D7CB`, `0x54DC03` and ESP + 0x7C. Both pass 18 format-1 vertices and
+  six triangles to `IGraph::DrawPrimitive`. Read from both executable disassemblies and
+  confirmed by live lens draws. The host verifies the two hook sites before claiming the lens.
 - **game** `IGraph*` is at `0x647EE0`; its vtable is `ls3d+0x9D500` (1.0: `ls3d+0x99498`). Slots, read in LS3DF's
   code: 3 (`+0x0C`) `SetTexture(tex)` (the device's `SetTexture(0, tex + 8)`), 15 (`+0x3C`) `Present` (pet1kk's, the game's loops call it last), 17 (`+0x44`) `SetState(id, value)` (0: blending: 0 off, 1 alpha
   blending with the alpha test, 3 the alpha test only; 1: the blend functions), 18 (`+0x48`) `GetState(id)`,
