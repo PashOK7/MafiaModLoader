@@ -1,0 +1,1241 @@
+diff --git a/src/d3d9/d3d9_bridge.cpp b/src/d3d9/d3d9_bridge.cpp
+index ae5963f..30992c1 100644
+--- a/src/d3d9/d3d9_bridge.cpp
++++ b/src/d3d9/d3d9_bridge.cpp
+@@ -75,11 +75,13 @@ namespace dxvk {
+                              pDestPoint->y,
+                              0u };
+ 
+-    m_device->UpdateTextureFromBuffer(
++    HRESULT hr = m_device->UpdateTextureFromBuffer(
+       srcTextureInfo, dstTextureInfo,
+       src->GetSubresource(), dst->GetSubresource(),
+       srcOffset, extent, dstOffset
+     );
++    if (FAILED(hr))
++      return hr;
+ 
+     dstTextureInfo->SetNeedsReadback(dst->GetSubresource(), true);
+ 
+diff --git a/src/d3d9/d3d9_common_texture.cpp b/src/d3d9/d3d9_common_texture.cpp
+index 9d5fe38..8ce4fc0 100644
+--- a/src/d3d9/d3d9_common_texture.cpp
++++ b/src/d3d9/d3d9_common_texture.cpp
+@@ -94,14 +94,33 @@ namespace dxvk {
+     uint32_t paddedSize = align(m_totalSize + 1, CACHE_LINE_SIZE);
+ 
+     // Initialization is handled by D3D9Initializer
+-    if (m_mapMode == D3D9_COMMON_TEXTURE_MAP_MODE_UNMAPPABLE)
+-      m_data = MemoryFileRegion(*m_device->GetAllocator(), paddedSize);
+-    else if (m_mapMode != D3D9_COMMON_TEXTURE_MAP_MODE_NONE && m_desc.Pool != D3DPOOL_DEFAULT)
++    if (m_mapMode == D3D9_COMMON_TEXTURE_MAP_MODE_UNMAPPABLE) {
++      const bool managedTexture = m_type == D3DRTYPE_TEXTURE && IsManaged() && m_image != nullptr
++        && !pSharedHandle && !(m_desc.Usage & (D3DUSAGE_DYNAMIC | D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL));
++      m_data = MemoryFileRegion(*m_device->GetAllocator(managedTexture), paddedSize);
++    } else if (m_mapMode != D3D9_COMMON_TEXTURE_MAP_MODE_NONE && m_desc.Pool != D3DPOOL_DEFAULT) {
+       CreateBuffer(false, paddedSize);
++    }
++
++    if (m_device->TextureAuditEnabled() && m_image != nullptr) {
++      static std::atomic<uint64_t> nextId = { 1u };
++      m_auditId = nextId.fetch_add(1, std::memory_order_relaxed);
++      const auto now = GetTickCount64();
++      Logger::info(str::format("MML_TEXTURE create ", m_auditId, " ", now, " ",
++        m_desc.Width, " ", m_desc.Height, " ", m_desc.Depth, " ", m_desc.MipLevels, " ",
++        m_desc.ArraySize, " ", uint32_t(m_desc.Format), " ", uint32_t(m_desc.Pool), " ",
++        m_desc.Usage, " ", uint32_t(m_type), " ", m_image->getMemoryInfo().size, " ", m_totalSize,
++        " ", pSharedHandle != nullptr));
++      Logger::info(str::format("MML_TEXTURE handle ", m_auditId, " ", now, " ",
++        uintptr_t(pInterface), " ", uintptr_t(&m_d3d9Interop)));
++    }
+   }
+ 
+ 
+   D3D9CommonTexture::~D3D9CommonTexture() {
++    if (m_auditId)
++      Logger::info(str::format("MML_TEXTURE destroy ", m_auditId, " ", GetTickCount64()));
++
+     if (m_size != 0)
+       m_device->ChangeReportedMemory(m_size);
+ 
+@@ -111,6 +130,39 @@ namespace dxvk {
+       m_device->DecrementLosableCounter();
+   }
+ 
++  uint64_t D3D9CommonTexture::AuditSample(uint64_t frame, bool perFrame) {
++    const uint64_t window = (perFrame ? frame : frame / 120) + 1;
++    if (!m_auditId || m_auditWindow == window)
++      return 0;
++
++    m_auditWindow = window;
++    if (perFrame)
++      return m_auditId;
++
++    Logger::info(str::format("MML_TEXTURE sample ", m_auditId, " ", GetTickCount64(), " ", frame));
++    return 0;
++  }
++
++  VkDeviceSize D3D9CommonTexture::AuditDirtyBytes() const {
++    VkDeviceSize bytes = 0;
++    if (m_auditId) {
++      for (UINT i = 0; i < CountSubresources(); i++) {
++        if (NeedsUpload(i))
++          bytes += GetMipSize(i);
++      }
++    }
++    return bytes;
++  }
++
++  void D3D9CommonTexture::AuditTransfer(bool preload, VkDeviceSize dirtyBytes, bool submitted) const {
++    if (!m_auditId)
++      return;
++    LARGE_INTEGER clock;
++    QueryPerformanceCounter(&clock);
++    Logger::info(str::format("MML_TEXTURE transfer ", m_auditId, " ", GetTickCount64(), " ",
++      clock.QuadPart, " ", uint32_t(preload), " ", dirtyBytes, " ", uint32_t(submitted)));
++  }
++
+ 
+   VkImageSubresource D3D9CommonTexture::GetSubresourceFromIndex(
+           VkImageAspectFlags    Aspect,
+@@ -764,8 +816,11 @@ namespace dxvk {
+       return;
+ 
+     auto lock = m_device->LockDevice();
+-    m_device->UploadManagedTexture(this);
+-    m_device->MarkTextureUploaded(this);
++    const auto dirtyBytes = AuditDirtyBytes();
++    const bool submitted = m_device->UploadManagedTexture(this);
++    if (submitted)
++      m_device->MarkTextureUploaded(this);
++    AuditTransfer(true, dirtyBytes, submitted);
+   }
+ 
+ 
+@@ -773,8 +828,7 @@ namespace dxvk {
+     if (IsManaged()) {
+       auto lock = m_device->LockDevice();
+ 
+-      if (NeedsUpload(Subresource)) {
+-        m_device->FlushImage(this, Subresource);
++      if (NeedsUpload(Subresource) && SUCCEEDED(m_device->FlushImage(this, Subresource))) {
+         SetNeedsUpload(Subresource, false);
+ 
+         if (!NeedsAnyUpload())
+diff --git a/src/d3d9/d3d9_common_texture.h b/src/d3d9/d3d9_common_texture.h
+index 5989859..9a678b2 100644
+--- a/src/d3d9/d3d9_common_texture.h
++++ b/src/d3d9/d3d9_common_texture.h
+@@ -494,6 +494,10 @@ namespace dxvk {
+ 
+     ID3D9VkInteropTexture* GetVkInterop() { return &m_d3d9Interop; }
+ 
++    uint64_t AuditSample(uint64_t frame, bool perFrame);
++    VkDeviceSize AuditDirtyBytes() const;
++    void AuditTransfer(bool preload, VkDeviceSize dirtyBytes, bool submitted) const;
++
+   private:
+ 
+     D3D9DeviceEx*                 m_device;
+@@ -503,6 +507,8 @@ namespace dxvk {
+ 
+     Rc<DxvkImage>                 m_image;
+     Rc<DxvkImage>                 m_resolveImage;
++    uint64_t                      m_auditWindow = 0;
++    uint64_t                      m_auditId = 0;
+     Rc<DxvkBuffer>                m_buffer;
+     MemoryFileRegion              m_data = { };
+ 
+diff --git a/src/d3d9/d3d9_constant_buffer.cpp b/src/d3d9/d3d9_constant_buffer.cpp
+index 13bff17..a989af7 100644
+--- a/src/d3d9/d3d9_constant_buffer.cpp
++++ b/src/d3d9/d3d9_constant_buffer.cpp
+@@ -35,39 +35,50 @@ namespace dxvk {
+     size = align(size, m_align);
+ 
+     if (m_offset + size > m_size) {
+-      m_cpuSlice = m_cpuBuffer->allocateStorage();
+-
+-      m_device->EmitCs([
+-        cBinding    = uint32_t(m_kind),
+-        cStages     = m_stages,
+-        cCpuBuffer  = m_cpuBuffer,
+-        cCpuSlice   = m_cpuSlice,
+-        cSize       = size
+-      ] (DxvkContext* ctx) mutable {
+-        ctx->invalidateBuffer(cCpuBuffer, std::move(cCpuSlice));
+-        ctx->bindUniformBufferRange(cStages, cBinding, 0u, cSize);
+-      });
+-
+-      SetupStreamCommand(0u, size, true);
++      auto nextSlice = m_cpuBuffer->allocateStorage();
++
++      if (likely(nextSlice)) {
++        m_cpuSlice = std::move(nextSlice);
++
++        m_device->EmitCs([
++          cBinding    = uint32_t(m_kind),
++          cStages     = m_stages,
++          cCpuBuffer  = m_cpuBuffer,
++          cCpuSlice   = m_cpuSlice,
++          cSize       = size
++        ] (DxvkContext* ctx) mutable {
++          ctx->invalidateBuffer(cCpuBuffer, std::move(cCpuSlice));
++          ctx->bindUniformBufferRange(cStages, cBinding, 0u, cSize);
++        });
++
++        SetupStreamCommand(0u, size, true);
++
++        m_offset = size;
++        return m_cpuSlice->mapPtr();
++      }
++
++      // Reuse the current slice after the pending draws and uploads in
++      // this context complete. Flush also resets the pending stream command.
++      Logger::warn("D3D9: Synchronizing GPU to reuse constant buffer storage");
++      m_device->ExecuteFlush(false);
++      m_device->m_submissionFence->wait(m_device->m_submissionId);
++      m_offset = 0u;
++    }
+ 
+-      m_offset = size;
+-      return m_cpuSlice->mapPtr();
+-    } else {
+-      m_device->EmitCs([
+-        cBinding  = uint32_t(m_kind),
+-        cStages   = m_stages,
+-        cOffset   = m_offset,
+-        cSize     = size
+-      ] (DxvkContext* ctx) {
+-        ctx->bindUniformBufferRange(cStages, cBinding, cOffset, cSize);
+-      });
++    m_device->EmitCs([
++      cBinding  = uint32_t(m_kind),
++      cStages   = m_stages,
++      cOffset   = m_offset,
++      cSize     = size
++    ] (DxvkContext* ctx) {
++      ctx->bindUniformBufferRange(cStages, cBinding, cOffset, cSize);
++    });
+ 
+-      SetupStreamCommand(m_offset, size, false);
++    SetupStreamCommand(m_offset, size, false);
+ 
+-      void* mapPtr = reinterpret_cast<char*>(m_cpuSlice->mapPtr()) + m_offset;
+-      m_offset += size;
+-      return mapPtr;
+-    }
++    void* mapPtr = reinterpret_cast<char*>(m_cpuSlice->mapPtr()) + m_offset;
++    m_offset += size;
++    return mapPtr;
+   }
+ 
+ 
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index 9b72bb2..7f9b38d 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -20,18 +20,48 @@
+ #include "../dxvk/dxvk_instance.h"
+ 
+ #include "../util/util_bit.h"
++#include "../util/util_env.h"
+ #include "../util/util_math.h"
+ 
+ #include "d3d9_initializer.h"
+ 
+ #include <algorithm>
+ #include <cfloat>
++#ifdef DXVK_USE_UNMAPPABLE_MEMORY
++#include <psapi.h>
++#endif
+ #ifdef MSC_VER
+ #pragma fenv_access (on)
+ #endif
+ 
+ namespace dxvk {
+ 
++#ifdef DXVK_USE_UNMAPPABLE_MEMORY
++  static std::wstring getTextureCacheDirectory() {
++    constexpr wchar_t name[] = L"MML_DXVK_TEXTURE_CACHE_DIR";
++    const DWORD capacity = GetEnvironmentVariableW(name, nullptr, 0);
++    if (!capacity)
++      return {};
++
++    std::wstring path(capacity, L'\0');
++    const DWORD length = GetEnvironmentVariableW(name, path.data(), capacity);
++    if (!length || length >= capacity)
++      return {};
++    path.resize(length);
++
++    if (!CreateDirectoryW(path.c_str(), nullptr)) {
++      const DWORD error = GetLastError();
++      const DWORD attributes = GetFileAttributesW(path.c_str());
++      if (error != ERROR_ALREADY_EXISTS || attributes == INVALID_FILE_ATTRIBUTES
++       || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
++        Logger::warn(str::format("MML_TEXTURE_CACHE: cannot open cache directory (", error, "); using paging-file storage."));
++        return {};
++      }
++    }
++    return path;
++  }
++#endif
++
+   D3D9DeviceEx::D3D9DeviceEx(
+           D3D9InterfaceEx*       pParent,
+           D3D9Adapter*           pAdapter,
+@@ -47,10 +77,16 @@ namespace dxvk {
+     , m_adapter            ( pAdapter )
+     , m_dxvkDevice         ( dxvkDevice )
+     , m_memoryAllocator    ( )
++#ifdef DXVK_USE_UNMAPPABLE_MEMORY
++    , m_textureAllocator   ( getTextureCacheDirectory() )
++#endif
+     , m_shaderAllocator    ( )
+     , m_ffModules          ( this )
+     , m_shaderModules      ( new D3D9ShaderModuleSet )
+     , m_stagingBuffer      ( dxvkDevice, StagingBufferSize )
++    , m_textureAuditFrames ( env::getEnvVar("MML_DXVK_TEXTURE_FRAMES") == "1" )
++    , m_textureAudit       ( m_textureAuditFrames || env::getEnvVar("MML_DXVK_TEXTURE_AUDIT") == "1" )
++    , m_memoryTrace        ( env::getEnvVar("MML_DXVK_MEMORY_TRACE") == "1" )
+     , m_stagingBufferFence ( new sync::Fence() )
+     , m_multithread        ( BehaviorFlags & D3DCREATE_MULTITHREADED )
+     , m_isSWVP             ( (BehaviorFlags & D3DCREATE_SOFTWARE_VERTEXPROCESSING) != 0 )
+@@ -663,10 +699,15 @@ namespace dxvk {
+       if (desc.Pool == D3DPOOL_DEFAULT)
+         m_losableResourceCounter++;
+ 
++      if (unlikely(m_memoryTrace))
++        TraceMemory("texture");
++
+       return D3D_OK;
+     }
+     catch (const DxvkError& e) {
+       Logger::err(e.message());
++      if (unlikely(m_memoryTrace))
++        TraceMemory("texture-failed", true);
+       return D3DERR_OUTOFVIDEOMEMORY;
+     }
+   }
+@@ -1025,7 +1066,9 @@ namespace dxvk {
+     }
+ 
+     // The source surface must be in D3DPOOL_SYSTEMMEM so we just treat it as just another texture upload except with a different source.
+-    UpdateTextureFromBuffer(dstTextureInfo, srcTextureInfo, dst->GetSubresource(), src->GetSubresource(), srcOffset, extent, dstOffset);
++    HRESULT hr = UpdateTextureFromBuffer(dstTextureInfo, srcTextureInfo, dst->GetSubresource(), src->GetSubresource(), srcOffset, extent, dstOffset);
++    if (FAILED(hr))
++      return hr;
+ 
+     // The contents of the mapping no longer match the image.
+     dstTextureInfo->SetNeedsReadback(dst->GetSubresource(), true);
+@@ -1114,7 +1157,9 @@ namespace dxvk {
+         VkOffset3D offset = util::computeMipLevelOffset(mip0Offset, srcMip);
+ 
+         // The source surface must be in D3DPOOL_SYSTEMMEM so we just treat it as just another texture upload except with a different source.
+-        UpdateTextureFromBuffer(dstTexInfo, srcTexInfo, dstSubresource, srcSubresource, offset, extent, offset);
++        HRESULT hr = UpdateTextureFromBuffer(dstTexInfo, srcTexInfo, dstSubresource, srcSubresource, offset, extent, offset);
++        if (FAILED(hr))
++          return hr;
+ 
+         // The contents of the mapping no longer match the image.
+         dstTexInfo->SetNeedsReadback(dstSubresource, true);
+@@ -1861,6 +1906,55 @@ namespace dxvk {
+   }
+ 
+ 
++  void D3D9DeviceEx::TraceMemory(const char* site, bool force) {
++#ifdef DXVK_USE_UNMAPPABLE_MEMORY
++    const uint64_t now = GetTickCount64();
++    uint64_t next = m_nextMemoryTrace.load(std::memory_order_relaxed);
++    if (!force && (now < next || !m_nextMemoryTrace.compare_exchange_strong(next, now + 200, std::memory_order_relaxed)))
++      return;
++
++    SYSTEM_INFO system = {};
++    GetSystemInfo(&system);
++    const uint64_t limit = uint64_t(reinterpret_cast<uintptr_t>(system.lpMaximumApplicationAddress)) + 1;
++    uint64_t free = 0;
++    uint64_t largest = 0;
++    uint64_t address = reinterpret_cast<uintptr_t>(system.lpMinimumApplicationAddress);
++    MEMORY_BASIC_INFORMATION region;
++    while (address < limit && VirtualQuery(reinterpret_cast<const void*>(uintptr_t(address)), &region, sizeof(region))) {
++      const uint64_t end = uint64_t(reinterpret_cast<uintptr_t>(region.BaseAddress)) + region.RegionSize;
++      if (end <= address)
++        break;
++
++      if (region.State == MEM_FREE) {
++        const uint64_t bytes = std::min(end, limit) - address;
++        free += bytes;
++        largest = std::max(largest, bytes);
++      }
++      address = end;
++    }
++
++    PERFORMANCE_INFORMATION memory = {};
++    if (K32GetPerformanceInfo(&memory, sizeof(memory))) {
++      const auto texture = GetTextureMemoryStats();
++      Logger::info(str::format("MML_MEMORY cpu ", now, " ", site, " ",
++        limit, " ", free, " ", largest, " ",
++        uint64_t(memory.CommitTotal) * memory.PageSize, " ",
++        uint64_t(memory.CommitLimit) * memory.PageSize, " ",
++        texture.memoryAllocated, " ", texture.memoryMapped));
++    }
++
++    const auto heaps = m_dxvkDevice->adapter()->getMemoryHeapInfo();
++    for (uint32_t i = 0; i < heaps.heapCount; i++) {
++      const auto& heap = heaps.heaps[i];
++      const auto allocator = m_dxvkDevice->getMemoryStats(i);
++      Logger::info(str::format("MML_MEMORY heap ", now, " ", site, " ",
++        i, " ", uint32_t(heap.heapFlags), " ", heap.memoryBudget, " ", heap.memoryAllocated, " ",
++        allocator.memoryBudget, " ", allocator.memoryAllocated, " ", allocator.memoryUsed));
++    }
++#endif
++  }
++
++
+   HRESULT STDMETHODCALLTYPE D3D9DeviceEx::EndScene() {
+     D3D9DeviceLock lock = LockDevice();
+ 
+@@ -1871,6 +1965,36 @@ namespace dxvk {
+ 
+     m_inScene = false;
+ 
++    if (unlikely(m_memoryTrace))
++      TraceMemory("frame");
++
++    if (unlikely(m_textureAuditFrames)) {
++      LARGE_INTEGER clock;
++      QueryPerformanceCounter(&clock);
++      const auto now = GetTickCount64();
++      std::ostringstream line;
++      line << "MML_TEXTURE frame " << m_textureAuditFrame << " " << now
++           << " " << m_frameTextures.size();
++      for (const auto texture : m_frameTextures)
++        line << " " << texture;
++      Logger::info(line.str());
++      Logger::info(str::format("MML_TEXTURE clock ", m_textureAuditFrame, " ", now, " ", clock.QuadPart));
++      m_frameTextures.clear();
++    }
++
++    // The D3D11 presenter can bypass D3D9 Present while frame generation is active.
++    if (unlikely(m_textureAudit) && m_textureAuditFrame++ % 120 == 0) {
++      auto adapter = m_dxvkDevice->adapter();
++      const auto heaps = adapter->getMemoryHeapInfo();
++      for (uint32_t i = 0; i < heaps.heapCount; i++) {
++        const auto allocator = m_dxvkDevice->getMemoryStats(i);
++        const auto& heap = heaps.heaps[i];
++        Logger::info(str::format("MML_TEXTURE heap ", GetTickCount64(), " ", m_textureAuditFrame - 1, " ",
++          i, " ", uint32_t(heap.heapFlags), " ", heap.memoryBudget, " ", heap.memoryAllocated, " ",
++          allocator.memoryAllocated, " ", allocator.memoryUsed));
++      }
++    }
++
+     // D3D9 resets the internally bound vertex buffers and index buffer in EndScene if they were unbound in the meantime.
+     // We have to ignore unbinding those buffers because of Operation Flashpoint Red River,
+     // so we should also clear the bindings here, to avoid leaks.
+@@ -4822,7 +4946,12 @@ namespace dxvk {
+ 
+   D3D9BufferSlice D3D9DeviceEx::AllocStagingBuffer(VkDeviceSize size) {
+     D3D9BufferSlice result;
+-    result.slice = m_stagingBuffer.alloc(size);
++    result.slice = m_stagingBuffer.alloc(size, true);
++    if (!result.slice.defined() && m_dxvkDevice->getDeviceStatus() == VK_SUCCESS) {
++      ExecuteFlush(false);
++      if (m_submissionFence->waitFor(m_submissionId, std::chrono::milliseconds(250)))
++        result.slice = m_stagingBuffer.alloc(size, true);
++    }
+     result.mapPtr = result.slice.mapPtr(0);
+     return result;
+   }
+@@ -5235,9 +5364,12 @@ namespace dxvk {
+          shouldFlush &= !pResource->IsManaged();
+ 
+     if (shouldFlush) {
+-        this->FlushImage(pResource, Subresource);
+-        if (!pResource->IsAnySubresourceLocked())
+-          pResource->ClearDirtyBoxes();
++      HRESULT hr = FlushImage(pResource, Subresource);
++      if (FAILED(hr))
++        return hr;
++
++      if (!pResource->IsAnySubresourceLocked())
++        pResource->ClearDirtyBoxes();
+     }
+ 
+     // Toss our staging buffer if we're not dynamic
+@@ -5275,7 +5407,7 @@ namespace dxvk {
+     VkOffset3D mip0Offset = { int32_t(box.Left), int32_t(box.Top), int32_t(box.Front) };
+     VkOffset3D offset = util::computeMipLevelOffset(mip0Offset, subresource.mipLevel);
+ 
+-    UpdateTextureFromBuffer(pResource, pResource, Subresource, Subresource, offset, extent, offset);
++    return UpdateTextureFromBuffer(pResource, pResource, Subresource, Subresource, offset, extent, offset);
+ 
+     if (pResource->IsAutomaticMip())
+       MarkTextureMipsDirty(pResource);
+@@ -5283,7 +5415,7 @@ namespace dxvk {
+     return D3D_OK;
+   }
+ 
+-  void D3D9DeviceEx::UpdateTextureFromBuffer(
++  HRESULT D3D9DeviceEx::UpdateTextureFromBuffer(
+     D3D9CommonTexture* pDestTexture,
+     D3D9CommonTexture* pSrcTexture,
+     UINT DestSubresource,
+@@ -5358,26 +5490,58 @@ namespace dxvk {
+       VkDeviceSize dirtySize = extentBlockCount.width * extentBlockCount.height * extentBlockCount.depth * formatInfo->elementSize;
+       D3D9BufferSlice slice = AllocStagingBuffer(dirtySize);
+       const void* srcData = reinterpret_cast<const uint8_t*>(mapPtr) + copySrcOffset;
+-      util::packImageData(
+-        slice.mapPtr, srcData, extentBlockCount, formatInfo->elementSize,
+-        pitch, pitch * srcTexLevelExtentBlockCount.height);
+-
+       VkFormat packedDSFormat = GetPackedDepthStencilFormat(pDestTexture->Desc()->Format);
+ 
+-      EmitCs([
+-        cSrcSlice       = slice.slice,
+-        cDstImage       = image,
+-        cDstLayers      = dstLayers,
+-        cDstLevelExtent = alignedExtent,
+-        cOffset         = alignedDestOffset,
+-        cPackedDSFormat = packedDSFormat
+-      ] (DxvkContext* ctx) {
+-        ctx->copyBufferToImage(
+-          cDstImage,  cDstLayers,
+-          cOffset, cDstLevelExtent,
+-          cSrcSlice.buffer(), cSrcSlice.offset(),
+-          0, 0, cPackedDSFormat);
+-      });
++      auto upload = [&](const D3D9BufferSlice& staging, const void* data,
++                        VkExtent3D blocks, VkExtent3D extent, VkOffset3D offset) {
++        util::packImageData(staging.mapPtr, data, blocks, formatInfo->elementSize,
++          pitch, pitch * srcTexLevelExtentBlockCount.height);
++
++        EmitCs([
++          cSrcSlice       = staging.slice,
++          cDstImage       = image,
++          cDstLayers      = dstLayers,
++          cDstLevelExtent = extent,
++          cOffset         = offset,
++          cPackedDSFormat = packedDSFormat
++        ] (DxvkContext* ctx) {
++          ctx->copyBufferToImage(
++            cDstImage, cDstLayers, cOffset, cDstLevelExtent,
++            cSrcSlice.buffer(), cSrcSlice.offset(), 0, 0, cPackedDSFormat);
++        });
++      };
++
++      if (likely(slice.mapPtr)) {
++        upload(slice, srcData, extentBlockCount, alignedExtent, alignedDestOffset);
++      } else {
++        // A large 2D color upload can use ordinary pooled staging slices.
++        // Split on texel-block boundaries so compressed textures work too.
++        constexpr VkDeviceSize tileSize = StagingBufferSize / 4u;
++        const VkDeviceSize rowSize = VkDeviceSize(extentBlockCount.width) * formatInfo->elementSize;
++        const uint32_t rowsPerTile = rowSize ? uint32_t(tileSize / rowSize) : 0u;
++        if (m_dxvkDevice->getDeviceStatus() != VK_SUCCESS || dstLayers.aspectMask != VK_IMAGE_ASPECT_COLOR_BIT
++         || extentBlockCount.depth != 1 || !rowsPerTile || rowsPerTile >= extentBlockCount.height) {
++          UnmapTextures();
++          return D3DERR_OUTOFVIDEOMEMORY;
++        }
++
++        Logger::warn("D3D9: Uploading texture in staging tiles after allocation failure");
++        for (uint32_t row = 0; row < extentBlockCount.height; row += rowsPerTile) {
++          ThrottleAllocation();
++          const uint32_t rows = std::min(rowsPerTile, extentBlockCount.height - row);
++          const uint32_t y = row * formatInfo->blockSize.height;
++          D3D9BufferSlice tile = AllocStagingBuffer(rows * rowSize);
++          if (!tile.mapPtr) {
++            UnmapTextures();
++            return D3DERR_OUTOFVIDEOMEMORY;
++          }
++
++          VkExtent3D blocks = { extentBlockCount.width, rows, 1 };
++          VkExtent3D extent = { alignedExtent.width, std::min(rows * formatInfo->blockSize.height, alignedExtent.height - y), 1 };
++          VkOffset3D offset = { alignedDestOffset.x, alignedDestOffset.y + int32_t(y), alignedDestOffset.z };
++          upload(tile, reinterpret_cast<const uint8_t*>(srcData) + row * pitch, blocks, extent, offset);
++        }
++      }
+ 
+       TrackTextureMappingBufferSequenceNumber(pSrcTexture, SrcSubresource);
+     }
+@@ -5394,7 +5558,8 @@ namespace dxvk {
+ 
+       if (unlikely(srcTexLevelExtent != dstTexLevelExtent)) {
+         Logger::err("Different extents are not supported with the texture converter.");
+-        return;
++        UnmapTextures();
++        return D3DERR_INVALIDCALL;
+       }
+ 
+       uint32_t formatElementSize = formatInfo->elementSize;
+@@ -5408,6 +5573,10 @@ namespace dxvk {
+ 
+       // the converter can not handle the 4 aligned pitch so we always repack into a staging buffer
+       D3D9BufferSlice slice = AllocStagingBuffer(pSrcTexture->GetMipSize(SrcSubresource));
++      if (!slice.mapPtr) {
++        UnmapTextures();
++        return D3DERR_OUTOFVIDEOMEMORY;
++      }
+       VkDeviceSize pitch = align(srcBlockCount.width * formatElementSize, 4);
+ 
+       const DxvkFormatInfo* convertedFormatInfo = lookupFormatInfo(convertFormat.Format);
+@@ -5431,13 +5600,14 @@ namespace dxvk {
+     }
+     UnmapTextures();
+     ConsiderFlush(GpuFlushType::ImplicitWeakHint);
++    return D3D_OK;
+   }
+ 
+ 
+-  void D3D9DeviceEx::EmitGenerateMips(
++  bool D3D9DeviceEx::EmitGenerateMips(
+     D3D9CommonTexture* pResource) {
+-    if (pResource->IsManaged())
+-      UploadManagedTexture(pResource);
++    if (pResource->IsManaged() && !UploadManagedTexture(pResource))
++      return false;
+ 
+     EmitCs([
+       cImageView = pResource->GetSampleView(false),
+@@ -5445,6 +5615,7 @@ namespace dxvk {
+     ] (DxvkContext* ctx) {
+       ctx->generateMipmaps(cImageView, DecodeFilter(cFilter));
+     });
++    return true;
+   }
+ 
+ 
+@@ -5606,6 +5777,9 @@ namespace dxvk {
+     D3D9Range& range = pResource->DirtyRange();
+ 
+     D3D9BufferSlice slice = AllocStagingBuffer(range.max - range.min);
++    if (!slice.mapPtr)
++      return D3DERR_OUTOFVIDEOMEMORY;
++
+     void* srcData = reinterpret_cast<uint8_t*>(srcSlice->mapPtr()) + range.min;
+     memcpy(slice.mapPtr, srcData, range.max - range.min);
+ 
+@@ -5655,9 +5829,7 @@ namespace dxvk {
+     if (pResource->Desc()->Pool != D3DPOOL_DEFAULT || m_d3d9Options.forceDrawTimeBufferUpload)
+       return D3D_OK;
+ 
+-    FlushBuffer(pResource);
+-
+-    return D3D_OK;
++    return FlushBuffer(pResource);
+   }
+ 
+ 
+@@ -6488,25 +6660,33 @@ namespace dxvk {
+   }
+ 
+ 
+-  void D3D9DeviceEx::UploadManagedTexture(D3D9CommonTexture* pResource) {
++  bool D3D9DeviceEx::UploadManagedTexture(D3D9CommonTexture* pResource) {
+     for (uint32_t subresource = 0; subresource < pResource->CountSubresources(); subresource++) {
+       if (!pResource->NeedsUpload(subresource))
+         continue;
+ 
+-      this->FlushImage(pResource, subresource);
++      if (FAILED(FlushImage(pResource, subresource)))
++        return false;
++
++      pResource->SetNeedsUpload(subresource, false);
+     }
+ 
+     pResource->ClearDirtyBoxes();
+-    pResource->ClearNeedsUpload();
++    return true;
+   }
+ 
+ 
+   void D3D9DeviceEx::UploadManagedTextures(uint32_t mask) {
+     // Guaranteed to not be nullptr...
+-    for (uint32_t texIdx : bit::BitMask(mask))
+-      UploadManagedTexture(GetCommonTexture(m_state.textures[texIdx]));
+-
+-    m_textureSlotTracking.needsUpload &= ~mask;
++    for (uint32_t texIdx : bit::BitMask(mask)) {
++      auto* texture = GetCommonTexture(m_state.textures[texIdx]);
++      const auto dirtyBytes = texture->AuditDirtyBytes();
++      const bool submitted = UploadManagedTexture(texture);
++      if (submitted)
++        m_textureSlotTracking.needsUpload &= ~(1u << texIdx);
++      if (dirtyBytes)
++        texture->AuditTransfer(false, dirtyBytes, submitted);
++    }
+   }
+ 
+ 
+@@ -6516,14 +6696,14 @@ namespace dxvk {
+       auto texInfo = GetCommonTexture(m_state.textures[texIdx]);
+ 
+       if (likely(texInfo->NeedsMipGen())) {
+-        this->EmitGenerateMips(texInfo);
++        if (!EmitGenerateMips(texInfo))
++          continue;
+         if (likely(!IsTextureBoundAsAttachment(texInfo))) {
+           texInfo->SetNeedsMipGen(false);
+         }
+       }
++      m_textureSlotTracking.needsMipGen &= ~(1u << texIdx);
+     }
+-
+-    m_textureSlotTracking.needsMipGen &= ~mask;
+   }
+ 
+ 
+@@ -7375,15 +7555,23 @@ namespace dxvk {
+       const uint32_t buffersToUpload = m_vbSlotTracking.needsUpload & usedBuffersMask;
+       for (uint32_t bufferIdx : bit::BitMask(buffersToUpload)) {
+         auto* vbo = GetCommonBuffer(m_state.vertexBuffers[bufferIdx].vertexBuffer);
+-        if (likely(vbo != nullptr && vbo->NeedsUpload()))
+-          FlushBuffer(vbo);
++        if (!vbo || !vbo->NeedsUpload() || SUCCEEDED(FlushBuffer(vbo)))
++          m_vbSlotTracking.needsUpload &= ~(1u << bufferIdx);
+       }
+-      m_vbSlotTracking.needsUpload &= ~buffersToUpload;
+     }
+ 
+     const uint32_t usedSamplerMask = PSShaderMasks().samplerMask | VSShaderMasks().samplerMask;
+     const uint32_t usedTextureMask = m_textureSlotTracking.bound & usedSamplerMask;
+ 
++    if (unlikely(m_textureAudit)) {
++      for (uint32_t sampler : bit::BitMask(usedTextureMask)) {
++        const auto texture = GetCommonTexture(m_state.textures[sampler])->AuditSample(
++          m_textureAuditFrame, m_textureAuditFrames);
++        if (texture)
++          m_frameTextures.push_back(texture);
++      }
++    }
++
+     const uint32_t texturesToUpload = m_textureSlotTracking.needsUpload & usedTextureMask;
+     if (unlikely(texturesToUpload != 0))
+       UploadManagedTextures(texturesToUpload);
+@@ -9061,7 +9249,7 @@ namespace dxvk {
+     // Will only be called inside the device lock
+ 
+ #ifdef DXVK_USE_UNMAPPABLE_MEMORY
+-    uint32_t mappedMemory = m_memoryAllocator.getStats().memoryMapped;
++    const uint64_t mappedMemory = GetTextureMemoryStats().memoryMapped;
+ 
+     if (likely(mappedMemory < uint32_t(m_d3d9Options.textureMemory)))
+       return;
+@@ -9069,7 +9257,7 @@ namespace dxvk {
+     uint32_t threshold = (m_d3d9Options.textureMemory / 4) * 3;
+ 
+     auto iter = m_mappedTextures.leastRecentlyUsedIter();
+-    while (m_memoryAllocator.getStats().memoryMapped >= threshold && iter != m_mappedTextures.leastRecentlyUsedEndIter()) {
++    while (GetTextureMemoryStats().memoryMapped >= threshold && iter != m_mappedTextures.leastRecentlyUsedEndIter()) {
+       if (unlikely((*iter)->IsAnySubresourceLocked() != 0)) {
+         iter++;
+         continue;
+diff --git a/src/d3d9/d3d9_device.h b/src/d3d9/d3d9_device.h
+index 83d72c2..4318c9c 100644
+--- a/src/d3d9/d3d9_device.h
++++ b/src/d3d9/d3d9_device.h
+@@ -869,7 +869,7 @@ namespace dxvk {
+      * \brief Copies the given part of a texture from the local system memory copy of the source texture
+      * to the image of the destination texture.
+      */
+-    void UpdateTextureFromBuffer(
++    HRESULT UpdateTextureFromBuffer(
+             D3D9CommonTexture*      pDestTexture,
+             D3D9CommonTexture*      pSrcTexture,
+             UINT                    DestSubresource,
+@@ -878,7 +878,7 @@ namespace dxvk {
+             VkExtent3D              SrcExtent,
+             VkOffset3D              DestOffset);
+ 
+-    void EmitGenerateMips(
++    bool EmitGenerateMips(
+             D3D9CommonTexture* pResource);
+ 
+     HRESULT LockBuffer(
+@@ -942,7 +942,11 @@ namespace dxvk {
+ 
+     void UpdateActiveFetch4(uint32_t stateSampler);
+ 
+-    void UploadManagedTexture(D3D9CommonTexture* pResource);
++    bool UploadManagedTexture(D3D9CommonTexture* pResource);
++
++    bool TextureAuditEnabled() const { return m_textureAudit; }
++
++    void TraceMemory(const char* site, bool force = false);
+ 
+     void UploadManagedTextures(uint32_t mask);
+ 
+@@ -1103,10 +1107,27 @@ namespace dxvk {
+     /**
+      * \brief Returns the allocator used for unmappable system memory texture data
+      */
+-    MemoryFilePool* GetAllocator() {
++    MemoryFilePool* GetAllocator(bool managedTexture = false) {
++#ifdef DXVK_USE_UNMAPPABLE_MEMORY
++      if (managedTexture && m_textureAllocator.fileBackingRequested())
++        return &m_textureAllocator;
++#endif
+       return &m_memoryAllocator;
+     }
+ 
++    DxvkMemoryFileStats GetTextureMemoryStats() const {
++      auto stats = m_memoryAllocator.getStats();
++#ifdef DXVK_USE_UNMAPPABLE_MEMORY
++      if (m_textureAllocator.fileBackingRequested()) {
++        const auto disk = m_textureAllocator.getStats();
++        stats.memoryAllocated += disk.memoryAllocated;
++        stats.memoryUsed += disk.memoryUsed;
++        stats.memoryMapped += disk.memoryMapped;
++      }
++#endif
++      return stats;
++    }
++
+     /**
+      * \brief Gets the pointer of the system memory copy of the texture
+      *
+@@ -1567,6 +1588,9 @@ namespace dxvk {
+     Rc<DxvkDevice>                  m_dxvkDevice;
+ 
+     MemoryFilePool                  m_memoryAllocator;
++#ifdef DXVK_USE_UNMAPPABLE_MEMORY
++    MemoryFilePool                  m_textureAllocator;
++#endif
+ 
+     // Second memory allocator used for D3D9 shader bytecode.
+     // Most games never access the stored bytecode, so putting that
+@@ -1592,6 +1616,12 @@ namespace dxvk {
+     void*                           m_upBufferMapPtr  = nullptr;
+ 
+     DxvkStagingBuffer               m_stagingBuffer;
++    const bool                      m_textureAuditFrames;
++    const bool                      m_textureAudit;
++    uint64_t                        m_textureAuditFrame = 0;
++    std::vector<uint64_t>           m_frameTextures;
++    const bool                      m_memoryTrace;
++    std::atomic<uint64_t>           m_nextMemoryTrace = { 0u };
+     Rc<sync::Fence>                 m_stagingBufferFence;
+     VkDeviceSize                    m_stagingMemorySignaled = 0ull;
+ 
+diff --git a/src/d3d9/d3d9_hud.cpp b/src/d3d9/d3d9_hud.cpp
+index ef4e8e9..c64128c 100644
+--- a/src/d3d9/d3d9_hud.cpp
++++ b/src/d3d9/d3d9_hud.cpp
+@@ -9,7 +9,7 @@ namespace dxvk::hud {
+ 
+ 
+   void HudTextureMemory::update(dxvk::high_resolution_clock::time_point time) {
+-    auto stats = m_device->GetAllocator()->getStats();
++    auto stats = m_device->GetTextureMemoryStats();
+ 
+     m_maxAllocated = std::max(m_maxAllocated, stats.memoryAllocated);
+     m_maxUsed = std::max(m_maxUsed, stats.memoryUsed);
+diff --git a/src/d3d9/d3d9_texture.h b/src/d3d9/d3d9_texture.h
+index aefd313..b5173fa 100644
+--- a/src/d3d9/d3d9_texture.h
++++ b/src/d3d9/d3d9_texture.h
+@@ -100,8 +100,8 @@ namespace dxvk {
+ 
+       auto lock = this->m_parent->LockDevice();
+ 
+-      this->m_parent->MarkTextureMipsUnDirty(&m_texture);
+-      this->m_parent->EmitGenerateMips(&m_texture);
++      if (this->m_parent->EmitGenerateMips(&m_texture))
++        this->m_parent->MarkTextureMipsUnDirty(&m_texture);
+     }
+ 
+     void STDMETHODCALLTYPE PreLoad() final {
+diff --git a/src/dxvk/dxvk_buffer.cpp b/src/dxvk/dxvk_buffer.cpp
+index 907b318..19a60c4 100644
+--- a/src/dxvk/dxvk_buffer.cpp
++++ b/src/dxvk/dxvk_buffer.cpp
+@@ -10,7 +10,8 @@ namespace dxvk {
+           DxvkDevice*           device,
+     const DxvkBufferCreateInfo& createInfo,
+           DxvkMemoryAllocator&  allocator,
+-          VkMemoryPropertyFlags memFlags)
++          VkMemoryPropertyFlags memFlags,
++          bool                  deferStorage)
+   : DxvkPagedResource(allocator),
+     m_vkd           (device->vkd()),
+     m_properties    (memFlags),
+@@ -31,7 +32,8 @@ namespace dxvk {
+     m_info.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+ 
+     // Create and assign actual buffer resource
+-    assignStorage(allocateStorage());
++    if (!deferStorage)
++      assignStorage(allocateStorage());
+   }
+ 
+ 
+diff --git a/src/dxvk/dxvk_buffer.h b/src/dxvk/dxvk_buffer.h
+index 003fb74..b365be0 100644
+--- a/src/dxvk/dxvk_buffer.h
++++ b/src/dxvk/dxvk_buffer.h
+@@ -143,7 +143,8 @@ namespace dxvk {
+             DxvkDevice*           device,
+       const DxvkBufferCreateInfo& createInfo,
+             DxvkMemoryAllocator&  memAlloc,
+-            VkMemoryPropertyFlags memFlags);
++            VkMemoryPropertyFlags memFlags,
++            bool                  deferStorage = false);
+ 
+     DxvkBuffer(
+             DxvkDevice*           device,
+diff --git a/src/dxvk/dxvk_device.cpp b/src/dxvk/dxvk_device.cpp
+index 0221825..187dd85 100644
+--- a/src/dxvk/dxvk_device.cpp
++++ b/src/dxvk/dxvk_device.cpp
+@@ -223,6 +223,19 @@ namespace dxvk {
+           VkMemoryPropertyFlags memoryType) {
+     return new DxvkBuffer(this, createInfo, m_objects.memoryManager(), memoryType);
+   }
++
++
++  Rc<DxvkBuffer> DxvkDevice::tryCreateBuffer(
++    const DxvkBufferCreateInfo& createInfo,
++          VkMemoryPropertyFlags memoryType) {
++    Rc<DxvkBuffer> buffer = new DxvkBuffer(this, createInfo, m_objects.memoryManager(), memoryType, true);
++    auto storage = buffer->allocateStorage();
++    if (!storage)
++      return nullptr;
++
++    buffer->assignStorage(std::move(storage));
++    return buffer;
++  }
+   
+   
+   Rc<DxvkImage> DxvkDevice::createImage(
+diff --git a/src/dxvk/dxvk_device.h b/src/dxvk/dxvk_device.h
+index 7fb070d..5f8a3b1 100644
+--- a/src/dxvk/dxvk_device.h
++++ b/src/dxvk/dxvk_device.h
+@@ -422,6 +422,11 @@ namespace dxvk {
+       const DxvkBufferCreateInfo& createInfo,
+             VkMemoryPropertyFlags memoryType);
+ 
++    // Leaves no buffer object or allocator registration behind on failure.
++    Rc<DxvkBuffer> tryCreateBuffer(
++      const DxvkBufferCreateInfo& createInfo,
++            VkMemoryPropertyFlags memoryType);
++
+     /**
+      * \brief Creates an image object
+      * 
+diff --git a/src/dxvk/dxvk_staging.cpp b/src/dxvk/dxvk_staging.cpp
+index 1047ab7..4ed535b 100644
+--- a/src/dxvk/dxvk_staging.cpp
++++ b/src/dxvk/dxvk_staging.cpp
+@@ -16,7 +16,7 @@ namespace dxvk {
+   }
+ 
+ 
+-  DxvkBufferSlice DxvkStagingBuffer::alloc(VkDeviceSize size) {
++  DxvkBufferSlice DxvkStagingBuffer::alloc(VkDeviceSize size, bool allowFailure) {
+     DxvkBufferCreateInfo info;
+     info.size   = size;
+     info.usage  = VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+@@ -29,12 +29,19 @@ namespace dxvk {
+                 | VK_ACCESS_SHADER_READ_BIT;
+     info.debugName = "Staging buffer";
+ 
++    constexpr VkMemoryPropertyFlags properties = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
++    auto createBuffer = [&] {
++      return allowFailure ? m_device->tryCreateBuffer(info, properties) : m_device->createBuffer(info, properties);
++    };
+     VkDeviceSize alignedSize = dxvk::align(size, 256u);
+-    m_allocationCounter += alignedSize;
+ 
+     if (2 * alignedSize > m_size) {
+-      return DxvkBufferSlice(m_device->createBuffer(info,
+-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT));
++      auto buffer = createBuffer();
++      if (!buffer)
++        return { };
++
++      m_allocationCounter += alignedSize;
++      return DxvkBufferSlice(std::move(buffer));
+     }
+ 
+     if (m_offset + alignedSize > m_size || m_buffer == nullptr) {
+@@ -43,13 +50,16 @@ namespace dxvk {
+       // Free resources first if possible, in some rare
+       // situations this may help avoid a memory allocation.
+       m_buffer = nullptr;
+-      m_buffer = m_device->createBuffer(info,
+-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
++      m_buffer = createBuffer();
++      if (!m_buffer)
++        return { };
++
+       m_offset = 0;
+     }
+ 
+     DxvkBufferSlice slice(m_buffer, m_offset, size);
+     m_offset += alignedSize;
++    m_allocationCounter += alignedSize;
+     return slice;
+   }
+ 
+diff --git a/src/dxvk/dxvk_staging.h b/src/dxvk/dxvk_staging.h
+index 59bb464..2358238 100644
+--- a/src/dxvk/dxvk_staging.h
++++ b/src/dxvk/dxvk_staging.h
+@@ -52,9 +52,10 @@ namespace dxvk {
+      * Tries to suballocate from existing buffer,
+      * or creates a new buffer if necessary.
+      * \param [in] size Number of bytes to allocate
++     * \param [in] allowFailure Return an empty slice on allocation failure
+      * \returns Allocated slice
+      */
+-    DxvkBufferSlice alloc(VkDeviceSize size);
++    DxvkBufferSlice alloc(VkDeviceSize size, bool allowFailure = false);
+ 
+     /**
+      * \brief Resets staging buffer and allocator
+diff --git a/src/util/sync/sync_signal.h b/src/util/sync/sync_signal.h
+index e463610..07dc1e2 100644
+--- a/src/util/sync/sync_signal.h
++++ b/src/util/sync/sync_signal.h
+@@ -116,6 +116,13 @@ namespace dxvk::sync {
+       });
+     }
+ 
++    bool waitFor(uint64_t target, std::chrono::milliseconds timeout) {
++      std::unique_lock<dxvk::mutex> lock(m_mutex);
++      return m_cond.wait_for(lock, timeout, [this, target] {
++        return target <= value();
++      });
++    }
++
+   private:
+ 
+     std::atomic<uint64_t>    m_value;
+diff --git a/src/util/util_unmap.cpp b/src/util/util_unmap.cpp
+index 40678d4..ea4acdd 100644
+--- a/src/util/util_unmap.cpp
++++ b/src/util/util_unmap.cpp
+@@ -9,8 +9,8 @@
+ namespace dxvk {
+ 
+ #ifdef DXVK_USE_UNMAPPABLE_MEMORY
+-  MemoryFile::MemoryFile(size_t size) {
+-    create(size);
++  MemoryFile::MemoryFile(size_t size, const std::wstring& directory) {
++    create(size, directory);
+   }
+ 
+ 
+@@ -62,26 +62,65 @@ namespace dxvk {
+ 
+ 
+   void MemoryFile::destroy() {
+-    if (!m_data.size)
+-      return;
+-
+-    CloseHandle(m_data.mapping);
++    if (m_data.mapping)
++      CloseHandle(m_data.mapping);
++    if (m_data.file != INVALID_HANDLE_VALUE)
++      CloseHandle(m_data.file);
+   }
+ 
+ 
+-  void MemoryFile::create(size_t size) {
+-    m_data.mapping = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE | SEC_COMMIT, 0, size, nullptr);
+-    m_data.size = size;
++  void MemoryFile::create(size_t size, const std::wstring& directory) {
++    if (!directory.empty()) {
++      const DWORD error = createFileMapping(size, directory);
++      if (error == ERROR_SUCCESS) {
++        static std::atomic_flag logged;
++        if (!logged.test_and_set())
++          Logger::info("MML_TEXTURE_CACHE: using disk-backed managed texture storage.");
++      } else {
++        static std::atomic_flag logged;
++        if (!logged.test_and_set())
++          Logger::warn(str::format("MML_TEXTURE_CACHE: disk allocation failed (", error, "); using paging-file storage."));
++      }
++    }
+ 
++    if (!m_data.mapping)
++      m_data.mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE | SEC_COMMIT, 0, size, nullptr);
+     if (!m_data.mapping)
+       throw DxvkError("Failed to create file mapping.");
++
++    m_data.size = size;
+   }
+ 
+ 
++  DWORD MemoryFile::createFileMapping(size_t size, const std::wstring& directory) {
++    static std::atomic<uint64_t> nextFile = 0u;
++    const auto name = directory + L"\\texture-" + std::to_wstring(GetCurrentProcessId())
++      + L"-" + std::to_wstring(nextFile.fetch_add(1, std::memory_order_relaxed)) + L".bin";
++    HANDLE file = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
++      CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
++    if (file == INVALID_HANDLE_VALUE)
++      return GetLastError();
++
++    // Reserve disk space before publishing the mapping, so a full volume can
++    // fall back before the texture is written through a mapped view.
++    FILE_ALLOCATION_INFO allocation = {};
++    allocation.AllocationSize.QuadPart = size;
++    if (SetFileInformationByHandle(file, FileAllocationInfo, &allocation, sizeof(allocation))) {
++      m_data.mapping = CreateFileMappingW(file, nullptr, PAGE_READWRITE, 0, size, nullptr);
++      if (m_data.mapping) {
++        m_data.file = file;
++        return ERROR_SUCCESS;
++      }
++    }
++
++    const DWORD error = GetLastError();
++    CloseHandle(file);
++    return error;
++  }
+ 
+ 
+-  MemoryFilePool::MemoryFilePool()
+-  : m_poolAllocator(m_pageAllocator) {
++  MemoryFilePool::MemoryFilePool(std::wstring directory)
++  : m_poolAllocator(m_pageAllocator), m_directory(std::move(directory)) {
+ 
+   }
+ 
+@@ -127,7 +166,7 @@ namespace dxvk {
+       allocInfo.address = address;
+       allocInfo.size = size;
+     } else {
+-      allocInfo.file = MemoryFile(size);
++      allocInfo.file = MemoryFile(size, m_directory);
+       allocInfo.size = size;
+ 
+       m_memoryAllocated += size;
+@@ -169,9 +208,7 @@ namespace dxvk {
+ 
+     auto& allocInfo = m_allocations.at(allocation);
+ 
+-    if (!(allocInfo.mapCount++)) {
+-      m_memoryMapped += allocInfo.size;
+-
++    if (!allocInfo.mapCount) {
+       if (allocInfo.file) {
+         // Map entire file if the allocation owns it
+         allocInfo.mapPtr = allocInfo.file.map(0u, allocInfo.size);
+@@ -192,18 +229,29 @@ namespace dxvk {
+ 
+           auto& page = chunk.pages.at(pageLo);
+ 
+-          if (!(page.mapCount++))
++          if (!page.mapCount)
+             page.mapPtr = chunk.file.map(chunkOffset - pageOffset, pageSize);
+ 
++          if (!page.mapPtr)
++            return nullptr;
++
++          page.mapCount++;
+           allocInfo.mapPtr = reinterpret_cast<char*>(page.mapPtr) + pageOffset;
+         } else {
+           // We're straddling multiple pages, map them all and offset the base address
+           auto mapPtr = chunk.file.map(pageLo * pageSize, (pageHi - pageLo + 1u) * pageSize);
+-          allocInfo.mapPtr = reinterpret_cast<char*>(mapPtr) + pageOffset;
++          if (mapPtr)
++            allocInfo.mapPtr = reinterpret_cast<char*>(mapPtr) + pageOffset;
+         }
+       }
++
++      if (!allocInfo.mapPtr)
++        return nullptr;
++
++      m_memoryMapped += allocInfo.size;
+     }
+ 
++    allocInfo.mapCount++;
+     return allocInfo.mapPtr;
+   }
+ 
+@@ -255,13 +303,14 @@ namespace dxvk {
+     while (chunkSize < minSize)
+       chunkSize <<= 1u;
+ 
++    MemoryFile file(chunkSize, m_directory);
+     auto chunkIndex = m_pageAllocator.addChunk(chunkSize);
+ 
+     if (chunkIndex >= m_chunks.size())
+       m_chunks.resize(chunkIndex + 1u);
+ 
+     auto& chunk = m_chunks.at(chunkIndex);
+-    chunk.file = MemoryFile(chunkSize);
++    chunk.file = std::move(file);
+     chunk.size = chunkSize;
+ 
+     m_memoryAllocated += chunk.size;
+diff --git a/src/util/util_unmap.h b/src/util/util_unmap.h
+index fc20fcd..6c7712b 100644
+--- a/src/util/util_unmap.h
++++ b/src/util/util_unmap.h
+@@ -3,6 +3,7 @@
+ #include <atomic>
+ #include <cstddef>
+ #include <cstdint>
++#include <string>
+ #include <utility>
+ 
+ #include "../dxvk/dxvk_allocator.h"
+@@ -38,7 +39,7 @@ namespace dxvk {
+ 
+     MemoryFile() = default;
+ 
+-    MemoryFile(size_t size);
++    MemoryFile(size_t size, const std::wstring& directory);
+ 
+     MemoryFile(MemoryFile&& other);
+     MemoryFile& operator = (MemoryFile&& other);
+@@ -83,7 +84,8 @@ namespace dxvk {
+       size_t size = 0u;
+ 
+       #ifdef DXVK_USE_UNMAPPABLE_MEMORY
+-      HANDLE mapping = INVALID_HANDLE_VALUE;
++      HANDLE mapping = nullptr;
++      HANDLE file = INVALID_HANDLE_VALUE;
+       #else
+       void* memory = nullptr;
+       #endif
+@@ -93,7 +95,9 @@ namespace dxvk {
+ 
+     void destroy();
+ 
+-    void create(size_t size);
++    void create(size_t size, const std::wstring& directory);
++
++    DWORD createFileMapping(size_t size, const std::wstring& directory);
+ 
+   };
+ 
+@@ -107,7 +111,7 @@ namespace dxvk {
+     static constexpr size_t DefaultChunkSize = 16ull << 20u;
+   public:
+ 
+-    MemoryFilePool();
++    explicit MemoryFilePool(std::wstring directory = {});
+ 
+     ~MemoryFilePool();
+ 
+@@ -161,6 +165,10 @@ namespace dxvk {
+       return result;
+     }
+ 
++    bool fileBackingRequested() const {
++      return !m_directory.empty();
++    }
++
+   private:
+ 
+     struct PageInfo {
+@@ -187,6 +195,7 @@ namespace dxvk {
+ 
+     DxvkPageAllocator m_pageAllocator;
+     DxvkPoolAllocator m_poolAllocator;
++    std::wstring m_directory;
+ 
+     std::atomic<uint64_t> m_memoryAllocated = { 0u };
+     std::atomic<uint64_t> m_memoryUsed = { 0u };

@@ -43,6 +43,10 @@ text. The loader forwards the formatted messages as `SCRIPT_DEBUG_TEXT` events, 
 `data.name` in `events.since`. The queue holds up to 256 messages per mission tick. Developer Tools
 can show the eight most recent messages on screen while the mission runs.
 
+When Mafia Script Extension (`MSE.asi`) is present, the loader leaves the
+script decoder hooks to MSE. The loader's `debug_text` extension and its
+`SCRIPT_DEBUG_TEXT` events are unavailable in that configuration.
+
 The common things need no program: see "The world without a program" below (`spawn`, `teleport`, `give`).
 
 ## The world without a program

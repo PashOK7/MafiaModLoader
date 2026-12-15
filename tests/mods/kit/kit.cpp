@@ -541,7 +541,7 @@ int PedestrianHandover(const char *json, MmlReply *reply, void *) {
 }
 
 // Advance a real traffic dodge in isolation, then put a native car in its already travelled path.
-int PedestrianDodge(const char *json, MmlReply *reply, void *) {
+int PedestrianDodge(const char *json, MmlReply *reply, void *getUpFixture) {
     if (!game::g_exe && !game::Detect(H->module_base("LS3DF.dll"))) {
         H->reply_error(reply, "no native game"); return 1;
     }
@@ -559,20 +559,28 @@ int PedestrianDodge(const char *json, MmlReply *reply, void *) {
     using TickFn = void(__thiscall *)(void *, int);
     const auto tick = reinterpret_cast<TickFn>(tickAddress);
     auto &pos = game::at<V3>(ped, 0x10);
-    const V3 origin = pos;
-    game::at<int>(ped, 0x164) = 0x143;
-    reinterpret_cast<void(__thiscall *)(void *)>(game::Exe().pedAnimStart)(ped);
-    const float travelled = ahead ? 1.65f : 2.05f;
+    const bool getUp = getUpFixture != nullptr;
+    const V3 origin = getUp ? game::at<V3>(ped, 0x34) : pos;
+    const int clip = getUp ? game::at<int>(ped, 0x160) : 0x143;
+    if (getUp && clip != 111 && clip != 338) {
+        H->reply_error(reply, "requires a pedestrian in a native get-up"); return 1;
+    }
+    if (!getUp) {
+        game::at<int>(ped, 0x164) = clip;
+        reinterpret_cast<void(__thiscall *)(void *)>(game::Exe().pedAnimStart)(ped);
+    }
+    const float travelled = getUp ? .34f : ahead ? 1.65f : 2.05f;
+    const int limitMs = getUp ? 1800 : 1200;
     int elapsed = 0;
-    for (; elapsed < 1200 && Len(pos - origin) < travelled && game::at<int>(ped, 0x160) == 0x143; elapsed += 16)
+    for (; elapsed < limitMs && Len(pos - origin) < travelled && game::at<int>(ped, 0x160) == clip; elapsed += 16)
         tick(ped, 16);
     const V3 before = pos;
-    if (Len(before - origin) < travelled || game::at<int>(ped, 0x160) != 0x143) {
+    if (Len(before - origin) < travelled || game::at<int>(ped, 0x160) != clip) {
         H->reply_append(reply, "{\"eligible\":false}", static_cast<size_t>(-1));
         return 0;
     }
     const V3 along = Norm({before.x - origin.x, 0, before.z - origin.z}, {1, 0, 0});
-    const V3 barrier = ahead ? before + along * 1.49f : origin + along * 1.1f;
+    const V3 barrier = ahead ? before + along * 1.49f : origin + along * (getUp ? .15f : 1.1f);
     const MmlVec3 at{barrier.x, barrier.y + .15f, barrier.z};
     const MmlVec3 dir{-along.z, 0, along.x};
     void *car = ahead || behind ? H->actor_spawn(M, MML_ACTOR_CAR, "Bolt-Thrower", &at, &dir) : nullptr;
@@ -582,9 +590,32 @@ int PedestrianDodge(const char *json, MmlReply *reply, void *) {
     const V3 start = (ahead ? before : origin) + V3{0, .6f, 0};
     const V3 delta = ahead ? along * .6f : before - origin;
     V3 hit{}, normal{};
+    const auto carHit = [&](const void *shape) {
+        return shape && *static_cast<const uint8_t *>(shape) == 0x40 &&
+            game::at<void *>(const_cast<void *>(shape), 0x44) == car;
+    };
     const void *shape = sweep(&start, &delta, .5f, &hit, &normal, 2, 0);
-    const unsigned shapeKind = shape ? *static_cast<const uint8_t *>(shape) : 0;
-    const bool hitCar = shapeKind == 0x40 && game::at<void *>(const_cast<void *>(shape), 0x44) == car;
+    bool hitCar = carHit(shape);
+    if (getUp && behind) {
+        const V3 sweptEnd = before + V3{0, .6f, 0};
+        const V3 nextStep = along * .055f;
+        const V3 side{dir.x, 0, dir.z};
+        const V3 diagonal = Norm(along + side);
+        const MmlVec3 angled{diagonal.x, 0, diagonal.z};
+        hitCar = false;
+        for (float lateral : {-2.6f, -2.35f, -2.1f, 2.1f, 2.35f, 2.6f}) {
+            for (float longitudinal : {-1.3f, -1.05f, -.8f, -.55f, -.3f, -.05f, .2f}) {
+                const V3 trial = origin + along * longitudinal + side * lateral;
+                const MmlVec3 placement{trial.x, at.y, trial.z};
+                if (!H->actor_teleport(M, car, &placement, &angled)) continue;
+                V3 nextHit{}, nextNormal{};
+                hitCar = carHit(sweep(&start, &delta, .5f, &hit, &normal, 2, 0)) &&
+                    !carHit(sweep(&sweptEnd, &nextStep, .5f, &nextHit, &nextNormal, 2, 0));
+                if (hitCar) break;
+            }
+            if (hitCar) break;
+        }
+    }
     for (int i = 0; i < (ahead ? 6 : 1); ++i) tick(ped, 16);
     const V3 after = pos;
     const float *root = game::WorldMatrix(game::at<void *>(ped, 0x40));
@@ -595,7 +626,7 @@ int PedestrianDodge(const char *json, MmlReply *reply, void *) {
              "{\"eligible\":true,\"elapsed\":%d,\"animation\":%d,\"travel\":%.5f,\"advance\":%.5f,\"step\":%.5f,\"model_error\":%.5f,"
              "\"hit_car\":%s,\"stop\":%.5f,\"origin\":[%.5f,%.5f,%.5f],\"before\":[%.5f,%.5f,%.5f],\"after\":[%.5f,%.5f,%.5f]}",
              elapsed, game::at<int>(ped, 0x160), Len(before - origin), Dot(after - before, along), Len(after - before),
-             Len(model - after), hitCar ? "true" : "false", shape ? Dot(hit - start, along) : 0.0f,
+             Len(model - after), hitCar ? "true" : "false", (getUp ? hitCar : shape != nullptr) ? Dot(hit - start, along) : 0.0f,
              origin.x, origin.y, origin.z,
              before.x, before.y, before.z, after.x, after.y, after.z);
     H->reply_append(reply, out, static_cast<size_t>(-1));
@@ -1179,6 +1210,7 @@ MML_EXPORT int mml_mod_load(const MmlHost *host, MmlMod *mod) {
     host->command(mod, "vehicle_usable", "native support flags, speed and usability in one game-thread snapshot", VehicleUsable, nullptr);
     host->command(mod, "pedestrian_handover", "same-tick visible pelvis shift and native contact: {pedestrian, shift}", PedestrianHandover, nullptr);
     host->command(mod, "pedestrian_dodge", "native traffic dodge: {pedestrian, placement: none | behind | ahead}", PedestrianDodge, nullptr);
+    host->command(mod, "pedestrian_getup_obstacle", "native get-up sweep: {pedestrian, placement: behind}", PedestrianDodge, mod);
     host->command(mod, "hidden_root_meshes", "same-command visible/hidden-root mesh counts and flag restoration", HiddenRootMeshes, nullptr);
     host->command(mod, "detached_player_car", "current car discoverable with its general-list entries temporarily absent", DetachedPlayerCar, nullptr);
     host->command(mod, "sound", "sound_play and the rest, music_play and the rest with no game", Sound, nullptr);

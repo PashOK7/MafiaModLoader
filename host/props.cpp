@@ -24,6 +24,7 @@
 #include "host.h"
 #include <algorithm>
 #include <cmath>
+#include <cfloat>
 #include <cstring>
 #include <unordered_map>
 #include <vector>
@@ -58,6 +59,7 @@ constexpr int kModeLoop = 2, kModeOnce = 1;
 // InternalPlacementReset and GameDone): the frame relinked to +0x58 (its parent at GameInit), its local position
 // +0x3C and rotation +0x48 (w, x, y, z) written back.
 constexpr int kActorOwnsFrame = 0x6C, kActorPlacePos = 0x3C, kActorPlaceRot = 0x48, kActorPlaceParent = 0x58;
+constexpr int kActorPlaceVisible = 0x5C;
 constexpr int kFrameLocal = 0x50;
 enum { kVtActorRelease = 0x44, kVtActorInit = 0x48 };
 
@@ -69,18 +71,73 @@ struct Prop {
     bool want = false; MmlPropPhysics wantP{};   // physics to make once physGone is destroyed
     MmlPropPhysics physP{};
     bool external = false;
+    ULONGLONG lastContact = 0;
+    int cartridge = -1;
+    unsigned played = 0;
 };
 std::vector<Prop> g_props;
 unsigned g_made;
 struct PhysicsProvider { MmlMod *owner; MmlPropPhysicsFn fn; void *user; uint32_t flags; };
 PhysicsProvider g_provider{};
 bool g_inProvider;
-std::unordered_map<void *, void *> g_nativeProps;  // script actor to its adopted frame
+std::unordered_map<void *, void *> g_nativeProps;  // native physical actor to its adopted frame
+std::unordered_map<void *, std::vector<std::pair<void *, int>>> g_physicsShadowModes;
+std::unordered_map<void *, ULONGLONG> g_magazines;
+enum class CartridgeEjection { AwaitingHandoff, Native, Transferred };
+std::unordered_map<void *, CartridgeEjection> g_cartridgeEjections;
 ULONGLONG g_nativeScanAt;
-constexpr int kPublicPhysicsKind = 0x20, kDynamicPrimitive = 0xB8, kDynamicNode = 0xC4;
+constexpr int kPublicPhysicsKind = 0x20, kCrashObjectKind = 0x1A, kBoxKind = 0x23;
+constexpr int kDynamicPrimitive = 0xB8, kDynamicNode = 0xC4;
 
-int CallProvider(const MmlPropPhysicsRequest &request) {
+template <class F> DWORD Guarded(F &f);
+
+constexpr int kFrameVisual = 1, kVtSetShadowMode = 0x54, kVtGetShadowMode = 0x58;
+using SetShadowModeFn = void(__stdcall *)(void *, int);
+using GetShadowModeFn = int(__stdcall *)(void *);
+
+void SetVisualShadowMode(void *visual, int mode) {
+    auto **vtable = *reinterpret_cast<void ***>(visual);
+    reinterpret_cast<SetShadowModeFn>(vtable[kVtSetShadowMode / 4])(visual, mode);
+}
+
+void RestorePhysicsShadowModes(void *root) {
+    const auto saved = g_physicsShadowModes.extract(root);
+    if (saved.empty()) return;
+    for (const auto &[visual, mode] : saved.mapped()) {
+        auto restore = [&] { SetVisualShadowMode(visual, mode); };
+        Guarded(restore);
+        FrameRelease(visual);
+    }
+}
+
+int SuppressPhysicsShadowReceivers(void *root) {
+    if (g_physicsShadowModes.contains(root)) return 1;
+    auto &saved = g_physicsShadowModes[root];
+    auto suppress = [&] {
+        std::vector<void *> frames{root};
+        game::EnumFramesDeep(root, &frames);
+        for (void *frame : frames) {
+            if (game::at<int>(frame, game::kFrameType) != kFrameVisual) continue;
+            auto **vtable = *reinterpret_cast<void ***>(frame);
+            const int mode = reinterpret_cast<GetShadowModeFn>(vtable[kVtGetShadowMode / 4])(frame);
+            if (mode == 0) continue;
+            saved.emplace_back(frame, mode);
+            ++game::at<unsigned>(frame, kFrameRefs);
+            SetVisualShadowMode(frame, 0);
+        }
+    };
+    if (Guarded(suppress)) {
+        RestorePhysicsShadowModes(root);
+        return 0;
+    }
+    if (saved.empty()) g_physicsShadowModes.erase(root);
+    return 1;
+}
+
+int CallProvider(MmlPropPhysicsRequest request) {
     if (!g_provider.fn || g_inProvider) return 0;
+    if (!(g_provider.flags & MML_PROP_PHYSICS_WALK))
+        request.size = offsetof(MmlPropPhysicsRequest, walk);
     struct Args { PhysicsProvider provider; const MmlPropPhysicsRequest &request; int result; };
     Args args{g_provider, request, 0};
     g_inProvider = true;
@@ -95,6 +152,7 @@ int CallProvider(const MmlPropPhysicsRequest &request) {
 void ReleaseExternal(Prop &p) {
     if (!p.external) return;
     p.external = false;
+    RestorePhysicsShadowModes(p.frame);
     CallProvider({sizeof(MmlPropPhysicsRequest), MML_PROP_PHYSICS_REMOVE, p.frame});
 }
 
@@ -105,7 +163,112 @@ bool PhysKnown() {
     return game::g_exe && E().physCtor && E().physInitBox && E().physImpulse && E().physSize && E().gameNew && E().gameAddTemp && E().gameRemoveTemp;
 }
 
-template <class F> DWORD Guarded(F &f);
+// Only C_human's on-foot step asks for these contacts. The regular game
+// sweep still tests the map. Its three-sphere slide receives whichever
+// result is closer, with the same centre, normal and distance contract.
+using WalkFn = void *(__fastcall *)(void *, void *, const V3 *, const V3 *, V3 *);
+using WalkSphereFn = void *(__fastcall *)(void *, void *, const V3 *, const V3 *, float, V3 *, V3 *, uint32_t, uint32_t);
+WalkFn g_originalWalk;
+WalkSphereFn g_originalWalkSphere;
+struct WalkScope {
+    void *player;
+    V3 approach;
+    MmlPropWalkContact contacts[10];   // TestPanak2: at most ten iterations of three spheres
+    unsigned count = 0;
+    float nearest = FLT_MAX;
+    MmlPropWalkContact selected{};
+
+    float Closing(const MmlPropWalkContact &hit) const {
+        return -(approach.x * hit.normal.x + approach.z * hit.normal.z);
+    }
+    void Candidate(unsigned sphere, float distance, const MmlPropWalkContact *hit) {
+        if (sphere == 0) { nearest = FLT_MAX; selected = {}; }
+        if (distance < nearest) {
+            nearest = distance;
+            selected = hit ? *hit : MmlPropWalkContact{};
+        }
+        // A subsequent iteration can finish on the floor. Report every
+        // selected prop plane that constrained this move, once per frame.
+        if (sphere != 2 || !selected.frame) return;
+        for (unsigned i = 0; i < count; ++i) {
+            if (contacts[i].frame != selected.frame) continue;
+            if (Closing(selected) > Closing(contacts[i])) contacts[i] = selected;
+            return;
+        }
+        if (count < std::size(contacts)) contacts[count++] = selected;
+    }
+};
+WalkScope *g_walkScope;
+
+// C_human retains the selected primitive as its ground/contact identity
+// after the call. This ownerless surface header is stable for the process.
+// It is never registered in a native grid or used as a collision shape.
+uint32_t g_walkSurface = 5; // triangle, default material, no dynamic owner
+
+void *__fastcall WalkSphere(void *self, void *reg, const V3 *from, const V3 *delta, float radius,
+                             V3 *centre, V3 *normal, uint32_t moving, uint32_t stat) {
+    void *native = g_originalWalkSphere(self, reg, from, delta, radius, centre, normal, moving, stat);
+    if (GetCurrentThreadId() != MainThread() || !g_walkScope) return native;
+    const auto &exe = E();
+    const auto site = reinterpret_cast<uintptr_t>(_ReturnAddress()) - exe.humanSlide;
+    unsigned sphere;
+    switch (site) {
+        case 0xC7: sphere = 0; break;
+        case 0x127: sphere = 1; break;
+        case 0x195: sphere = 2; break;
+        default: return native;
+    }
+    const float lengthSq = Dot(*delta, *delta);
+    auto &distanceSq = *reinterpret_cast<float *>(exe.humanSlideDistanceSq);
+    const float nativeDistance = native ? distanceSq : FLT_MAX;
+    const float limit = native && lengthSq > 0.f ? std::sqrt(std::clamp(nativeDistance / lengthSq, 0.f, 1.f)) : 1.f;
+    MmlPropWalkContact hit{g_walkScope->player, {from->x,from->y,from->z},
+                           {delta->x,delta->y,delta->z}, radius, limit};
+    MmlPropPhysicsRequest request{sizeof request, MML_PROP_PHYSICS_WALK_SWEEP};
+    request.walk = &hit;
+    if (lengthSq > 0.f && CallProvider(request) == 1 && hit.frame && hit.fraction >= 0.f && hit.fraction < limit) {
+        const V3 n{hit.normal.x,hit.normal.y,hit.normal.z};
+        const float normalSq = Dot(n, n);
+        if (normalSq > .99f && normalSq < 1.01f && Dot(*delta, n) < 0.f) {
+            *centre = *from + *delta * hit.fraction;
+            *normal = n;
+            distanceSq = lengthSq * hit.fraction * hit.fraction;
+            g_walkScope->Candidate(sphere, distanceSq, &hit);
+            return &g_walkSurface;
+        }
+    }
+    g_walkScope->Candidate(sphere, nativeDistance, nullptr);
+    return native;
+}
+
+void *__fastcall WalkPlayer(void *human, void *reg, const V3 *from, const V3 *delta, V3 *out) {
+    if (GetCurrentThreadId() != MainThread() || g_walkScope || !(g_provider.flags & MML_PROP_PHYSICS_WALK) ||
+        human != game::Player() || MissionState() != MML_MISSION_RUNNING)
+        return g_originalWalk(human, reg, from, delta, out);
+
+    WalkScope scope{human, *delta};
+    void *result;
+    g_walkScope = &scope;
+    __try { result = g_originalWalk(human, reg, from, delta, out); }
+    __finally { g_walkScope = nullptr; }
+    for (unsigned i = 0; i < scope.count; ++i) {
+        auto &hit = scope.contacts[i];
+        MmlPropPhysicsRequest request{sizeof request, MML_PROP_PHYSICS_WALK_TOUCH, hit.frame};
+        request.walk = &hit;
+        CallProvider(request);
+    }
+    return result;
+}
+
+bool InstallWalkPhysics() {
+    if (!game::g_exe) return false;
+    const auto &e = E();
+    std::string err;
+    return (g_originalWalkSphere || HookAdd(nullptr, e.humanSlideSphere, reinterpret_cast<void *>(WalkSphere),
+             reinterpret_cast<void **>(&g_originalWalkSphere), &err)) &&
+           (g_originalWalk || HookAdd(nullptr, e.humanSweep, reinterpret_cast<void *>(WalkPlayer),
+             reinterpret_cast<void **>(&g_originalWalk), &err));
+}
 
 using NativeStep = int(__fastcall *)(void *, void *, unsigned);
 using NativeImpulse = int(__fastcall *)(void *, void *, const V3 *, const V3 *);
@@ -113,6 +276,16 @@ using NativeRefresh = void(__fastcall *)(void *, void *);
 using NativeGrid = void(__fastcall *)(void *, void *, void *);
 NativeStep g_nativeTick, g_nativeUpdate;
 NativeImpulse g_nativeImpulse;
+NativeRefresh g_crashInit;
+
+void __fastcall NativeCrashInit(void *actor, void *reg) {
+    g_crashInit(actor, reg);
+    // The creation routine finishes the set of linked fragments in this tick.
+    // Recheck the old visual subtree in that frame, before the next solver step
+    // sees the moving fragments alongside their pre-fracture scenery.
+    MeshesTopologyChanged();
+    g_nativeScanAt = 0;
+}
 
 int __fastcall NativeTick(void *actor, void *reg, unsigned ms) {
     return g_nativeProps.contains(actor) ? 0 : g_nativeTick(actor, reg, ms);
@@ -140,10 +313,13 @@ bool InstallNativePhysics() {
            (g_nativeUpdate || HookAdd(nullptr, layout.update, reinterpret_cast<void *>(NativeUpdate),
              reinterpret_cast<void **>(&g_nativeUpdate), &err)) &&
            (g_nativeImpulse || HookAdd(nullptr, E().physImpulse, reinterpret_cast<void *>(NativePush),
-             reinterpret_cast<void **>(&g_nativeImpulse), &err));
+             reinterpret_cast<void **>(&g_nativeImpulse), &err)) &&
+           (g_crashInit || HookAdd(nullptr, layout.crashInit, reinterpret_cast<void *>(NativeCrashInit),
+             reinterpret_cast<void **>(&g_crashInit), &err));
 }
 
 void ReleaseNativePhysics(void *actor, void *frame, bool restore) {
+    RestorePhysicsShadowModes(frame);
     if (restore) {
         const auto &layout = game::PublicPhysics();
         auto refresh = [&] {
@@ -174,23 +350,36 @@ void NativePropsFrame() {
     std::vector<void *> actors;
     auto list = [&] { game::ListActors(&actors); };
     if (Guarded(list)) return;
+    for (const auto &[actor, _] : g_magazines)
+        if (std::find(actors.begin(), actors.end(), actor) == actors.end()) actors.push_back(actor);
     const auto &layout = game::PublicPhysics();
     for (void *actor : actors) {
         if (!g_provider.fn || g_nativeProps.contains(actor)) continue;
         MmlPropPhysicsRequest request{sizeof request, MML_PROP_PHYSICS_CREATE};
         auto read = [&] {
-            if (game::at<int>(actor, game::kActorType) != kPublicPhysicsKind ||
-                game::at<uintptr_t>(actor, 0) != layout.vtable ||
-                !game::at<void *>(actor, kDynamicNode)) return;
+            const int kind = game::at<int>(actor, game::kActorType);
+            const auto vtable = game::at<uintptr_t>(actor, 0);
+            const bool supported = (kind == kPublicPhysicsKind && vtable == layout.vtable) ||
+                                   (kind == kCrashObjectKind && vtable == layout.crashVtable) ||
+                                   (kind == kBoxKind && vtable == layout.boxVtable);
+            if (!supported || !game::at<void *>(actor, kDynamicNode)) return;
             request.frame = game::at<void *>(actor, game::kActorFrame);
-            request.native_actor = actor;
             request.initial.mass = game::at<float>(actor, layout.mass);
+            if (!std::isfinite(request.initial.mass) || request.initial.mass <= 0.f) {
+                request.frame = nullptr;
+                return;
+            }
+            request.native_actor = actor;
             const auto v = game::at<V3>(actor, layout.linear);
             request.initial.velocity[0] = v.x;
             request.initial.velocity[1] = v.y;
             request.initial.velocity[2] = v.z;
             const auto spin = game::at<V3>(actor, layout.angular);
             request.angular_velocity = {spin.x, spin.y, spin.z};
+            if (g_magazines.contains(actor)) {
+                request.initial.mass = .25f;
+                request.flags = MML_PROP_PHYSICS_DEBRIS;
+            }
         };
         if (Guarded(read) || !request.frame || CallProvider(request) != 1) continue;
         auto erase = [&] {
@@ -581,12 +770,274 @@ void *PropBody(void *prop) {
 int PropDisableShadowReceivers(MmlMod *mod, void *prop) {
     if (!game::g_exe || !E().noShadowFrame) return 0;
     Prop *pr = Find(prop);
+    if (g_provider.owner == mod && ((pr && pr->external) || NativePropActor(prop)))
+        return SuppressPhysicsShadowReceivers(prop);
     if (!pr || pr->mod != mod) return 0;
     auto apply = [&] { game::DisableFrameShadowReceivers(prop); };
     return Guarded(apply) ? 0 : 1;
 }
 
+namespace {
+using CartridgeTickFn = void(__fastcall *)(void *, void *, unsigned);
+using InvalidateFn = void(__fastcall *)(void *, void *, void *, int);
+using ConstructImpactFn = char(__fastcall *)(void *, void *, void *, int);
+using VoiceBusyFn = char(__stdcall *)(void *, int);
+using LinkImpactFn = void(__stdcall *)(void *, void *, const V3 *);
+CartridgeTickFn g_cartridgeTick;
+void *g_rigidImpactVoices[8]{};
+constexpr ULONGLONG kMagazineLifetimeMs = 45000;
+constexpr size_t kMagazineLimit = 24;
+
+bool DebrisProvider() { return g_provider.fn && (g_provider.flags & MML_PROP_PHYSICS_DEBRIS); }
+
+bool PlayPropImpact(bool cartridge, int group, const V3 &point, const V3 &normal) {
+    void *scene = MissionScene();
+    if (!scene || group < 0 || group >= (cartridge ? 2 : 14)) return false;
+    const auto &native = game::WeaponDebris();
+    float camera[16];
+    if (!FrameWorld(game::at<void *>(scene, 0x17C), camera)) return false;
+    const V3 ear{camera[12], camera[13], camera[14]};
+    if (Dot(ear - point, ear - point) >= *reinterpret_cast<const float *>(native.soundDistanceSquared)) return false;
+
+    const V3 from = point + normal * .045f, to = point - normal * .045f;
+    MmlHit hit{};
+    const bool nativeSurface = WorldRay(&from.x, &to.x, MML_WORLD_ALL | MML_WORLD_NO_PEOPLE, nullptr, &hit) != 0;
+    if (!nativeSurface && cartridge) return false;
+    // An external body's surface is absent from the native grid. Use the
+    // neutral hard-surface row until its material can be identified there.
+    const unsigned material = nativeSurface ? hit.flags >> 24 : 1;
+    const auto table = *reinterpret_cast<const uintptr_t *>(E().materials);
+    if (!table || material >= *reinterpret_cast<const unsigned *>(E().materialCount)) return false;
+    const int column = (cartridge ? 0x28 : 0x130) + 4 * group;
+    const int sound = *reinterpret_cast<const int *>(table + material * game::kMaterialSize + column);
+    if (sound < 0) return false;
+    bool played = false;
+    auto play = [&] {
+        auto **voices = cartridge ? reinterpret_cast<void **>(native.impactVoices) : g_rigidImpactVoices;
+        const int count = cartridge ? 3 : static_cast<int>(std::size(g_rigidImpactVoices));
+        for (int i = 0; i < count; ++i) {
+            void *&voice = voices[i];
+            if (!voice && !cartridge) {
+                constexpr int kFrameSound = 4;
+                void *driver = *reinterpret_cast<void **>(E().i3dDriver);
+                if (!driver) return;
+                voice = reinterpret_cast<CreateFrameFn>(Vt(driver, E().drvCreateFrame))(driver, kFrameSound);
+            }
+            if (!voice || reinterpret_cast<VoiceBusyFn>(Vt(voice, 0x54))(voice, 0)) continue;
+            if (reinterpret_cast<ConstructImpactFn>(native.constructSound)(
+                    reinterpret_cast<void *>(native.soundTable), nullptr, voice, sound)) {
+                reinterpret_cast<SetPosFn>(E().frameSetPos)(voice, nullptr, &point);
+                float matrix[16];
+                if (!FrameWorld(voice, matrix)) break;
+                reinterpret_cast<LinkImpactFn>(Vt(scene, 0xBC))(scene, voice, &game::at<V3>(voice, 0x40));
+                reinterpret_cast<UpdateFn>(Vt(voice, kVtUpdate))(voice);
+                reinterpret_cast<SetOnFn>(Vt(voice, kVtSetOn))(voice, true);
+                played = true;
+            }
+            break;
+        }
+    };
+    return !Guarded(play) && played;
+}
+
+void *MakeCartridge(MmlMod *mod, int variant, V3 point, V3 velocity) {
+    std::string err;
+    void *frame = PropCreate(mod, variant ? "2nabojniceb.i3d" : "2nabojnice.i3d",
+                             nullptr, &point.x, nullptr, 1.f, &err);
+    if (!frame) return nullptr;
+    MmlPropPhysicsRequest request{sizeof request, MML_PROP_PHYSICS_CREATE, frame};
+    request.initial = {variant ? .012f : .008f, {velocity.x, velocity.y, velocity.z}};
+    request.angular_velocity = {velocity.z * 7.f, 0.f, -velocity.x * 7.f};
+    request.flags = MML_PROP_PHYSICS_DEBRIS | MML_PROP_PHYSICS_CONTACTS;
+    if (CallProvider(request) != 1) {
+        PropRemove(frame, &err);
+        return nullptr;
+    }
+
+    auto *prop = Find(frame);
+    prop->external = true;
+    prop->physP = request.initial;
+    prop->cartridge = variant;
+    return frame;
+}
+
+bool TransferCartridge(void *engine, void *actor, void *nativeFrame) {
+    const V3 point = game::at<V3>(actor, 0x24);
+    V3 velocity = game::at<V3>(actor, 0x70) * game::at<float>(actor, 0x7C);
+    velocity.y -= game::at<float>(actor, 0x80);
+    const int variant = game::at<uint8_t>(actor, 0x138) != 0;
+    void *frame = MakeCartridge(nullptr, variant, point, velocity);
+    if (!frame) return false;
+    if (!FrameSetOn(nativeFrame, false)) {
+        std::string err;
+        PropRemove(frame, &err);
+        return false;
+    }
+    // GameDone restores the saved placement visibility when the engine retires the pool slot.
+    game::at<uint8_t>(actor, kActorPlaceVisible) = 0;
+
+    // Same removal calls as the native cartridge AI uses when it retires a pool entry.
+    reinterpret_cast<InvalidateFn>(game::WeaponDebris().invalidateActor)(engine, nullptr, actor, 0);
+    reinterpret_cast<ThisPtrFn>(E().gameRemoveTemp)(engine, nullptr, actor);
+    return true;
+}
+
+void BeginCartridgeEjection(void *actor) {
+    // NewCartidge selects this slot before AddTemporaryActor. The native
+    // actor counter can repeat, and AddTemporaryActor can skip GameInit
+    // when the slot already belongs to an active temporary actor.
+    const auto previous = g_cartridgeEjections.find(actor);
+    if (previous != g_cartridgeEjections.end() && previous->second == CartridgeEjection::Transferred)
+        FrameSetOn(game::at<void *>(actor, game::kActorFrame), true);
+    if (DebrisProvider())
+        g_cartridgeEjections.insert_or_assign(actor, CartridgeEjection::AwaitingHandoff);
+    else if (previous != g_cartridgeEjections.end())
+        g_cartridgeEjections.erase(previous);
+}
+
+void BrassEjection(MmlMidContext *ctx, void *) {
+    BeginCartridgeEjection(reinterpret_cast<void *>(ctx->eax));
+}
+
+void ShotgunEjection(MmlMidContext *ctx, void *) {
+    BeginCartridgeEjection(reinterpret_cast<void *>(ctx->edx));
+}
+
+void __fastcall CartridgeTick(void *actor, void *reg, unsigned ms) {
+    if (auto entry = g_cartridgeEjections.find(actor); entry != g_cartridgeEjections.end()) {
+        if (entry->second == CartridgeEjection::Transferred) return;
+        if (entry->second == CartridgeEjection::AwaitingHandoff) {
+            entry->second = CartridgeEjection::Native;
+            auto *engine = game::Game();
+            if (engine && DebrisProvider() && TransferCartridge(engine, actor, game::at<void *>(actor, game::kActorFrame))) {
+                if (auto current = g_cartridgeEjections.find(actor);
+                    current != g_cartridgeEjections.end() && current->second == CartridgeEjection::Native)
+                    current->second = CartridgeEjection::Transferred;
+                return;
+            }
+        }
+    }
+    g_cartridgeTick(actor, reg, ms);
+}
+
+void MagazineAdded(MmlMidContext *ctx, void *) {
+    if (DebrisProvider()) g_magazines.insert_or_assign(reinterpret_cast<void *>(ctx->edi), GetTickCount64());
+}
+
+bool InstallWeaponDebris() {
+    if (g_cartridgeTick) return true;
+    const auto &native = game::WeaponDebris();
+    const uint8_t tick[]{0x8B,0x44,0x24,0x04,0x53,0x50,0x8B,0xD9,0xE8};
+    const uint8_t magazine[]{0x85,0xED,0xC7,0x87,0xC0,0x00,0x00,0x00,0x00,0x00,0x08,0x00};
+    auto verify = [](uintptr_t address, const uint8_t *expected, size_t size) {
+        uint8_t bytes[16]{};
+        return MemRead(address, bytes, size) && std::memcmp(bytes, expected, size) == 0;
+    };
+    auto verifyEjection = [](uintptr_t at, uint8_t pushRegister) {
+        uint8_t bytes[6];
+        if (!MemRead(at, bytes, sizeof bytes) || bytes[0] != pushRegister || bytes[1] != 0xE8) return false;
+        int32_t displacement;
+        std::memcpy(&displacement, bytes + 2, sizeof displacement);
+        return at + sizeof bytes + displacement == E().gameAddTemp;
+    };
+    if (!verifyEjection(native.brassEjection, 0x50) || !verifyEjection(native.shotgunEjection, 0x52) ||
+        !verify(native.cartridgeTick, tick, sizeof tick) || !verify(native.magazineAdded, magazine, sizeof magazine))
+        return false;
+
+    const std::pair<uintptr_t, MmlMidFn> sites[]{
+        {native.brassEjection, BrassEjection},
+        {native.shotgunEjection, ShotgunEjection},
+        {native.magazineAdded, MagazineAdded},
+    };
+    std::string err;
+    size_t installed = 0;
+    for (const auto &[at, callback] : sites) {
+        if (!HookMid(nullptr, at, callback, nullptr, &err)) break;
+        ++installed;
+    }
+    if (installed == std::size(sites) && HookAdd(nullptr, native.cartridgeTick, reinterpret_cast<void *>(CartridgeTick),
+                                                reinterpret_cast<void **>(&g_cartridgeTick), &err)) return true;
+    while (installed) HookRemove(nullptr, sites[--installed].first);
+    return false;
+}
+
+void MaintainDebris() {
+    const auto now = GetTickCount64();
+    std::vector<void *> orphaned;
+    for (const Prop &p : g_props)
+        if (p.cartridge >= 0 && !p.external) orphaned.push_back(p.frame);
+    std::string err;
+    for (void *frame : orphaned) PropRemove(frame, &err);
+
+    for (auto it = g_magazines.begin(); it != g_magazines.end();) {
+        if (it->second + kMagazineLifetimeMs > now && g_magazines.size() <= kMagazineLimit) {
+            ++it;
+            continue;
+        }
+        void *actor = it->first;
+        it = g_magazines.erase(it);
+        if (auto native = g_nativeProps.extract(actor); !native.empty()) {
+            ReleaseNativePhysics(actor, native.mapped(), true);
+            reinterpret_cast<ThisPtrFn>(E().gameRemoveTemp)(game::Game(), nullptr, actor);
+        }
+    }
+}
+}  // namespace
+
+int PropSpawnCasings(MmlMod *mod, const MmlVec3 *positions, int count) {
+    if (GetCurrentThreadId() != MainThread() || g_inProvider || !DebrisProvider() ||
+        !positions || count <= 0) return 0;
+    for (int i = 0; i < count; ++i) {
+        const auto &p = positions[i];
+        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) return 0;
+    }
+    std::vector<void *> created;
+    created.reserve(count);
+    for (int i = 0; i < count; ++i) {
+        const auto &p = positions[i];
+        void *frame = MakeCartridge(mod, 0, {p.x, p.y, p.z}, {});
+        if (!frame) {
+            std::string err;
+            for (void *made : created) PropRemove(made, &err);
+            return 0;
+        }
+        created.push_back(frame);
+    }
+    return count;
+}
+
+int PropPhysicsContact(MmlMod *mod, void *frame, const MmlVec3 *point, const MmlVec3 *normal) {
+    if (GetCurrentThreadId() != MainThread() || !g_provider.fn || g_provider.owner != mod || !frame ||
+        !point || !normal) return 0;
+    const V3 at{point->x,point->y,point->z}, surface{normal->x,normal->y,normal->z};
+    if (!std::isfinite(Dot(at, at)) || !std::isfinite(Dot(surface, surface))) return 0;
+    Prop *p = Find(frame);
+    if (p && p->external && p->cartridge >= 0) {
+        const auto now = GetTickCount64();
+        if (p->lastContact + 85 > now) return 0;
+        p->lastContact = now;
+        if (!PlayPropImpact(true, p->cartridge, at, surface)) return 0;
+        ++p->played;
+        return 1;
+    }
+
+    constexpr int kDefaultRigidImpact = 0;
+    int group = kDefaultRigidImpact;
+    if (!p || !p->external) {
+        if (void *actor = NativePropActor(frame)) {
+            const int native = game::at<int>(actor, game::PublicPhysics().impactGroup);
+            if (native >= 0) group = native;
+        } else if (!DroppedItemImpactGroup(mod, frame, &group)) {
+            return 0;
+        }
+    }
+    if (!PlayPropImpact(false, group, at, surface)) return 0;
+    if (p) ++p->played;
+    return 1;
+}
+
 void PropsFrame() {
+    MaintainDebris();
     NativePropsFrame();
     for (Prop &p : g_props) {
         if (!p.want || p.physGone) continue;
@@ -628,7 +1079,7 @@ void PropsModGone(MmlMod *mod) {
     if (g_provider.owner == mod) {
         g_provider = {};
         ClearNativePhysics(true);
-        for (auto &p : g_props) p.external = false;
+        for (auto &p : g_props) ReleaseExternal(p);
     }
     std::vector<void *> mine;
     for (const Prop &p : g_props) if (p.mod == mod) mine.push_back(p.frame);
@@ -637,7 +1088,10 @@ void PropsModGone(MmlMod *mod) {
 }
 int PropPhysicsProvider(MmlMod *mod, MmlPropPhysicsFn fn, void *user, uint32_t flags) {
     if (GetCurrentThreadId() != MainThread() || g_inProvider || (g_provider.owner && g_provider.owner != mod)) return 0;
-    if ((flags & ~MML_PROP_PHYSICS_NATIVE) || ((flags & MML_PROP_PHYSICS_NATIVE) && !InstallNativePhysics())) return 0;
+    if ((flags & ~(MML_PROP_PHYSICS_NATIVE | MML_PROP_PHYSICS_DEBRIS | MML_PROP_PHYSICS_WALK)) ||
+        ((flags & MML_PROP_PHYSICS_WALK) && !InstallWalkPhysics()) ||
+        ((flags & MML_PROP_PHYSICS_NATIVE) && !InstallNativePhysics()) ||
+        ((flags & MML_PROP_PHYSICS_DEBRIS) && !InstallWeaponDebris())) return 0;
     ClearNativePhysics(true);
     for (auto &p : g_props) ReleaseExternal(p);
     g_provider = fn ? PhysicsProvider{mod, fn, user, flags} : PhysicsProvider{};
@@ -683,6 +1137,18 @@ int PropPhysicsMotion(MmlMod *mod, void *frame, const MmlVec3 *linear, const Mml
 void PropsMissionClose() {   // (before the mission's world goes: the props unlinked and released; the physical objects
                              // go with the mission's actors, each releasing its own reference)
     ClearNativePhysics(false);
+    for (void *&voice : g_rigidImpactVoices) {
+        if (!voice) continue;
+        auto release = [&] {
+            reinterpret_cast<SetOnFn>(Vt(voice, kVtSetOn))(voice, false);
+            reinterpret_cast<LinkToFn>(Vt(voice, kVtLinkTo))(voice, nullptr, 0);
+            FrameRelease(voice);
+        };
+        Guarded(release);
+        voice = nullptr;
+    }
+    g_magazines.clear();
+    g_cartridgeEjections.clear();
     for (Prop &p : g_props) {
         if (p.phys) p.physGone = p.phys;   // (the mission deletes its temporary actors itself)
         p.phys = nullptr;
@@ -691,6 +1157,8 @@ void PropsMissionClose() {   // (before the mission's world goes: the props unli
     g_props.clear();
 }
 void PropsActorGone(void *actor) {   // (its destructor, before the game's: props on it go into the world)
+    g_magazines.erase(actor);
+    g_cartridgeEjections.erase(actor);
     if (auto native = g_nativeProps.extract(actor); !native.empty()) ReleaseNativePhysics(actor, native.mapped(), false);
     bool ours = false;
     for (Prop &p : g_props) {
@@ -798,9 +1266,10 @@ json PropJson(const Prop &p) {
         j["anim"] = {{"file", a.anim}, {"playing", a.playing != 0}, {"loop", a.loop != 0}, {"ms", a.time_ms}, {"length_ms", a.length_ms},
                      {"weight", a.weight}};
     }
-    if (p.external) j["physics"] = {{"backend", "model"}, {"mass", p.physP.mass > 1 ? p.physP.mass : 1.0f}};
+    if (p.external) j["physics"] = {{"backend", "model"}, {"mass", p.cartridge >= 0 ? p.physP.mass : std::max(p.physP.mass, 1.f)}};
     else if (p.phys) j["physics"] = {{"actor", HexOf(p.phys)}, {"mass", p.physP.mass > 1 ? p.physP.mass : 1.0f}};
     else if (p.want) j["physics"] = {{"pending", true}};
+    if (p.cartridge >= 0) j["debris"] = {{"kind", "cartridge"}, {"sounds", p.played}};
     return j;
 }
 } // namespace

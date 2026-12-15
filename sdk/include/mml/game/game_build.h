@@ -273,6 +273,7 @@ struct ExeBuild {
     // vehicle's collision, query*), ret 8). The sweep starts its sphere 0.405 above
     // the feet (`fadd [0.405]`) and returns its centre minus 0.4; the vehicle sweep 0.4 and 0.4. Both aim 0.015 lower.
     uintptr_t humanSlide, humanSlideOwner;
+    uintptr_t humanSlideSphere, humanSlideDistanceSq; // _TestSphereB thiscall and its last hit's squared distance (m^2)
     // A car's physics (mods/examples/fps_unlock hooks vehicleTick for its step probe; knowledge/notes/
     // vehicle_physics.md has the rest). vehicleTick: C_Vehicle::Tick, thiscall(C_Vehicle*, unsigned ms) ->
     // its flags' low byte, ret 4 (0 ms is taken as 1), called each frame by C_car::AI after the controls are set, and
@@ -556,6 +557,11 @@ struct ExeBuild {
     uintptr_t droppedState, actorSetState, droppedAddReturn, droppedSettleReturn, droppedLoadReturn, frameBounds;
     int droppedVelocity;
     uintptr_t droppedInventoryInsert, droppedWeaponChanged;
+    // Stock C_car::Update effect IDs (five consecutive ints), C_ff_manager and its Start/Stop.
+    uintptr_t ffbEffects, ffbManager, ffbStart, ffbStop;
+    int carFfbEnabled, carDirectSteering, ffbEffectId;
+    int vehBrake, vehHandbrake;
+    uintptr_t tyreTypes; // begin/end pointers to the native 40-byte tyre type records
 };
 
 // LS3DF.dll (relocated: RVAs).
@@ -804,7 +810,7 @@ inline const ExeBuild kExe12 = {
     // a person's step (2026-10-15: read in the disassembly; the curb in 12-02 measured in the lab)
     0x57B660, 0x572B80, 0x57CB60, 0x57D0E0,
     0x40C,
-    0x5D59C0, 0x5D6430,   // (the sweeps' calls at 0x57CF1F and 0x57D233)
+    0x5D59C0, 0x5D6430, 0x5D39A0, 0x648240,   // the sweeps' calls at 0x57CF1F and 0x57D233
     // a car's physics (2026-10-15: C_car::AI 0x41FA2A calls Tick; Tick's end and Move's zeroing at 0x4E6386 read)
     0x4DF9A0, 0x1A4, 0x4C8,
     // the car's physics further (2026-10-15: Engine's substep loop and wheel walk, Move's body turn at 0x4E4A55,
@@ -895,6 +901,9 @@ inline const ExeBuild kExe12 = {
     0x5FB6BD, 0x5FB6DE, 0x5FBB1C, 0x8C,
     0x463960, 0x461C70, 0x46D406,
     0x4436C0, 0x406DA0, 0x443942, 0x44381B, 0x55ED98, 0x60FC48, 0x220, 0x6092B0, 0x57EC20,
+    0x6322B8, 0x647B28, 0x444D20, 0x445080, 0x215C, 0x518, 0x30,
+    0x5B8, 0x434,
+    0x63D9C8,
 };
 
 inline const ExeBuild kExe10 = {
@@ -962,7 +971,7 @@ inline const ExeBuild kExe10 = {
     // read in the disassembly: the same code and the same 0.015 as 1.2's)
     0x49BBC0, 0x492FF0, 0x49D0C0, 0x49D640,
     0x40C,
-    0x590AC0, 0x591530,   // (st0rm94's collision_test_character_proxy and its twin; the sweeps' calls at 0x49D47F, 0x49D793)
+    0x590AC0, 0x591530, 0x58EAA0, 0x67A880,   // the sweeps' calls at 0x49D47F and 0x49D793
     // a car's physics (2026-10-15: st0rm94's vehicle_tick_drivetrain, called by car_ai_tick 0x466AEA; the flags read
     // at its end, the step time where vehicle_substep_move 0x52E6D0 stores it and vehicle_set_brake reads it)
     0x52C3B0, 0x224, 0x544,
@@ -1056,6 +1065,9 @@ inline const ExeBuild kExe10 = {
     0x54D7AD, 0x54D7CB, 0x54DC03, 0x7C,
     0x5B1B60, 0x5AFE70, 0x5BB326,
     0x48A1D0, 0x44C750, 0x48A432, 0x48A32B, 0x61CB68, 0x6242F8, 0x1E0, 0x55B2D0, 0x49F180,
+    0x64B73C, 0x6F91E0, 0x5AED80, 0x5AF0E0, 0x209C, 0x594, 0x2C,
+    0x634, 0x4B0,
+    0x656320,
 };
 
 inline const Ls3dBuild kLs3d12 = {"1.2", 0x62030, 0x1AAE0, 0x313A0, 0x603E0, 0x1C5B0, 0x72100, 0x9C538, 0x3DFF0,
@@ -1154,12 +1166,26 @@ inline HumanCollisionBuild HumanCollision() {
 
 struct PublicPhysicsBuild {
     uintptr_t vtable, tick, update, refresh, insert, erase;
-    int mass, linear, angular;
+    int mass, linear, angular, impactGroup;
+    uintptr_t crashVtable, crashInit, boxVtable;
 };
-// C_public_physics GameInit and C_PhThing::{AI,Update,ExternalImpuls,GameDone}.
+// Public physics, detached fragments and C_box_new share C_PhThing's
+// collision and motion state. C_box_new inherits both step entry points.
 inline const PublicPhysicsBuild &PublicPhysics() {
-    static constexpr PublicPhysicsBuild v12{0x6248F8,0x45A690,0x45A7A0,0x460220,0x5C36C0,0x5C38B0,0x210,0x220,0x22C};
-    static constexpr PublicPhysicsBuild v10{0x63C9B8,0x4BF120,0x4BF260,0x4C5670,0x57E7F0,0x57E9E0,0x190,0x1E0,0x1EC};
+    static constexpr PublicPhysicsBuild v12{0x6248F8,0x45A690,0x45A7A0,0x460220,0x5C36C0,0x5C38B0,0x210,0x220,0x22C,0x348,
+                                             0x623918,0x432460,0x6254F0};
+    static constexpr PublicPhysicsBuild v10{0x63C9B8,0x4BF120,0x4BF260,0x4C5670,0x57E7F0,0x57E9E0,0x190,0x1E0,0x1EC,0x308,
+                                             0x63BF68,0x478F90,0x63BAA0};
+    return g_exe == &kExe10 ? v10 : v12;
+}
+struct WeaponDebrisBuild {
+    uintptr_t brassEjection, shotgunEjection, cartridgeTick, magazineAdded, invalidateActor;
+    uintptr_t impactVoices, soundTable, constructSound, soundDistanceSquared;
+};
+inline const WeaponDebrisBuild &WeaponDebris() {
+    // C_game::NewCartidge: push eax (brass) or edx (shotgun) before AddTemporaryActor.
+    static constexpr WeaponDebrisBuild v12{0x5AC2CD, 0x5ABFF9, 0x430850, 0x58D535, 0x5AFE40, 0x63D6C8, 0x646F50, 0x55F820, 0x6234A8};
+    static constexpr WeaponDebrisBuild v10{0x5E7D5D, 0x5E7A89, 0x476FE0, 0x4ADA33, 0x5EBAC0, 0x655AC4, 0x6F9720, 0x61D5F0, 0x63B31C};
     return g_exe == &kExe10 ? v10 : v12;
 }
 inline const Ls3dBuild &Ls3d() { return *g_ls3d; }

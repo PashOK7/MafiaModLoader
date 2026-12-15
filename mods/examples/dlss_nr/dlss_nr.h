@@ -12,6 +12,7 @@
 // "done"   (64 -> 32): the last view taken: whether its work is queued (`signalled`: "done" will reach its frame,
 //          whatever came of it) and whether its picture will be whole (`ok`); the render size the half wants.
 // "status" (64 -> 32, when it changes): what NGX (the driver and NVIDIA's DLLs) said: can this GPU run them, why not.
+// Channel mappings can outlive either half. Every request and reply names the backend instance published in status.
 //
 // The textures of slot s (the 64-bit half's, opened by the bridge's Direct3D 11 device), the inputs at the render
 // size, the picture at the frame's:
@@ -28,6 +29,12 @@
 #include <stdio.h>
 
 namespace dnr {
+
+constexpr char kViewChannel[] = "view_v2";
+constexpr char kDoneChannel[] = "done_v2";
+constexpr char kStatusChannel[] = "status_v2";
+constexpr char kFgViewChannel[] = "fgview_v2";
+constexpr char kFgDoneChannel[] = "fgdone_v2";
 
 constexpr uint32_t kSlots = 2;
 enum : uint32_t { kColorIn, kDepthIn, kMvecIn, kMaskIn, kColorOut, kPerSlot };
@@ -50,6 +57,7 @@ enum : uint32_t {   // View::upscale: DLSS Super Resolution's mode (the render s
 };
 
 struct View {
+    uint64_t backend;
     uint64_t frame;
     int64_t askQpc;             // QueryPerformanceCounter when asked (the round trip)
     uint32_t outW, outH;        // the frame's size
@@ -73,6 +81,7 @@ struct View {
 };
 
 struct Done {
+    uint64_t backend;
     uint64_t frame;             // the view taken last
     int64_t askQpc, doneQpc;    // its ask, and when its work was queued
     uint32_t ok;                // 1: color_out<slot> holds its picture once "done" reaches frame
@@ -102,13 +111,14 @@ static const char *const kFenceFgDone = "fgdone";
 static const uint32_t kFgFormat = 28;              // R8G8B8A8_UNORM
 
 struct FgView {
+    uint64_t backend;
     uint64_t frame;             // F: the showing's number ("fgready" signalled with it when prepared)
     uint64_t picture;           // the DLSS frame whose picture the back buffer shows
     int64_t askQpc;
     uint32_t outW, outH;        // the back buffer
     uint32_t renderW, renderH;  // that frame's inputs (its slot's depth and motion vectors)
     uint32_t slot;
-    uint32_t count;             // the frames to generate (1: 2x .. 3: 4x)
+    uint32_t count;             // frames to generate when prepared, maximum output count on a size request
     uint32_t prepared;          // 1: fg_color written and "fgready" signalled: the half signals "fgdone" with frame
     uint32_t reset;             // 1: the frames before are unrelated (a cut, a new size)
     uint32_t colorGen;          // fg_color's generation the pass drew into
@@ -121,6 +131,7 @@ struct FgView {
 };
 
 struct FgDone {
+    uint64_t backend;
     uint64_t frame;             // the view taken last
     uint32_t ok;                // 1: fg_out0..count-1 hold its pictures once "fgdone" reaches frame
     uint32_t signalled;         // 1: "fgdone" will reach frame
@@ -128,7 +139,7 @@ struct FgDone {
     uint32_t outGen[kFgMax];
     uint32_t outW, outH;        // the size the half wants fg_color and fg_out at (0: none yet)
     float workMs, gpuMs;
-    uint32_t pad;
+    uint32_t capacity;          // output count requested for outW/outH, zero on old providers or when released
     char error[124];
 };
 
@@ -145,6 +156,7 @@ enum : uint32_t {   // Status::stage (DLSS-NR's)
 };
 
 struct Status {
+    uint64_t backend;           // performance counter at the 64-bit half's load, before any request can run
     uint32_t stage;
     uint32_t ngxResult;         // NVSDK_NGX_Result of the NGX init
     uint32_t supportBits;       // NVSDK_NGX_FeatureRequirement::FeatureSupported (0 supported; 2 driver, 4 adapter, 8 OS)
@@ -166,10 +178,10 @@ struct Status {
     char srMessage[160];        // DLSS SR's and Frame Generation's sentence
 };
 
-static_assert(sizeof(View) == 104, "View's layout is shared by both halves");
-static_assert(sizeof(Done) == 240, "Done's layout is shared by both halves");
-static_assert(sizeof(Status) == 988, "Status's layout is shared by both halves");
-static_assert(sizeof(FgView) == 416, "FgView's layout is shared by both halves");
-static_assert(sizeof(FgDone) == 176, "FgDone's layout is shared by both halves");
+static_assert(sizeof(View) == 112, "View's layout is shared by both halves");
+static_assert(sizeof(Done) == 248, "Done's layout is shared by both halves");
+static_assert(sizeof(Status) == 1000, "Status's layout is shared by both halves");
+static_assert(sizeof(FgView) == 424, "FgView's layout is shared by both halves");
+static_assert(sizeof(FgDone) == 184, "FgDone's layout is shared by both halves");
 
 } // namespace dnr

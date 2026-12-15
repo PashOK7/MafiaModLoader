@@ -80,7 +80,8 @@ def main(a):
 
     # Detect looks again after hooks are in (the core after the ASI's or the host's): never at a hooked function.
     hooked = {'missionTick', 'missionClose', 'humanHit', 'actorDtor', 'humanCtor', 'pedHit', 'pedCarSweep', 'pedCarHit',
-              'sphereSweep', 'render', 'frameRelease', 'meshRelease', 'modelOpen', 'frameDup', 'frameLimit'}
+              'sphereSweep', 'render', 'frameRelease', 'meshRelease', 'modelOpen', 'frameDup', 'frameLimit',
+              'vehicleMove', 'ffbStart'}
     for k, f, b in sg:
         check(f not in hooked, f'signature on {f}, a function the mod hooks')
     for name, (exe, ls, gexe, gls) in builds.items():
@@ -299,6 +300,26 @@ def main(a):
               f'{name} vehAxes: Move takes the forward, right and up axes')
         check(f'fstp dword ptr [ebp + {exe["vehTurn"]:#x}]' in m, f'{name} vehTurn: Move stores the angular velocity')
         check(exe['vehicleWheelsColl'] in calls(mv), f'{name} vehicleMove calls vehicleWheelsColl')
+        check('lea eax, [esi + 0x7c]' in m and 'and edi, 0xfffffe4f' in m and
+              f'fld dword ptr [ebp + {exe["vehBrake"]:#x}]' in m, f'{name} Move force, tyre flags and brake')
+        cutoff = 0x6233B0 if name == '1.2' else 0x63B348
+        slip = txt(dis(0x4E306D if name == '1.2' else 0x52F9DF, 0x40))
+        check(slip[:2] == [f'fld dword ptr [ebp + {exe["vehHandbrake"]:#x}]', f'fcomp dword ptr [{cutoff:#x}]']
+              and gexe.at(cutoff - 0x400000, 4) == struct.pack('<f', 0.001)
+              and 'test byte ptr [esi + 0x120], 4' in slip and 'fstp dword ptr [esi + 0x108]' in slip,
+              f'{name} handbrake bypasses slip write')
+        gate, stop = (0x4201D4, 0x420C85) if name == '1.2' else (0x467294, 0x4679A3)
+        gates = txt(dis(gate, 0x90))
+        stops = dis(stop, 0x53)
+        check(all(f'mov al, byte ptr [ebp + {exe[key]:#x}]' in gates
+                  for key in ('carFfbEnabled', 'carDirectSteering')) and
+              f'mov ecx, {exe["ffbManager"]:#x}' in txt(stops) and
+              all(any(f'[{exe["ffbEffects"] + i * 4:#x}]' in op for op in txt(stops)) for i in range(5)),
+              f'{name} stock FFB gates, manager and five effect IDs')
+        check(exe['ffbStart'] in calls(dis(0x42095A if name == '1.2' else 0x467807, 0x30)) and
+              'ret 4' in txt(dis(exe['ffbStart'], 0xD0)) and calls(stops) == {exe['ffbStop']} and
+              f'cmp dword ptr [edx + {exe["ffbEffectId"]:#x}], ecx' in txt(dis(exe['ffbStop'], 0x30))
+              and 'ret 4' in txt(dis(exe['ffbStop'], 0x30)), f'{name} FFB Start and Stop ABI')
         # RotationMatrix through its thunk: `jmp [IAT]`, the IAT entry the import of LS3DF's export
         gexe.pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_IMPORT']])
         iat = {imp.address for d in gexe.pe.DIRECTORY_ENTRY_IMPORT for imp in d.imports if imp.name == rotmat}
@@ -308,6 +329,11 @@ def main(a):
         # the suspension: fld [r + free length]; fsub; fnstsw ax; fmul [r + stiffness] ... fst [r + force] ... the
         # damper, the on-ground bit cleared from the flags, the compression stored
         wc = txt(dis(exe['vehicleWheelsColl'], 0x2400))
+        reg = 'edi' if name == '1.2' else 'esi'
+        check(f'mov ecx, dword ptr [{exe["tyreTypes"]:#x}]' in wc and
+              any('dword ptr [ecx + eax*8 + 0x24]' in op for op in wc) and
+              'sub eax, 0x5c' in wc and f'mov dword ptr [{reg} + 0xb0], edx' in wc and
+              f'mov eax, dword ptr [{reg} + 0xb4]' in wc, f'{name} wheel material cache and selected tyre row')
         regs = [s.split('[')[1].split(' ')[0] for s in wc if s.startswith('fmul dword ptr [e') and s.endswith(f'+ {wheel["kWheelStiffness"]:#x}]')]
         ok = False
         for r in set(regs):

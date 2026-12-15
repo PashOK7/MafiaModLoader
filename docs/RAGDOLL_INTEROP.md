@@ -91,12 +91,56 @@ for the C, C++ and Rust contract.
 
 ## Physical model paths
 
-The rigid path cooks closed convex pieces from each connected model surface and subdivides
-around recesses. Detached soft headwear selects thin shell contact from the same cooker.
-The shell merges adjacent near-planar triangles when their union is convex at the skin
-thickness. This keeps concave edges and openings while reducing continuous collision work.
-Dropped inventory and both SDK and native mission props use solid contact. Their game poses
-follow the solver through flight, contact and sleep.
+For solid contact, each closed convex component uses one hull. The cooker partitions a
+closed concave component along its model face planes and verifies the combined volume of
+the resulting convex cells. Open components and explicitly requested shells use thin contact
+surfaces. The shell merges adjacent near-planar triangles when their union fills its convex
+outline. The shared solver uses a 1 mm penetration tolerance for thin surfaces.
+Dropped inventory, SDK props, native physical objects, `C_box_new` props and native
+breakable fragments use the solid-contact cooker. Native handoff requires a registered
+moving primitive, finite positive mass and prepared scenery coverage. Their game poses
+follow the solver through flight, contact and sleep. A broken phone
+booth keeps the fragments created by the game. Each piece enters the same Jolt world as the
+other pieces and the ragdolls, with a collision shape cooked from its own model.
+Fracture requests a fresh scenery scan before the first solver step of its
+loose pieces. The rigid provider also retires a cached stationary body when
+its visual enters the moving set.
+
+Tommy's stock on-foot movement queries the shared Jolt collider of each SDK and adopted native
+scene prop. Native movement resolves the selected planes for blocking, sliding and support.
+The provider applies a bounded impulse at the actual contact point when Tommy pushes a movable
+body. Small debris and inventory pickups remain outside this walking query.
+
+The provider traces shots against the visual triangles of these loose props. Ordinary physical
+props receive the same impulse per point of bullet damage as Mafia's native physical actors.
+The provider uses the native dropped-object shadow policy on adopted frames. Their original
+shadow receiver modes return when the provider releases them.
+
+The Colt 1911 and Thompson detach their native magazine on the weapon's reload animation cue.
+The provider adopts the detached actor and cooks its visual mesh. Ejected brass and shotgun
+casings use the two original casing models and take their starting velocity from the native
+ejection. On acceptance the loader hides the native pool frame and retires the actor. When the
+engine ejects into that slot again, the loader restores visibility before the new ejection is offered
+to the provider. The engine can therefore display and simulate the casing if the handoff fails.
+New solid Jolt contacts also drive spatial impact sounds. Casings use their original
+surface-dependent sounds and dedicated three-voice pool. Dropped inventory retains the sound
+profile from native flight. Adopted native actors and SDK props use a separate bounded pool
+and the native rigid impact table. The provider reports the strongest new hit for each body
+in a step and leaves resting contact silent.
+The casing provider fits a cylinder to each original casing model. Contacts between casings and
+projectile queries use that same cylinder at its current physics pose. Side contact with a
+supporting surface supplies resistance to axial rolling. The native casing mesh is retained for rendering.
+The host retains transferred casings until mission cleanup or provider unload. Detached
+magazines retain their 45-second lifetime and separate cap of 24.
+The ragdoll hotkey Ctrl+Shift+F9 places 50 brass casings at rest in a 20 cm cube
+centred three metres along the camera's aim. They accumulate alongside
+ordinary ejections in the same simulation.
+
+With `ground_contact_trace` enabled, `ragdoll.dropped_items` includes the
+first and deepest rigid contact against a ragdoll. The casing floor trace
+reports loss of support after a vehicle contact and compares the native and
+Jolt road queries. `ragdoll.static_floor {at: [x,y,z]}` compares the two
+vertical queries below a point while the solver is running.
 
 Road vehicles use one convex proxy for each moving model part and keep the native wheel
 identity and contact path. The cabin uses its own interior collision and railway carriages

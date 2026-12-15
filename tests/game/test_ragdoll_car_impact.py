@@ -30,6 +30,8 @@ def test_hidden_truck_physically_hits_body(g):
     if any(m['id'] == 'ragdoll' and m['loaded'] for m in mods):
         g.call('mod.unload', id='ragdoll')
     previous_car = g.player()['vehicle']['actor']
+    # Finish the native exit before assigning a different driver's seat.
+    assert g.on_foot(), 'Tommy did not leave the starting car'
     ground = g.call('world.ground', at=[-1981, 0, 75])['height']
     car = g.call('world.spawn', car=61, at=[-1981, ground+.1, 75], dir=[0,0,1])['actor']
     g.made.append(car)
@@ -48,13 +50,21 @@ def test_hidden_truck_physically_hits_body(g):
     g.call('ragdoll.start', actor=actor)
     g.call('human.hit', actor=actor, type=0, dir=[0,0,0], damage=1000)
     g.sleep(2500)
-    body = next(b for b in g.call('ragdoll.state')['ragdolls'] if b['actor'] == actor)
-    assert body['fastest_part'] < 1, body
+    for _ in range(13):
+        body = next(b for b in g.call('ragdoll.state')['ragdolls'] if b['actor'] == actor)
+        if body['fastest_part'] < 1 and 'static world' in g.call('ragdoll.inspect', actor=actor):
+            break
+        g.sleep(250)
+    else:
+        raise AssertionError(f'the start body did not settle: {body}')
+    g.log(f"truck target settled at {body['age']:.3f}s")
+    assert (g.player().get('vehicle') or {}).get('actor') == car, 'Tommy left the truck before the approach'
     x, _, z = body['chest']
     approach = [x, 0, z - 5]
     approach[1] = g.call('world.ground', at=approach)['height'] + .1
     g.tool('teleport', actor=car, to=approach, dir=[0, 0, 1])
     g.sleep(150)
+    assert (g.player().get('vehicle') or {}).get('actor') == car, 'Tommy left the truck during positioning'
     seq = g.latest()
     contacts = set()
     distance = fastest = travel = 0

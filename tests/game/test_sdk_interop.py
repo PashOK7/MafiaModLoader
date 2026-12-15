@@ -14,6 +14,34 @@ def exercise_clients(g, *, stereo):
     def command(name, **args):
         return g.call(f'{PROBE}.{name}', **args)
 
+    def finish_camera_samples():
+        # A fixed duration can span fewer than 12 callbacks when both labs render.
+        state = command('camera')
+        for _ in range(24):
+            if not state['remaining']:
+                return state
+            g.sleep(100)
+            state = command('camera')
+        raise ToolError(f'camera samples did not finish: {state}')
+
+    def stationary_facing():
+        # The vehicle pointer clears before the exit animation finishes. Measure
+        # both translation and rotation without sending any camera action.
+        previous = g.player()
+        stable = 0
+        for _ in range(50):
+            g.sleep(100)
+            current = g.player()
+            if (not current.get('vehicle') and dist(previous['pos'], current['pos']) < .005
+                    and dist(previous['facing'], current['facing']) < .005):
+                stable += 1
+                if stable == 3:
+                    return current['facing']
+            else:
+                stable = 0
+            previous = current
+        raise ToolError(f'player still moving before camera measurement: {previous}')
+
     for mod in (PROBE, 'ragdoll'):
         info = next(m for m in g.call('mods.list') if m['id'] == mod)
         if not info['loaded']:
@@ -40,23 +68,20 @@ def exercise_clients(g, *, stereo):
         w['flags'] & 1 and w['slip'] > .1 and math.hypot(*w['force']) > 50 for w in contacts), contacts[:4])
 
     g.check('player can leave the car', g.on_foot())
+    stationary_facing()
     command('camera', held=.04, frames=12)
-    g.sleep(250)
-    g.check('a non-camera client cannot send action samples', command('camera')['accepted'] == 0)
+    g.check('a non-camera client cannot send action samples', finish_camera_samples()['accepted'] == 0)
     command('camera', on=True)
     g.sleep(100)
     before = g.player()['facing']
     command('camera', held=.04, frames=12)
-    g.sleep(450)
-    state = command('camera')
+    state = finish_camera_samples()
     g.check('camera input turns the native player and keeps raw SDK readings separate', state['accepted'] >= 6 and
             dist(before, g.player()['facing']) > .15 and state['raw_peak'] <= .01, state)
     command('camera', capture=True)
-    g.sleep(500)
-    before = g.player()['facing']
+    before = stationary_facing()
     command('camera', held=.07, frames=12)
-    g.sleep(450)
-    blocked = command('camera')
+    blocked = finish_camera_samples()
     turn = dist(before, g.player()['facing'])
     g.check('general action capture takes priority', blocked['accepted'] == 0 and turn < .07,
             {'input': blocked, 'turn': turn})

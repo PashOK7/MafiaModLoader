@@ -48,6 +48,97 @@ Historical owner PIDs and installed hashes are receipts, not instructions to con
 
 ## Done
 
+- **Vehicle substeps and force feedback SDK (2026-12-15).** The occupied car
+  reports matched contact geometry and forces, simulation time, drivetrain
+  and per-wheel state. Per-mod contact thresholds leave crash events intact.
+  Stock driving effects have a single suppression owner and `joy.state`
+  reports capabilities and steering gates. See the [SDK guide](MODDING.md#native-wheel-telemetry-for-force-feedback).
+
+- **Upscaler upgrade for the original DLSS pack (2026-12-11).** The
+  Renegade patch replaces the existing mod in place and retains its
+  configuration and NVIDIA files. Upscaler exposes DLSS, FSR and Off
+  through one in-game selector. Both retail builds verified provider
+  switching after importing their legacy presets.
+
+- **Frame Generation buffer capacity (2026-12-10).** The graphics
+  SDK and DLSS sidecar reserve the configured number of extra images.
+  Both retail labs checked changes from one to three outputs and the
+  release on Off. [Validation](JOURNAL.md#2026-12-10--frame-generation-buffers-sized-for-the-selected-mode).
+
+- **DLSS hot reload and native fallback (2026-12-10).** Upscaler
+  ties GPU requests and replies to the active DLSS worker. Both
+  retail builds recovered after hot reload, sidecar restart and a
+  deliberate worker stall with the same Ultra Performance preset.
+  [Validation](JOURNAL.md#2026-12-10--dlss-recovery-after-hot-reload).
+
+- **Native crates and closed concave props (2026-12-07).** The provider
+  admits the shared native crate class as its scenery becomes ready.
+  Closed concave models use a volume-checked partition, preserving their
+  recesses. Both retail builds verified the mission 11 crate handoff and
+  a repeatable impact against the rebuilt barrel.
+  [Validation](JOURNAL.md#2026-12-07--native-crates-and-solid-concave-props-in-jolt).
+
+- **Native walking and rigid impact audio (2026-12-07).** Tommy's native walk
+  queries the shared Jolt prop colliders for obstruction, support and physical
+  pushes. New solver impacts on props and dropped inventory use the original
+  sound table. The two casing classes keep their dedicated profiles and pool.
+  [Retail validation](JOURNAL.md#2026-12-07--native-walking-and-impact-audio-for-rigid-props).
+
+- **Camera-relative casing cube (2026-12-07).** Ctrl+Shift+F9 creates 50
+  cylindrical brass casings at rest. The cube centres three metres along
+  the camera's aim. Repeated presses add casings to the scene.
+  [Hotkey and retention validation](JOURNAL.md#2026-12-07--three-metre-casing-cube-and-accumulation).
+
+- **Casing contact and projectile geometry (2026-12-07).** The ragdoll provider
+  uses a cylinder fitted to each casing for both collision and projectile queries.
+  Supported axial rolling loses energy through a bounded opposing torque.
+  Both retail builds verified native pellets, casing-to-casing contact and rest.
+  [Runtime checks](JOURNAL.md#2026-12-07--cylinder-contacts-and-projectiles-for-casings).
+
+- **Casing retention (2026-12-07).** The loader retains transferred cases
+  for the active mission and cleans up on provider unload. Colt and shotgun ejections retained their visual
+  and physical bodies past the former timeout on both builds.
+  [Retention and shotgun audit](JOURNAL.md#2026-12-07--casing-retention-and-shotgun-input).
+
+- **Casing pool reuse (2026-12-07).** The loader starts ownership at the
+  engine's actual ejection. Both builds transferred reused Colt and shotgun slots
+  with the original contact audio. With the provider unloaded, the reused
+  shotgun slot retained its original model and native motion.
+  [Lifecycle and checks](JOURNAL.md#2026-12-07--casing-ownership-follows-native-ejection).
+
+- **Physical reload debris (2026-12-06).** The shared model path takes the
+  native detached Colt and Thompson magazines and both casing classes.
+  Casings report solid impacts for the original material-specific landing
+  sounds. Twelve live checks passed per build at that stage.
+  [SDK contract](RAGDOLL_INTEROP.md#physical-model-paths).
+
+- **Mission-placed ragdolls (2026-12-07).** The December 5-derived build gives supported
+  stationary rigs a physical body and yields to the scene when its script changes their pose.
+  Both builds passed visible projectile response, pose restoration on hide, script control,
+  repeat reveal and hot reload on a model with no native human owner.
+  [Mission checks](JOURNAL.md#2026-12-07--mission-placed-corpses-restored).
+
+- **Road and loose-body contacts (2026-12-06).** Road impacts use cached convex model
+  parts and native wheel identities. Solid props and dropped weapons use model-derived
+  convex pieces and precise contacts throughout the solver step. The visible pose follows
+  the body's position at sleep and the projectile acts at its actual hit point. The
+  grouped-impact replay exercises the bounded solver work after several contacts in one
+  native frame interval.
+  [Audit and results](JOURNAL.md#2026-12-06--ragdoll-regression-audit).
+
+- **Ground corpse and weapon regressions (2026-12-06).** Ground corpses with model contact
+  suppress their duplicate engine collider and keep the player able to walk through. The
+  visible pelvis follows the simulation after sleep and wake. Dropped weapons correct shallow
+  model penetration and react to downward shots on the ground. Both retail builds passed the
+  combined corpse and dropped-item fixture. [Results](JOURNAL.md#2026-12-06--corpse-and-grounded-weapon-regression-fix).
+
+- **Physical inventory drops (2026-12-06).** The SDK follows a native item from its flying actor
+  into the pickup registry, with an owner-scoped pose API, a temporary controller grip and exact
+  native collection. The ragdoll mod takes the flight into Jolt and tests contact against its own
+  bodies. Both retail builds passed the lifecycle fixture for contact, handoff, client reload, save
+  restoration, and one-time pickup with the original ammunition.
+  [SDK contract and simulation](RAGDOLL_INTEROP.md#physical-dropped-inventory-items).
+
 - **Sniper Lens example (2026-12-05).** Mafia 1.2 and 1.0 get scene-driven scope reflections,
   a rounded, softly blurred glass edge, a circular widescreen aperture and the native reticle.
   The scene-lit bevel, secondary glints and chromatic edge accompany a short scope entry.
@@ -1281,6 +1372,954 @@ V VR, F fishing, K skateboard, P airplane, C achievements, A the agents themselv
   cars and speeds. For a manual-gear advisor, verify native ratios against real upshifts and downshifts, then compare
   recommendations offline. For a steering advisor, add road geometry and measure fast cornering and contact cases
   before exposing a runtime forecast to mods.
+- **Fair Play race opponent.** The [steering prototype](RACE_STEERING.md) drives the opening sector through the
+  first tight turn in both builds using recorded native opponent paths and preview braking. The clean countryside
+  benchmark now has a 74.43 m asphalt sector, native grass contact validation per wheel and repeatable simulation timing.
+  The solo 1.2 circuit has a native Brubaker flying-lap baseline of 108.839 s over 46 ordered gates, with zero
+  grass contacts. Its Rust runner captures vehicle calibration automatically and displays the projected path
+  and pavement limits from the game. The Fair Play CUDA runner optimizes over the native asphalt corridor,
+  ranks flying laps between the ordered finish-line crossings, and qualifies four-wheel materials on the CPU
+  and in the game. Local pace and tangent-matched line repairs reduced Brubaker's native flying lap to
+  98.150 s. The [Fair Play baseline](RACE_BASELINES.md#fair-play-circuit-2026-11-29) records the fixed-sector
+  split and steering comparison. Accumulate all loaded material violations across native wheel solves.
+  The manual race HUD now accumulates native wheel-solve contacts, distinguishes grass from other
+  non-asphalt material, and exposes interpolated lap time, live speed and ordered gate progress.
+  Ghost playback requires recorded body orientation, wheel motion and the matching live car's geometry
+  for both the first and subsequent ghosts. New Fair Play receipts include the necessary native trace.
+  The [TrackMafia importer](RACE_STEERING.md#archived-trackmafia-comparison-ghost) can show the
+  archived 78.865 s lap beside the manual reference on the same timing-line clock.
+  The 80.091 s manual benchmark permits kerb contact. The Fair Play runner can pass the
+  same surface policy to gate surveying, Rust CPU, CUDA and native wheel qualification.
+  The 86.196 s modeled candidate used that policy and failed native qualification on dirt
+  road after gate 36. Rust now checks the flying-lap finalists on three independently
+  settled releases. Retain different viable continuations for native replay and measure
+  how often the model shortlist qualifies on new releases.
+  The three-release search produced an 88.149 s native lap with the 1,000 m run-up.
+  The first tight sector still spent 4.080 s on service brake versus 1.600 s in the manual
+  witness. Base steering limits on the calibrated tyre and surface response and compare
+  approach, brake onset and exit control together through the next bend.
+  Prioritize pace-limit and pedal-release trials at low edge intervention when the simulated route
+  can carry more speed, and retest them on the shared point-to-point and flying-lap paths.
+  Measure first-window alternatives independently of the eventual winning continuation. For tighter
+  sections, move the initial branch point before the braking onset and compare entry and exit states
+  with the line, service brake and throttle varied together.
+  The shared windows now physically replay a third candidate through the next surveyed gate,
+  including candidates with sustained throttle and a later brake. The initial quality gain is
+  small on Fair Play and countryside. Expand control and line exploration ahead of the remaining pace limits.
+  A Fair Play refinement from the 94.324 s plan ran a clean 93.435 s in the 1.2 lab.
+  The search-release forecast was optimistic by 1.662 s on that native attempt. Qualify the
+  flying-lap shortlist across independently settled releases before promoting its estimated gain.
+  The flying-lap CUDA search now varies spatial pedal and gear schedules alongside line and target pace
+  using the shared point-to-point policy representation. Two joint searches produced a 90.076 s native lap
+  for Brubaker. Trace-guided later braking lowered the native lap to 88.817 s. The fixed-budget search trial
+  reduced upload volume but left time to a matched-quality lap open. Reuse the state through the braking approach
+  when action-only candidates share the same prefix. The 1,000 m cold survey and calibrated initial
+  geometry and speed seeds reached a 97.258 s native Brubaker lap against 108.830 s on the same survey.
+  A single continuation batch matched the run-up to the timed-lap approach and raised start speed to 193.4 km/h
+  at 96.697 s native. The first flying window now extends into the run-up by the
+  modeled braking distance and the controller's wheel preview. Verify whether the
+  wider window finds better start and first-sector states on matched searches.
+  The point-to-point and flying-lap entry points use the same overlapping
+  gate-window optimizer. The flying-lap clock places gate zero at the first
+  crossing, using the full run-up to establish the entry state on each rollout.
+  All seven windows ran on the kilometer survey. The selected native Brubaker
+  plan finished in 92.105 s with recorded asphalt checks passing.
+  Native replay now pauses and resumes through the Esc menu in both builds.
+  The focused Brubaker benchmark selects separate brake pressures within
+  the first tight turn and passed the requested interval in 9.573 s.
+  The per-tick continuation verified all 288 saved brake commands in Mafia
+  1.2 and finished the same sector in 9.535 s with the revised exit line.
+  Gate windows test alternate apex stations and entry/exit sides with
+  coupled controls. An apex branch must improve the complete qualified
+  route before it can displace the current winner.
+  Brake reduction and later-braking trials require a new continuation
+  line and action sequence through the affected corners. Compare the
+  complete route from a matched state. Verify the revised cold search
+  on Fair Play and a different car and route.
+  Use failed releases to seed local continuation repairs before
+  pruning a promising line. Record the number of repaired candidates
+  that qualify and the native time of the selected policy.
+  Recompute every Fair Play run-up from a stationary release. Compare
+  crossing speed and the first section with the owner's native trace.
+  Run-up elapsed time is diagnostic. Cache reuse remains gated on a
+  higher matched native crossing speed and a usable continuation.
+  The independent full-power approach revision found a clean 90.154 s
+  native lap in 287.625 s including calibration. Its selected plan
+  crossed the line at 189.496 km/h. The fastest clean modeled opening
+  reached 194.983 km/h. The native 198.181 km/h entry benchmark and
+  the sub-80 s lap within five minutes remain open.
+  The entry floor now follows complete matched-release simulations.
+  Verify the native timing and wheel material after the preflight
+  continuation repair, and measure whether changes to both the line
+  and steering authority improve the binding-angle sections.
+  Live snapshot recovery applied one correction at tick 4704 during
+  a clean 89.171 s lap. The correction took 14.894 ms and the capture
+  recorded no recovery errors. Repeat this result on fresh plans.
+  An earlier qualified cold lap ran 89.903 s after 281.269 s of search
+  and calibration. Its native line speed was 189.249 km/h. The
+  separate 194.991 km/h opening passed four timed gates and then
+  failed the full-lap wheel material check.
+  Compatibility-based joins found a clean 90.664 s lap at
+  194.985 km/h on the line. Exit-speed screening raised the best
+  qualified native entry to 196.212 km/h with a 94.494 s lap.
+  The extended outside-position search holds the qualified native
+  line-speed record at 197.751 km/h. The first alternate finished
+  in 86.820 s after 553.862 s of search and calibration. The
+  diverse standing approaches and combined circuit windows
+  raised the five-minute search record to 86.129 s at 196.683 km/h
+  after 279.606 s of search and calibration. The extended timed power-loss
+  comparison set the native lap record at 84.419 s after 548.720 s
+  with 196.901 km/h on the line. Both native acceptance targets
+  remain open.
+  The paired cold rerun with the current state-based continuation
+  solver gave 87.396 and 84.445 s natively within the five- and
+  ten-minute planning budgets. It screened more candidates than the
+  archived cold benchmarks at both budgets. The archived laps were
+  faster by 1.266 and 0.026 s respectively.
+  The owner requested a continuous refinement run on existing
+  verified policies. Its first round ran 82.679 s natively,
+  cutting 1.740 s from its starting policy, and the second
+  round started automatically. Track the native leaderboard
+  independently of the cold-search acceptance targets.
+  On the RTX 3070, screening the same 1,024 standing-release policies
+  in one CUDA dispatch was 2.8–3.0 times faster than batches of 384,
+  with identical results. Widen sparse timed windows within their
+  time budget. Separate native calibration from offline CUDA search
+  so search can overlap the preceding policy's native validation.
+  Pace CUDA to a 50% duty cycle during validation. The first complete
+  concurrent round ran 40.15 rollouts per wall second, with 42.8% of
+  native validation spent in search kernel and synchronization time.
+  Track frame times, throughput and native qualifications over longer
+  runs. Investigate the game-thread hitch while arming the controller.
+  The stopped continuous run reached 80.650 s by attempt 57. A
+  gate-matched audit localizes the largest gap to the middle linked
+  sequence. Rebuild pace and geometry together, qualify the exit
+  before the full lap, and give faster legal exits a downstream
+  repair when they fail later. Measure the resulting split gains,
+  matched laps and native result on different vehicles and routes.
+  On Brubaker, the first protected repair pass retained one faster
+  intermediate split and generated 18 later repairs. None qualified
+  at the linked exit. Use the measured entry state, including yaw,
+  speed and gear, to solve a reachable successor before trying a
+  new whole-lap promotion.
+  The state-based handover retained 108 faster legal intermediate
+  passes on Brubaker. Multiple entry states and a second wave from
+  the best legal trajectory produced 36 compliant exits. The best
+  combined split was still 0.052 s slower than the incumbent.
+  Improve the reachable set at the intermediate gate and compare
+  trajectories under the same wheel material and full-lap tests.
+  The shared inward-preview proposal qualified CUDA prefixes on
+  Brubaker, Falconer, and the Countryside Bolt-Thrower. It produced
+  no full-route gain attributable to that proposal and was reverted.
+  Generate linked turn-in, pedal profile and reachable exit state
+  together earlier in cold search. Compare driven position and
+  speed at matching sections and the full-route time on both
+  standing routes and flying laps.
+  The opt-in joint cold solver now searches overlapping gate windows
+  with simultaneous lateral shape, steering and pedal proposals.
+  Compare its complete matched-release exports and native results
+  before replacing either legacy search entry point.
+  See [minimum-time driving architecture](JOINT_RACE_ARCHITECTURE.md)
+  for the control-state formulation, multi-fidelity CUDA search and
+  the offline motion audit required before another live trial.
+  Follow the [autopilot development plan](AUTOPILOT_DEVELOPMENT_PLAN.md)
+  for component replacement, native qualification, parallel scheduling,
+  RT and Tensor integration, and live traffic control.
+  Use the matched Fair Play launch and contact failure alongside the
+  independent straight-line weaving regression when qualifying the
+  first replacement slice.
+  The equal-output accelerator audit found an OptiX gain on static
+  batches and a ray endpoint mismatch. Validate the matching query
+  semantics and the end-to-end rollout cost before deployment.
+  Keep Tensor pruning experimental until it preserves the full-model
+  winners on independent fixtures.
+  Compare OptiX surface precomputation, Tensor manoeuvre proposals and
+  reuse of verified continuations on the first linked section before
+  scaling them to complete routes. The offline 1 m single-triangle
+  surface map matched exact CUDA ray outputs on all three fixtures and
+  improved large batches consistently only on Forest. Keep the indexed
+  CUDA path in the rollout pending a map with a consistent gain and
+  verified material and native contact semantics.
+  The first paired proposal trial found better short-window asphalt
+  completion rates with correlated coefficients on all three routes,
+  at similar yield with FP32 and Tensor decoding. Test these proposals
+  across successive linked windows with measured clearance and
+  independent releases before changing the driver.
+  The guarded lab probe delivered 43 selected service-brake commands
+  on the next physics step across all three routes using saved policies.
+  The opt-in 64-bit Rust/CUDA worker delivered one revalidated correction
+  per route to the native brake actuator. Each route rejected a late
+  response and continued through a dropped request. Separate native
+  stall tests stopped all three cars on allowed wheel materials.
+  The isolated [actuator audit](JOURNAL.md#2026-12-01--isolated-native-actuator-audit)
+  delivered all 45 native probes across the three Mafia 1.2 routes.
+  The shared Rust/CUDA model now reproduces the launch-latch freeze.
+  Native release snapshots supply previous speed to Rust and the live
+  CUDA scorer. The [Rust/CUDA body audit](JOURNAL.md#2026-12-01--continuous-body-clearance-in-rust-and-cuda)
+  matches the native triangle hits and clear sweeps on Forest and
+  Countryside using exported hull spheres and scenery. The
+  [Forest box and seam audit](JOURNAL.md#2026-12-01--box-and-seam-clearance-with-optix-candidates)
+  validates the tested bridge geometry. The
+  [OptiX corridor benchmark](JOURNAL.md#2026-12-02--optix-body-candidates-across-three-route-corridors)
+  matches the exhaustive CUDA bounds on all three surveyed routes.
+  The [batch-size comparison](JOURNAL.md#2026-12-02--optix-batch-size-and-submission-count)
+  measures the effect of merging ready queries and preserving spatial
+  locality. The [resident contact comparison](JOURNAL.md#2026-12-02--resident-body-contact-pipeline)
+  compares sparse OptiX and indexed CUDA with a shared exact contact
+  kernel. Indexed CUDA led in both tested query orders. Qualify geometry
+  coverage and forecast drift before candidate scoring. Set live batch
+  dispatch from measured tail latency under native rendering. Carry absolute
+  commands into the live scorer and exported plans.
+  See the plan's [open control restrictions](AUTOPILOT_DEVELOPMENT_PLAN.md#open-control-restrictions).
+  Full-route selection in the joint experiment ranks all configured
+  releases on CUDA before Rust confirmation. Audit the rejected field,
+  search depth at equal budget, the nominal-only prefix beam and the
+  live worker's progress score as part of the
+  [cold-search scale-up](AUTOPILOT_DEVELOPMENT_PLAN.md#3-scale-cold-search-across-the-cpu-and-cuda).
+  The [CUDA checkpoint audit](JOURNAL.md#2026-12-02--shared-cuda-rollout-prefixes-across-releases)
+  preserved the Forest winner across seven releases. Keep the
+  experiment out of default screening and measure legal finishes per
+  second alongside replay savings before routing traffic to it.
+  The [matched-width profile](JOURNAL.md#2026-12-02--cuda-rollout-timing-and-rust-confirmation)
+  measured the full-replay tail separately and checked deferred Rust
+  confirmation against the entire frozen field. Compare independent
+  result delivery and confirmation queues at equal end-to-end budgets.
+  The [independent delivery audit](JOURNAL.md#2026-12-02--independent-cuda-rollout-delivery)
+  checked CUDA streams and release-priority Rust workers on frozen
+  fields. Use their timing and winner checks in the end-to-end search
+  comparison, including checkpoint setup and the full replay path.
+  The [survey-only cold run](JOURNAL.md#2026-12-02--cold-search-from-the-three-full-surveys)
+  adds queued Rust verification to full-route CUDA search. Countryside
+  uses its route-specific contact survey and diversified seed lines.
+  The [live search viewer](RACE_STEERING.md#live-search-viewer) shows
+  contact triangles, candidate guides and CUDA outcomes at batch boundaries.
+  It can inspect the Rust-simulated body and wheels and replay the recorded
+  search timeline.
+  The [first native drives](JOURNAL.md#2026-12-02--first-native-drives-of-the-survey-only-plans)
+  reached every gate on the first attempt. A separate Countryside
+  release exposed a contact and paved-surface failure before gate 13.
+  Fair Play ran 98.854 s, within 23 ms of the same-release model and
+  18.764 s behind the manual benchmark. The [pace audit](JOURNAL.md#2026-12-02--cold-policy-pace-and-brake-attribution)
+  found the bulk of the time loss at lower realized speeds. It verified a
+  planned brake pulse before timed gate 23 and reproduced an earlier
+  complete policy in 85.980 s on the same nominal model release. The
+  [linked gate 22–26 refinement](JOURNAL.md#2026-12-02--fair-play-timed-gates-2226)
+  widened the search to freshly generated guides with independent control
+  commands. It cut the section from 11.132 to 9.599 s at an identical
+  model entry. The separate native full-lap drives took 98.770 and
+  97.033 s with all gates, allowed wheel surfaces and no body hits.
+  The [whole-route comparison](JOURNAL.md#2026-12-02--whole-route-pace-priorities)
+  shows a slower split in 38 of 40 timed intervals after that refinement.
+  The [independent-control field](JOURNAL.md#2026-12-02--shared-control-field-and-longitudinal-audit)
+  widened command coverage, added straight steering proposals and
+  exported an explicit gear request. The three-route 75-second
+  comparison initially retained the baseline default.
+  The [longitudinal control follow-up](JOURNAL.md#2026-12-02--independent-longitudinal-controls)
+  extends shared feedback, flying continuations and Tensor coefficients.
+  The live Rust/CUDA command contract now carries releases and gears on
+  the observation tick clock. Native 1.2 tests passed independently
+  on the three actuator fixtures and verified next-tick CUDA delivery
+  in the two rural labs. The independent field became the default after
+  complete native runs on all three routes. The [75-second cold comparison](JOURNAL.md#2026-12-02--cold-search-batch-scheduling)
+  measures full-route-first refinement when matched seeds are available,
+  a wider feasibility search when needed, and CUDA block widths that
+  keep sparse fields moving. The [long-budget comparison](JOURNAL.md#2026-12-02--cold-search-returns-at-five-and-ten-minutes)
+  adds five-minute results on all three routes and a ten-minute
+  Fair Play witness. Fair Play gained 1.498 s over the five-minute run
+  from 1,872 additional complete CUDA candidates. Prioritize a wider
+  linked search and physical exit-state selection at equal short budget.
+  The [physical exit-state comparison](JOURNAL.md#2026-12-02--physical-exit-states-and-coupled-cold-proposals)
+  added an opt-in six-parent frontier and joint proposals over overlapping
+  windows. The [coupled proposal ranking](JOURNAL.md#2026-12-02--ranking-coupled-proposals-from-matched-results)
+  improved all-release yield in the tested coupled fields. Qualify the
+  first matched finish and preserve full-route depth and pace under the
+  same deadline before promoting this mode.
+  Keep the paired wheel-surface failure between timed gates 7 and 8
+  and the gates 22–26 gain as regression cases. Carry the command
+  contract into successive linked continuations and qualify motion,
+  clearance and deadlines in the first closed-loop slice on all
+  three routes. Advance on each component's own qualification
+  checks. The native pace target remains part of final qualification.
+  Compare linked exits against the native pace witnesses. Complete the
+  generated-field CUDA scheduling comparison as offline search work.
+  Retain five- and ten-minute end-to-end runs for qualification from
+  surveyed geometry, a stationary release and vehicle calibration.
+  The Brubaker acceptance lap must beat 80.090697 s in the game and
+  complete all ordered gates with allowed wheel materials. Use the
+  manual lap for comparison and inspect turn-in across the circuit.
+  Keep results from warm refinement separate from these budgets.
+  The Falconer state-based pass gained 0.061 s at one linked exit
+  and passed the native run, while its full lap remained slower
+  than the previous native best.
+  The Falconer pass improved two matched windows and its exported
+  plan ran 138.627 s natively on Fair Play in 1.2. Prepare a portable
+  timed-route fixture for the same comparison on a different route.
+  Keep alternatives at sector boundaries when their forward momentum
+  can make up a slower split. The projected next leg uses the surveyed
+  distance and calibrated drivetrain. Confirm candidates through the
+  continuation in the full model and on a fresh native release.
+  Give fresh clean openings a new continuation when their speed on
+  the timing line reaches the complete-lap speed floor. Use the
+  run-up duration as diagnostic telemetry.
+  Refine spatially distinct standing approaches before promoting
+  one to complete-lap search. Rank the approaches by speed on the
+  timing line and qualify their first timed gates from standstill.
+  Compare flying sector exits through the next gate on CUDA on
+  subsequent sweeps. Use the first sweep for full-circuit coverage.
+  Require matched Rust confirmation and a full native lap at the
+  fixed search budget.
+  Compare combinations of several disjoint timed windows when the
+  device budget allows. Keep their revised lines and exit controls
+  together through complete-lap qualification.
+  Revisit the final policy's strongest cap-driven braking discrepancy
+  with new approach geometry and a replanned continuation. Report how
+  many complete standing releases pass and whether the run improves.
+  Reserve time for the final joint replan when the late sector
+  fields use their qualification allowance.
+  Apply the common linked-turn solver to the loss of kinetic energy
+  during the standing run-up. Size the window from measured speed
+  and calibrated grip. Compare timing-line speed after qualifying
+  the opening, then qualify the entire lap before native release.
+  Compare linked lines with an explicit outside position before the
+  first turn. Generate the apexes, exit and commands in the same
+  proposal and apply the same rule in timed and approach windows.
+  Test linked lines through four consecutive bends with coupled
+  middle apex positions and revised pacing through the final exit.
+  Replan later failures of promising opening joins before discarding
+  them. Keep the speed floor, native wheel legality and fresh
+  standing-release requirement through full-lap qualification.
+  Use grade-aware speed deficits and reduce the priority of repeated
+  overlap so a limited search can reach other parts of the circuit.
+  Compare the covered windows and native lap at the same budget.
+  Test the transition across the timing line after run-up
+  refinement so the faster arrival state has a compatible line
+  through the first timed corners.
+  Regenerate the controls around a smoothed reversal, including its
+  exit, and check the downstream geometry before changing pace.
+  Compare short turn-in commands above normal steering feedback
+  authority on fresh geometry when measured yaw indicates a tight
+  turn. Use calibrated lock, slip feedback and full native validation.
+  Compare a longer powered turn-in with a gear request derived
+  from calibrated wheel torque at the measured corner speed.
+  Couple the stronger turn-in with a shorter exit line where the
+  extra distance offsets the gain in minimum speed.
+  Compare a path-length penalty in the corridor solver and use
+  the measured split to balance a shorter line against speed.
+  Revisit timed lifts using calibrated torque, drag and grade.
+  Change their line and exit commands together and verify the
+  entire standing-release rollout.
+  Check spatially separated timed power losses so one repeated
+  lift cannot consume the entire power-replanning budget.
+  Let a faster clean nominal rollout enter sector refinement when
+  its timing-line speed qualifies. Require matched full-lap checks
+  before replacing the primary policy.
+  Replan the beginning of a faster nominal lap from a qualifying
+  opening when its original run-up falls below the speed floor.
+  Measure device work per simulated prefix tick and size late
+  proposal fields around the time needed to qualify finalists.
+  Confirm a small field from late CUDA results if the usual CPU
+  ranking pass cannot fit. Keep full-lap qualification.
+  Measure parallel matched release checks on the same complete
+  policy and compare their split times with the serial replay.
+  Allocate the seed extension from recent regular-batch gains,
+  while preserving the timing-line speed and the total deadline.
+  Use remaining opening-refinement time for tighter changes after
+  a verified timing-line speed gain.
+  On a captured-release failure, compare compatible joins into
+  complete alternates that passed from the same stationary state.
+  Keep the fresh release and check the full merged policy.
+  Compare early post-line handovers and use measured state
+  compatibility when choosing a repair's join location.
+  The first continuation-join run crossed at 196.788 km/h, then lost
+  a legal wheel contact after 35 gates despite a clean release
+  forecast and one live correction. Compare the rolling preview
+  against the measured correction and handover before calling its
+  full-horizon qualification reliable.
+  The 197.649 km/h parallel-window alternate lost a legal contact
+  after 32 gates. Check the corrected progressive recheck interval
+  and shorter steering action on a fresh native release.
+  Precise corner proposals now derive lateral and braking envelopes
+  from calibrated vehicle grip. The former 43 m/s ceiling could
+  lower the proposed pace even on a straight section. Compare the
+  new joint geometry and control proposals on fresh native releases.
+  Partial line changes increase asphalt qualification. The revised
+  first turn coasts between brake applications and ran in 9.485 s
+  with the prior approach restored.
+  Cooling a separate exploratory branch after coordinate refinement
+  brought the Brubaker first-turn sector to 9.440–9.449 s in two 1.2
+  releases. Paired CUDA exit proposals vary brake, throttle and a
+  steering trim. A fast candidate ran 9.187 s before touching the
+  inside edge on a later release. Keep alternate qualified exit plans
+  and compare clearance, time and exit speed across multiple releases.
+  The shared search passed the 746 m and 2,286 m Countryside routes
+  from a fixed standing release. The full route checks its protected
+  split and native bridge material through all 46 gates.
+  The shared window shortlist preserves GPU ranking across parents.
+  The forest cold approach reached the bridge in 32.180 s natively.
+  Improve the transition through the protected gate and measure GPU
+  and CPU work separately before reducing late-window batches.
+  Extend paired proposals to the entry and apex geometry and test on
+  different circuits.
+  Qualify direct action schedules against several releases and improve the initial corner limits from
+  measured load and grade. Extend the closed-lap search to multiple release states
+  and compare GPU batch layouts and passing native traces under the same budget.
+  The controller derives wheelbase and steering limits from the selected car. Falconer Yellowcar and Bolt-Thrower
+  have high-speed trials with individual lateral acceleration budgets and paths. A 168.48 m driven approach
+  tests standing starts and native shift commands. The fixture supports entry, apex and exit profiles and
+  per-car steering preview. Live trajectory selection uses the native asphalt strip, measured wheel layout and
+  live speed. A short steering rollout screens the fastest candidate lines using measured yaw response and
+  the live steering law. The rollout uses the same speed and shift policy, measured drivetrain response
+  and collision-mesh grade. The native audit exposes longitudinal, lateral, RPM and gear errors.
+  The architecture review found that the time estimate, short rollout and applied controls use different
+  assumptions. The [minimum-time design](RACE_STEERING.md#minimum-time-design) starts with reproducible
+  native replay and a surveyed finish beyond the bend. The bridge now replays tick-indexed player actions
+  and the fixture verifies manual gearing. Both builds generate wheel roughness from a shared
+  pseudo-random stream outside the car save. The feedback fixture compares fixed commands with live
+  tracking under stock physics. The forecast audit separates lateral body and wheel-relative errors and
+  compares selected with effective gear. The adaptive fixture now uses four-tick control batches, verifies
+  manual gearing and keeps a safe line unless switching is worth a control interval. The rollout reads
+  native steering and drivetrain parameters and uses fitted front and rear lateral response for the
+  two benchmark models. It predicts wheel torque during partial clutch engagement and estimates
+  the longitudinal loss from axle slip. The pose rollout now uses end-of-step velocity for displacement.
+  The lateral audit reconstructs the body position with measured planar velocity, body attitude and the native mass centre.
+  It reconstructs Bolt's position at about 1 mm p95 over one second, with the full forecast still around 0.08–0.11 m p95
+  at the wheels. Bolt's speed-dependent lateral and yaw gains and pitch/roll model are calibrated on dry asphalt.
+  The release-to-finish forecast has a separate uncorrected audit. Matching the standing-start clutch phases
+  reduced Bolt's finish error from 3.7–4.1 m to 0.16–0.53 m, with 0.41–0.44 m wheel lateral p95 over the full drive.
+  The measured-state reconstruction ends within 2.1 mm over the same runs.
+  Validate launch state explicitly from the native flags and refine the remaining speed error
+  around first-gear coupling and shift transitions.
+  The controlled Bolt replay matches at all 832 ticks in both labs with fixed inputs and synchronized draws.
+  Switching only future wheel roughness draws after tick 608 moves the finish 0.150–0.169 m sideways
+  in the matched trials. The fixed-command model comparison exposed about 20 m of finish error on the
+  manual replay schedule. Native quaternion composition and the drivetrain's post-impulse RPM update
+  reduce it to 12.6–12.9 m. The two-axle yaw model forecasts excess yaw acceleration from release to
+  10 m/s. The rollout now carries the extra tick of wheel steering cache observed in the native force loop.
+  The per-wheel dry-road solver reproduces the native body impulse given the wheel geometry and driveline
+  inputs. Native collision planes bring stateless wheel rays within 0.16 mm p95 of the probe points.
+  The powered fixed-command Bolt fixture advances wheel loads and contact forces from its own pose for
+  the full 832-tick run. It reuses the native low-speed supporting planes at launch. With measured future
+  roughness on the archived force tapes, finish discrepancy is 0.010–0.068 m. In recent trials holding
+  the initial roughness through the drive, it is 1.216–2.931 m. The fixture now advances each sampled
+  roughness phase from predicted travel. The four paired trials give 0.64–1.52 mm wheel planar p95
+  for the 2.46–2.77 s before the first unknown draw, with mixed changes at the end of the drive.
+  A controlled 832-tick experiment with full release snapshots matches the wheel draw counts and
+  effective radii to 0.006 mm maximum. The native steering rate now uses seconds, with scalar error
+  below 0.0000015 rad on those runs. Finish error remains 0.048–0.222 m with known draws.
+  With only the recorded body-rotation apply/drop decisions supplied to the diagnostic, the same tapes
+  finish 0.003–0.019 m away. The forecast now normalizes wheel steering quaternions before the separate
+  frame threshold in either body rotation mode. A revised schedule keeps all wheels on asphalt for
+  832 ticks in both builds with the optional body fix enabled. Known-draw finish error is 0.013–0.032 m.
+  Providing just the measured angular-velocity increments in the diagnostic reduces it to 0.001–0.005 m.
+  With matched starts and different hidden wheel streams, the legal native finishes separate by
+  0.203–0.265 m. Known-stream forecasts on those trials finish 0.003–0.024 m away.
+  Both builds' native angular acceleration is reproduced bit for bit with the measured moment,
+  and replacing only the angular hub lever with the recorded hub-minus-centre vector reduces
+  finish error to 0.002–0.005 m. The powered Bolt forecast now uses the verified native
+  body pose, angular impulse arithmetic, road ray and hub length. Across 20 known-stream
+  trials, median finish error falls from 0.0193 to 0.0074 m and two 1.2 trials regress.
+  The native float32 low-speed cache removes the one-tick late ray on two 1.0 launches.
+  Across 24 known-stream runs the cache update reduces median finish error from 0.0070 to
+  0.0049 m. The fixed-command forecast now preserves native arithmetic for velocity,
+  wheel travel, spring load, steering wheel axes and body impulses. Four fresh
+  known-stream passes finish 0.0013–0.0023 m away, with maximum route error
+  0.0018–0.0035 m. The float32 steering scalar matches 13,312 native samples
+  given measured input speeds. Fresh closed forecasts exceed 1 mm at launch before
+  the native draws diverge. Native dry-asphalt forces and transmitted torque now
+  match 53,248 measured-input wheel samples. The forecast uses the native
+  RPM step with current driven grip. Native launch and shift clutch arithmetic
+  and the X/Y/Z road normal sum bring the four fresh known-stream forecasts to
+  zero full-route path and wheel-track error. The native runs separate by
+  0.199–0.272 m when they receive different wheel streams. The live snapshot
+  check matches all 1,664 next-tick body positions and 6,656 wheel contacts.
+  The game-thread bridge's acquisition p95 exceeds 16 ms in both builds.
+  Shared snapshots and sequence-checked steering now reach the mission/input boundary
+  during uninterrupted driving. The lab preview accounts for the scalar and cached
+  wheel angles. With a common start and different controlled suspension streams,
+  its current default reduces maximum lateral error from 80.7/93.8 mm to
+  5.17/5.26 mm on 1.0/1.2 over 832 ticks. Median error is 0.80/0.77 mm
+  and p95 is 3.96/3.76 mm. The model matches all 1,662 covered next-tick
+  positions, 6,647 observed wheel contacts and 1,660 two-tick body positions.
+  The separate lab processes send 831 of 832 commands on time in each
+  build. An offline audit using fixed future commands and hidden new draws
+  matches all 3,284 twelve-tick body forecasts. At sixteen ticks, 119 of
+  3,268 differ by at most 1.11 mm. The candidate preview now applies
+  the first steering-dependent impulse using shared native contact
+  geometry. All 3,028 covered three-tick forecasts match across two
+  pairs of runs. The lower-penalty experimental setting gives 4.73/4.51 mm maximum
+  lateral and 7.86/4.75 mm planar tracking errors, with 831 of 832
+  commands timely in both builds. A separate 1.0 run found a one-tick
+  difference at the 2 m/s clutch slip threshold that added about
+  61 mm along the route. The earlier two-impulse setting remains the default.
+  The opt-in stream v2 accelerator has live same-start comparisons in both
+  builds. Targeted archived snapshots with perturbed RPM show that a small
+  anticipatory throttle trim can restore the expected clutch branch.
+  A native controlled clutch challenge uses equal release contact states,
+  recorded steering and a common suspension stream. Fixed gas deviates by
+  116.84/52.85 mm on 1.0/1.2. One inferred gas correction matches all 832
+  positions and all 3,328 wheel contacts in each build. With another
+  suspension stream and steering feedback, the threshold-only policy
+  reduces the maximum planar error from 52.17/61.50 mm to 9.76/7.29 mm.
+  An opt-in longitudinal steering cost lowered the planar 95th percentile
+  in two mixed comparisons per build. The measured peak improved in the
+  first pair and increased in the repeat. Native snapshots attributed
+  2.39/2.99 mm of late signed drift to body rotation about the centre of
+  mass in the experimental passes, with exact reconstruction of covered
+  steps and measurable cancellation from native rounding. Resolve the
+  remaining full-drive peaks of 6.69–7.25 mm and bound the effect of
+  unobserved wheel phases across more release states.
+  Replaying the six recorded mixed trajectories with known wheel draws
+  and recorded actuators reproduces all 4,992 body positions and 19,968
+  wheel contacts. A 16-stream median improves the offline point forecast
+  under fixed commands on most of the tested seeds. An earlier downshift
+  still leaves over 400 mm of maximum spread across the six simulated
+  alternative futures. Evaluate changes in trajectory and commands with
+  both full-drive tracking error and elapsed time measured on the game.
+  Local replay of the last upshift predicts about 11–12 mm of extra
+  finish progress for a one-tick delay. The same trace around the
+  upshift shows ineffective one-percentage-point accelerator cuts.
+  With the smooth schedule, a live one-tick delay gains about 0.57 ms
+  at the finish and changes the lateral path by up to 17.76/18.38 mm.
+  Fitted steering commands reduce that change to 2.32/1.51 mm in a
+  second native pair while preserving the measured time gain. Account
+  for this gear and steering coupling in real-time prediction. On the
+  fitted schedule with a different wheel stream, the established live
+  joint controller gives 8.66/6.95 mm peaks. The opt-in rotational
+  projection reduces longitudinal peaks in the repeat and shifts the
+  planar peaks from 6.74/6.99 to 6.68/7.19 mm. Extend candidate
+  forecasts beyond the first steering impulse using the current
+  contact and suspension state. A nominal fourth-step contact solve
+  matches all 135 covered native positions and improves the peak in
+  two of four comparisons. Clamped linear feedback delivers the first
+  command in about 0.35 ms median while total compute p95 still
+  exceeds 16 ms. Reusing third-step body states makes alternate
+  branch continuation about 2 ms cheaper. A second fourth-step
+  angle improves the modeled lateral residual by hundredths of a
+  millimetre in the offline ranking audit and leaves the agreement
+  rate with exhaustive ranking unchanged. The live comparison
+  increases full-drive peaks in both builds. A strict preference for
+  the reduced horizon's lowest peak also increases full-drive error.
+  The mirrored force replays show the longitudinal loss concentrates
+  at the driven tyres. A longitudinal tyre derivative improves 1.0
+  and regresses 1.2. Updating driven tyre derivatives from current
+  load and slip improves their short-horizon offline forecast, while
+  both the decaying and retained updates worsen full-drive live peaks.
+  The raw force error also loses persistence sooner than the
+  derivative. Validate integrated force and the candidate ranking
+  against the full contact rollout before expanding the angle search.
+  Measure in-motion correction after unknown draws, extend the wheel rollout to braking and measure its
+  cost before using it in the real-time planner.
+  Extend validation across cars, surfaces,
+  disturbed wheel contact and tighter
+  turns. Measure prediction coverage and correction across disturbances and
+  either match the complete initial state or compare performance across repeated native trials.
+  For Bolt, the first controlled time trial moves the final upshift by three ticks and gains
+  1.58–1.75 ms across two matched wheel streams in each build.
+  The automatic powered search generates fresh consecutive shift requests and spatial steering
+  commands. The first native winner holds second after the initial upshift and improves on
+  the previous reference by about a second. Widen the search beyond the first spatial guide,
+  refine steering and shift timing, and add braking after validating the brake contact model.
+  Score candidates by native replay and track the validated plan at the native input boundary.
+  Establish a lower bound covering all permitted inputs before claiming a physical optimum.
+  The race ghost compares a historical trace in the same chase shot as the live car.
+  The fixed-steering shift study compares multiple measured traces on the same native clock.
+  The offline rollout uses Rust kernels for native body and wheel math, tyre forces,
+  road rays, chassis impulses, engine and clutch, and grounded suspension contacts.
+  It reuses exact model checkpoints for controls with a common prefix.
+  The standalone Rust executable runs the full powered Bolt step and fixed shift sweep
+  from versioned scenario files. Native game verification uses the shortlisted command files.
+  The resumable 1.2 search continues from native winners. It gates promotions on
+  clean matched runs in two wheel streams and repeats the wider shift search periodically.
+  Its default evaluator submits complete candidate batches to the standalone Rust process.
+  Round 356 promoted the first Rust-batch winner after gains of 1.386 and 1.366 ms
+  in matched 1.2 lab runs. Release state and pavement clearance still affect comparisons across starts.
+  The 1.2 native fleet probe runs the original short route on shared 16 ms ticks with fleet-only
+  collision exclusions and rejects any wheel touching grass before the finish. Batch spawning
+  keeps native settling and restores the release before the first driving tick. At 32 cars,
+  the lighter setup kept two full-length witness traces bit-exact against the original setup
+  and measured 62.52 live FPS in one window. Full-drive measurements showed larger spikes at
+  24 and 32 cars. The live preset uses 16 cars after three runs at 62.49–62.51 FPS.
+  The extended countryside route uses a surveyed finish and ordered asphalt gates. The 16-car
+  draft stage exercises native service brake, clutch and handbrake. The Rust sports
+  stage optimizes estimated traversal time over the surveyed width and damps yaw
+  using the native sign convention. The first clean 16-car run through all 28 gates
+  finished in 52.443–53.835 s. Continuous steering preview and signed pedal
+  control improved every lane in the matched follow-up, with a 52.358 s winner.
+  The expanded line search and per-tick adjacent-gear comparison then reached
+  49.637 s with all 16 lanes clean. The model gates gear requests with the
+  stock redline formula and compares distance with and without the native
+  clutch transition. Its horizon currently uses longitudinal motion and the
+  line speed envelope. Predict grades, tyre load and lateral transients in
+  the long-route rollout before treating these local choices as lap optima.
+  The optional offline speed solver scores each lateral proposal with a
+  tyre-force constrained braking pass and native-power forward reachability.
+  The 3,374-evaluation search had four native finalists. The accepted
+  candidate ran 47.313 s with 16 clean cars, ahead of the 49.641 s recorded
+  reference. The best calibrated envelope reached 47.141 s. Close the model
+  gap by replaying shortlisted schedules with road grade, load transfer,
+  steering and shift transients before promoting a solved profile by default.
+  The offline driver-action search measured 387 Rust rollouts in 0.056–0.072 s.
+  Its best 24 m start was 3.620 s in the model and 3.642 s in two native
+  holdouts, ahead of the 3.783 s stock-pedal reference. The offline corner
+  search adds calibrated primary brake and rear handbrake forces to the
+  four-wheel rollout, with native asphalt triangles and closed-loop Rust
+  steering. The model now resets the primary brake accumulator on release,
+  audits the direct secondary inputs against a separate trace and uses the
+  surveyed route progress to place control sequences. Native validation
+  still covers the composed windows and independent streams. Extend it to
+  jointly optimized transitions between windows, wet or
+  mixed surfaces, and controlled slip with verified gains.
+  The continuous dry-road Rust rollout reproduces the finish of verified
+  1.2 policies and screens joint edits over three matched wheel streams.
+  The native grass bit still limits surface coverage. The calibrated
+  1.2 launch rollout starts from the captured release, including pedal
+  caps, automatic clutch rearming and throttle-lift transitions.
+  Timed launch refinement can hold and release the clutch before
+  movement and compose the result with the spatial race policy.
+  Extend the checks to additional release poses, wheel phases, surfaces
+  and controlled slip.
+  Near the left edge, continuous rollouts can score a clean trajectory
+  where the rear-left wheel touches grass in the game. The dry 1.2
+  rollout now applies the native suspension-stop impulse. The corrected
+  search reached 42.027 s on a clean lane, but the policy touched
+  grass in other attempts. An alternate policy finished six matched
+  native attempts cleanly, the fastest at 42.139 s. The equal-progress
+  Rust wheel audit measures both edges. Its near-edge errors differ
+  between policies and locations.
+  Use policy and location holdouts to bound the remaining contact-side
+  error before drawing conclusions about a minimum time.
+  Compare plans on the same release pose and wheel stream. Ranking by
+  minimum paired gain found a 42.054 s clean native refinement across
+  three matched streams. The preceding plan touched grass in a fresh
+  release that the refinement completed. Retain failed releases in
+  subsequent ensembles.
+  Rank progressing incumbents by clean paired runs across independently
+  seeded wheel phases. Maintain a consistent lower bound on the ordered
+  route distance and tighten the time bound with conservative reachability
+  for the dry stock vehicle. Compare improvements with the resulting
+  gap, including joint line and actuator changes. The Rust gate witness
+  showed nearly identical driven distances across a 0.165 s improvement.
+  The launch-aware time floor now accepts independent speed and acceleration
+  bounds. Establish local limits from native dynamics before treating
+  either the gate distance relaxation or observed speed as a time proof.
+  Spatial gear scheduling now varies native shift timing while retaining
+  the chosen line and pedal policy. Two early upshifts yielded a 41.598 s
+  clean lane, with failures in two of that policy's matched attempts.
+  The first joint repair retained the fast shift schedule and reached
+  41.518 s with three clean matched finishes. Screen additional releases
+  and jointly refine gear, line and pedal alternatives throughout the
+  course before treating those times as a limit.
+  The joint beam now allows gear and pedal edits to overlap. The filmed
+  result reached 41.240 s, with speed and stability varying across
+  releases. The failing witness developed large sideslip more than one
+  second before the grass flag. Evaluate control corrections from
+  measured in-corner states before the spin develops.
+  Shared Rust sideslip feedback now recovers one matched native release
+  at full throttle. Two clean matched releases took 7–10 ms longer
+  with this feedback. Later, stronger interventions failed on the same
+  release. Joint line and steering feedback gained 6–25 ms over feedback
+  alone across three paired native streams. The subsequent filmed winner
+  finished in 41.213 s, with 16 clean finishes. Quantify sensitivity to
+  additional native releases and close the gap between the rollout and
+  native response to line changes and rear tyre grip under power.
+  The fleet's native rotation mode now travels with the witness. Applying
+  the stock mode reduced p95 clearance error from 25.1 to 6.0 cm for
+  samples within 1 m of the edge in the recorded winner. Recheck close
+  lines on paired native streams. Fixed-input branch replay still
+  diverges around the failed drift and in several early windows.
+  The strongest model-selected family still lost asphalt early on every
+  matched native stream. Localize its first steering and contact
+  divergence before widening the search on that section. Combining two
+  late edits without the early change gives clean paired gains of 3–8 ms.
+  Feeding native state through the shared Rust controller reproduced the
+  failed run's steering. The larger closed-loop error began when the
+  rollout applied a spatial steering trim change one tick earlier.
+  Partial-strength search recovered the early window and gave 108–168 ms
+  paired gains, all 16 clean. Continue testing continuous steering edits
+  across spatial boundaries and retain native holdouts for new lines.
+  Spatial trim and bias can now transition continuously in Rust and
+  in the native fixture. The 0.75 transition finished the three paired
+  native streams, with a best time of 41.044 s and about one-third fewer
+  steering command steps over 0.025. The full transition failed in one
+  stream. Search transition widths alongside the actual steering and
+  pedal choices and validate them across additional release poses.
+  Local action search now uses the same steering transition as route
+  refinement and native replay. The latest matched runs moved the
+  largest timing variance to the braking and exit sequence between
+  roughly 18 and 31 seconds. Ranking deduplicates equal release
+  states. Validate the exit against multiple measured entry states
+  before promoting a faster upstream line.
+  Checkpoint refinement now compares recorded entries at a common
+  timing line. The first six-entry candidate passed its model runs
+  but lost 95 ms in one fresh native pair. Replaying that pair from
+  its measured entry still predicted only a 1.5 ms loss. Resolve the
+  growing lateral error after this checkpoint before treating the
+  modeled clean frontier as a native performance bound.
+  Short-horizon Rust previews now compare actions from measured
+  states. The 64-tick horizon detected the recorded failure in time
+  for modeled alternatives. The 32-tick warning was already too
+  late in that witness. Fixed versions of the corrections lost time
+  in native pairs. The 1.2 fixture now runs the same Rust preview
+  from each car's measured state. Shadow and active forecasts
+  match the offline choices on 611 captured checkpoints, including
+  warnings that triggered corrections. In the extended test
+  two of six active runs recovered the risky line and finished on
+  asphalt while their paired controls failed. The active finishes
+  were slower than the safe reference. Finite interventions now
+  simulate the release at the same tick that the fixture releases
+  the controls. All six active variants finished cleanly in the
+  matched steering sensitivity test where all six controls left
+  asphalt. A shared native preview can now compare different
+  route policies in the same fleet. The full-suffix search found
+  two steering adjustments that improve all three native times.
+  The clutch edit still changes the first-bend departure enough
+  to put a later pair outside the available recovery actions.
+  Jointly searching the clutch and exit found a 73 ms native
+  paired gain and a 41.007 s best clean finish, with a loss of
+  about 120 ms on another release and an asphalt breach on a third.
+  The first entry-choice audit preferred the reference in all
+  three measured states, missing both native gains. Check the
+  modeled departure from the clutch-and-steer segment before
+  enabling advance selection of the aggressive branch. The 1.2
+  clutch release impulse now matches the witness, but the
+  multi-step lateral error persists. Recorded wheel contacts
+  nearly eliminate that divergence, while recorded bump phase
+  alone has little effect. The main error came from an older
+  fixture's centre of mass and inverse inertia. Capture the
+  live fleet's body parameters in the receipt and use them in
+  the forecast. Recalibration brought the 125-tick tape error
+  below 1 mm on both witnesses. The recalibrated search found
+  a downshift and exit trim that improved all three native
+  pairs. The pending manual shift now follows the native clutch
+  release rate through engagement, bringing the recorded
+  position error below 1 cm at the first bend. Longer held
+  second-gear policies lost time in all three paired native
+  comparisons. The brief policy used second for one tick and
+  gained time after the exit. Direct clutch ramps improved
+  some model entries with mixed results across the set.
+  The corrected scene found longer full throttle through the
+  original 18–20 s section, paired with stronger braking at
+  the next bend. The new native best is 40.335 s. The winning
+  plan gained 593–721 ms across three clean matched releases.
+  A further steering and line adjustment recovered the tyre
+  margin at the first accelerated bend. The adjusted policy
+  gained 664–751 ms across three matched releases, with all
+  16 cars on asphalt, and won the accepted recording in
+  40.399 s. Coupling the earlier shifts with the line and
+  braking search cut the native time to 39.961 s, with
+  392–480 ms gained across three matched releases in the
+  16-car validation fleet. The camera winner recorded
+  39.978 s in one pass with two synchronized historical
+  ghosts. Wider changes to the first bend and the main brake
+  profile then improved the native best to 39.737 s. All 12
+  cars running new policies finished on asphalt in the matched fleet, while
+  two copies of the previous policy touched grass late. Use
+  the wider search to investigate the remaining line and speed
+  constraints, and test recovery where release variation moves
+  the car closer to the asphalt edge.
+  The boundary scan now joins the internal asphalt seam at
+  347–356 m. The locally rebuilt line passed three matched
+  releases and a 16-car recording with clean native wheel
+  contact across the repaired span. Separately, the direct
+  steering and line target changes near 8.1 s cause a yaw
+  reversal even when the edge controller is inactive.
+  Test a coordinated steering and line schedule there.
+  The cold search benchmark measured 46.011–46.028 s in
+  the contact model after 26.65 s with the selected
+  geometric profile. Rust now chooses refinement windows and
+  combines line and control edits in `route-improve`. Screening
+  on one release and confirming finalists on all releases
+  cut the three-round comparison from 41.44 s to 19.52 s,
+  with identical finishes. Six rounds reached 45.995–46.033 s
+  in 41.33 s. Improve candidate diversity and use
+  checkpoint reuse to scale the search before comparing it
+  with the prepared native run. The optional live worker uses a
+  rolling contact forecast and repeats it from the current native
+  state before accepting a proposal. The 160-tick continuation
+  check passed three 16-car tests on the prepared route, with a
+  clean active winner in each. Peak step time still exceeded
+  16 ms in two tests. The first-drive overlay rolls out the
+  selected cold policy before capture. To update it during
+  adaptive driving, export each accepted forecast with the
+  native tick at which it took effect. `route-cold` now selects
+  the profile, launch, speed changes, line changes and controls
+  from the survey and stationary calibration. Its first plan
+  completed the full route at 40.998267 s in all 16 native
+  copies on one matched wheel seed. A 40.214–40.223 s
+  modeled plan failed in the 1.2 lab. The failed run's
+  actual stationary snapshot reproduced its asphalt loss
+  within two ticks. With several measured releases in the
+  search, the next plan finished 16/16 clean at 40.542814 s
+  on a fresh release. Corner search with coupled speed, line
+  and steering produced two clean native sub-40 runs, with
+  all 16 copies finishing in 39.945649 s on the repeat.
+  One cold invocation reproduced the verified plan exactly.
+  Preserve this course as a regression before changing tracks
+  using the [Countryside baseline](RACE_BASELINES.md).
+  Test independent wheel
+  seeds in the live fixture. The same offline solver also
+  produced a clean 32.738726 s draft on the 746 m bridge
+  branch from the original start under a 120 s search budget.
+  The cold pass now searches moving clutch and handbrake pulse
+  starts, durations and combined controls with separate shortlists.
+  It compares each finalist against the same maneuver with the
+  inputs removed. Explore longer preparation and recovery sequences
+  and validate these maneuvers on independent native releases.
+  The temperature field runs seeded, independently cooled line and speed
+  searches from the deterministic cold plan. Extend temperature-driven
+  proposals to the pedal edits and consider shared checkpoints when
+  increasing the proposal budget.
+  The CUDA contact benchmark matches the indexed Rust results on the
+  branch corpus. A resident Rust rollout with widened steering math
+  matches all 112 saved field cases and speeds up large batches.
+  The optional budgeted solver now screens large batches on CUDA and
+  confirms contenders on CPU. On the 746 m branch it reproduced the
+  CPU core plan in 105.28 s versus 112.02 s and found another 0.061 s
+  of modeled improvement under the same 120 s budget. Small CUDA
+  batches made the full solve slower. Test screening error on independent
+  tracks and releases before considering default enablement. Batching
+  adaptive geometry trials and reducing CPU confirmation cost remain open.
+  Static contact geometry, the grid and calibration now preload into
+  VRAM. Paired tests saved 1.38–2.46 ms per batch in preparation and
+  upload. Kernel execution and CPU confirmation dominate the small-batch
+  search. Investigate sharing the identical rollout prefix before the
+  first edit while preserving exact CPU confirmation. Launch sweeps
+  showed low useful grid occupancy and slower register-capped kernels.
+  Preserve the wide kernel and prioritize batching independent search
+  branches across windows or releases, with CPU-confirmed finalists.
+  Guarded record search now packs geometry directly in Rust and shares
+  the incumbent geometry for control-only trials. On the 46-gate Bolt
+  workload it evaluated the same 10,464 trials in 35.44 s instead of
+  43.14 s and selected the identical policy. Record search now places
+  its overlapping pace windows at control and clearance events in the
+  current trace. It refreshes those events after accepting a policy.
+  The optional start wave varies proposal sampling and how many
+  neighbouring events a window covers.
+  Extend the guarded rollout to branch from full contact and driver
+  checkpoints, carrying ordered gates, split time and each wheel's
+  minimum clearance. Compare a portfolio of surviving exit states
+  with single-incumbent continuation at the same wall-clock budget.
+  The portfolio needs to retain distinct line, velocity, yaw and gear
+  states through overlaps. Rank the resulting plans with held-out
+  release and native replays, including finalists that use different
+  lines through the same corner.
+  The budgeted cold start now reuses surveyed lines across pace
+  envelopes and packs the geometry directly for CUDA. Compare the
+  cold finish and search time with the native-qualified warm
+  policy under the same release.
+  The matched Bolt replay with stateful tyre grip and independent
+  pedals completed all 46 gates cleanly in 87.910570 s after a
+  118.620336 s cold search. Measure full-route wheel-contact
+  divergence on additional releases, stock cars and road surfaces.
+  The downstream continuation family extends pace edits through the
+  next corner exit and changes both line and pace. Record proposals,
+  the sector beam and aggressive corner branches regenerate controls
+  through the finish after the first edit. The sector beam can improve
+  each surviving prefix through the later windows. Compare how many
+  earlier branches qualify under the same wall-clock budget.
+  Replan the Bolt approach around 61–67 s as one interval. The
+  native pulse-removal comparison held the rest of the plan fixed.
+  It gained time on the straight and lost it before the finish.
+  Every tested reduction around 64.5 s touched grass. Search the
+  approach, lateral line, power and braking through the following
+  corner exit together and qualify the result on more releases.
+  Check the target-speed handoff immediately after releasing a pedal
+  override. A low limit that was masked by full throttle caused a
+  brake command at 58.624 s. Qualify the approach and hairpin exit
+  against matched split times and the loaded wheel surfaces.
+  The Bolt recovery comparison retained a clean prefix and resumed
+  with a faster line and control sequence after the grass-contact
+  window. The matched native finish improved by 18.826 ms. Use
+  native split and contact evidence to choose which partial policies
+  to retain. A local pedal repair can simply move the next failure
+  downstream, so qualify the complete route and repeat on additional
+  releases.
+  Two-grid moving-control batches and exact CPU and CUDA prefix replay
+  now operate under a 180 s default cold budget. The 746 m branch
+  reproduced its prior base plan in 95.74 s and screened 23,970 extra
+  proposals in 179.91 s. Fresh CPU replay confirmed 32.070176 s on
+  the slowest of seven modeled releases. Geometry windows and
+  the additional calibrated releases are the remaining batching scope.
+  Extra cold budget now screens joint corner geometry and controls.
+  The pre-bridge branch reached 32.006798 s on the worst of seven CPU
+  replays in 178.70 s of search. The tightest turn is still the
+  priority. Geometry-first corner candidates reconstruct their interior
+  from survey bounds and the wheel footprint. The 180 s comparison
+  reached 32.102183 s and retained the base apex. Improve its
+  trajectory family. Incumbent continuation with all releases per CUDA
+  screen improved the modeled result to 31.762816 s. The 32.006798 s seed
+  beat it in the first matched native run, 31.990825 s to 32.088867 s.
+  The same continuation set a clean 31.759128 s in a later fleet run.
+  Validate replay consistency per lane. Lane 0's release matched between
+  qualification and recording while the actual winner changed.
+  Validate corner-exit model transfer between gates 5 and 6 using matched
+  native release and split traces. Keep the fast native alternatives in
+  the qualification fleet while testing new modeled contenders.
+  The 4,032-rollout CUDA batch found the record plan in 17.78 s and is
+  the continuation default on the branch. The wider 12,096-rollout batch
+  spent 49.56 s on exact CPU confirmations in a 76.23 s run. Keep large
+  dispatches optional until their accuracy and throughput improve whole
+  search time on independent tracks.
+  Sector beam now carries up to three distinct exits into the next
+  search level. Four pre-bridge sectors retained three branches each.
+  The best complete result came from the first-sector branch and
+  reached 32.117399 s. Improve continuation with volatile exits and
+  integrate reusable exact state at timing boundaries.
+  The 2,286 m extension adds the bridge and the narrow road to the
+  T-junction. Rust and the native scorer independently enforce a strict
+  limit of 32 s at the original fifteenth gate. Fixed-release native
+  comparisons carry a fingerprint. A faster joint search reproduced a
+  right-rear-wheel departure at the same tick with and without recording.
+  The native follow-up won in 89.873262 s with the protected split in
+  31.515946 s, using a speed profile updated from the measured contact.
+  Per-wheel clearance and the bridge split now share one CUDA rollout.
+  The general line recovery corrected a native wheel departure without
+  changing the speed profile or pedal edits. The qualified run finished
+  in 86.183863 s with the protected split in 31.507479 s. Five weaker
+  lines still touched grass despite passing the nominal model. The
+  lateral-grip ensemble exposed those failures and generated a clean
+  model-only policy on the same 2,286 m fixture. Its first native run
+  finished in 86.092449 s with the protected split in 31.506837 s.
+  Whole-corner search also compares keeping a gear with changing the
+  line and controls. Validate that both transfer to independent surveys.
+  The Falconer direct-pedal run beat the manual driver between gates 4
+  and 5 and qualified through gate 6. Keep a following gate in any local
+  benchmark to reject a fast split with an unusable exit. Compare the
+  remainder from the following gate separately from the total time.
+  Overlapping gate-window searches require per-wheel screening because
+  the calibrated world now includes grass contacts. Preserve the native
+  rejected replay as a regression case for the CPU and CUDA verdicts.
+  Validate the bounded 5/2/1-tick shift search with new lines and pedal
+  timing on independent vehicles and surfaces. A nominal gear gain can
+  change the next corner's entry enough to fail a weaker-grip rollout.
+  The live fallback's longitudinal shift preview compares 96 steps of
+  road-envelope progress. Include the finish boundary and the actual
+  pedal policy in that comparison before changing its live decisions.
+  Route construction must include pace, line and controls within the
+  interactive build budget. The fresh unrestricted Falconer search
+  currently spends 125.5 s in CPU recovery and 42.5 s in two screening
+  waves, including 26.6 s in CUDA kernels. Its modeled 132.862 s drive
+  trails the 114.673 s saved-policy native witness. Make cold quality
+  and construction latency separate benchmarks on the same release.
+  The experimental cold workflow found a clean 114.018 s native Falconer
+  drive from survey and calibration alone in 892.3 s of compute.
+  Preserve that quality while moving the work into interactive route
+  construction. Verify cold quality separately for Bolt-Thrower. The
+  unrestricted gearbox search should include lower-gear strategies that
+  still allow useful downshifts, with their line and controls reoptimized.
+  Profile more of the CUDA staging and transfer path. Model material 2
+  deck roughness and resolve the remaining bridge contact residual.
+  Live geometry acquisition remains open.
+  A separate rival needs per-car input ownership and traffic-aware planning.
+  The live fixture advances native time continuously. The input exchange queues control and returns the next
+  observation in one bridge pump. It waits at least one completed mission tick between observation and actuation,
+  measures overruns and includes the elapsed hold in the rollout. Make full line search asynchronous before
+  enabling live line changes. Continue measuring missed control deadlines and the effect of disturbances.
+  The manual drivetrain rollout now advances RPM and clutch before applying thrust, uses native tyre rolling
+  coefficients on the benchmark asphalt and filters the acceleration residual through shifts. Retain the signed
+  speed audit and distinguish the remaining launch/contact approximations from future shift policy errors.
+  The live steering command now inverts the native analog curve. Retain audits with synthetic non-default
+  settings and measure remaining tyre response across loads, grades and both directions of turn.
 
 The November cumulative update is published. Active follow-up covers the captured allocator hang,
 the local lifetime/read repairs and the explicitly open issues in STATUS.md.
@@ -1750,6 +2789,58 @@ merged, sorted by importance):
 
 ## Known gaps
 
+- **Physical steering wheel (2026-12-15).** The labs had no attached DirectInput
+  controllers. On a PXN V10 Pro record capabilities, steering bindings, active
+  effects and blocked starts during mute and release. Verify actual torque,
+  device reconnection and switching cars with the client and host on one clock.
+
+- **Active screenshot stream on shutdown (2026-12-11).** A 1.2 diagnostic run
+  exited with a stream still active. The stream slot's COM release reached the vertex
+  buffer rename hook during CRT destruction after its map state was destroyed.
+  The test runner drains streams before closing the game. The loader still needs an
+  explicit graphics teardown sequence for active streams.
+  [Camera motion audit](JOURNAL.md#2026-12-11--texture-retirement-across-camera-turns-and-continuous-movement).
+
+- **FSR 4 Radeon validation (2026-12-10).** The temporal FSR example
+  passed both retail games on the RTX 3070 with AMD's FSR 3.1.6 provider.
+  Run the same preset, resize and restart checks on a supported Radeon
+  to qualify the FSR 4.1.2 provider on hardware.
+  [FSR implementation and validation](JOURNAL.md#2026-12-10--temporal-fsr).
+
+- **Non-finite loose bodies in mise11-mesto (2026-12-07).** The shared
+  swept-vehicle contact path now preserves manifolds of up to four points
+  and runs Jolt's reducer on larger inputs. The retail replay exercised
+  single-point sweeps with finite results on 1.0 and 1.2. Keep the optional
+  first-failure trace available for any recurrence in the owner's session.
+  [Reproduction and fix](JOURNAL.md#2026-12-07--non-finite-rigid-bodies-during-vehicle-contact).
+
+- **Thompson contact at a ragdoll's left thigh (2026-12-07).** The live snapshot shows a
+  dropped Thompson above the road, a deep external collider overlap on the left thigh
+  and repeated contacts with a ragdoll. The native events preserve the original drop and
+  subsequent hits. The contact recorder now identifies the first and deepest manifold
+  for a dropped weapon, by participant, subshape and solver step. The original street
+  incident still needs that trace.
+  [Incident receipt](JOURNAL.md#2026-12-07--parallel-jolt-and-the-thompson-contact).
+
+- **Casings cross the road under a wheel (2026-12-07).** Both retail builds reproduced
+  the crossing. An instrumented replay recorded a wheel contact, loss of upward support
+  and matching native and Jolt floor elevations. Preserve the active contacts when a
+  wheel drives a millimetre-scale body over a one-sided road surface.
+  [Road replay](JOURNAL.md#2026-12-07--weapon-contacts-wheel-crossings-and-5000-casings).
+
+- **Dense casing performance (2026-12-07).** The expanded Jolt buffers preserve
+  contacts in the fixed 5,000-body load. The isolated Rust dynamic contact velocity
+  step matches the reference's velocity and impulse output. The benchmark has no
+  verified speed advantage. Measure the live cache and independent constraint batches
+  before replacing the native solver path.
+  [Capacity and Rust measurements](JOURNAL.md#2026-12-07--weapon-contacts-wheel-crossings-and-5000-casings).
+
+- **Ground penetration (2026-12-07).** The reported ground contact failure still needs an incident
+  trace. Mafia10Fixes records the solver history, actual contacts, static surface queries and model joint
+  around a detected core segment crossing. Use the first divergent step to distinguish scene coverage,
+  initial pose, solver contact and the model handoff.
+  [Recorder and validation](JOURNAL.md#2026-12-07--ragdoll-ground-contact-recording).
+
 - **Frame spikes during grouped vehicle impacts (2026-12-06).** The matched Phantom
   replay still produces long frames in both the current and pre-update ragdoll DLLs.
   The latest build peaked at 28.1–31.4 ms over three repeats on system Direct3D 8.
@@ -1771,6 +2862,37 @@ merged, sorted by importance):
   forces. Models outside the active scene or with unreadable geometry retain the native backend.
   [Model physics contract](RAGDOLL_INTEROP.md#physical-model-paths).
 
+- **Breakable scenery fragments (2026-12-07).** The native `C_crash_obj` path now offers
+  detached geometry to the rigid provider. The Little Italy booth exercised five original
+  fragments, their contacts with one another and Tommy's ragdoll, and their restoration to
+  the native grid on provider withdrawal on both retail builds.
+  [Phone booth validation](JOURNAL.md#2026-12-07--phone-booth-fragment-physics).
+
+- **Loose rigid models (2026-12-07).** Newly admitted loose classes inherit the
+  common geometry, projectile and shadow receiver policies. The live acceptance
+  case checks an open model, the native shot response, contact with the street,
+  and restoration of native colliders and shadow modes on provider withdrawal.
+  The current Little Italy trace captures an intermittent ground crossing of
+  the base after the fixed booth collider has left the solver. Keep this
+  regression open until solver evidence identifies the later crossing.
+  [Shared contract](RAGDOLL_INTEROP.md#physical-model-paths).
+
+- **Moving vehicle contacts with loose bodies (2026-12-07).** The loose-item
+  layer uses swept relative contacts on the same collision geometry. Jolt
+  receives the missing constraints for individual pairs, with casts for angular
+  motion. The existing wheel-to-road casing penetration remains open.
+  [Fixture and timing](JOURNAL.md#2026-12-07--loose-rigid-contacts-with-moving-vehicles).
+
+- **Ragdoll comparison with December 5 (2026-12-06).** Both retail builds verified the
+  taken projectile event, police forearm contacts, Phantom hood, driver extraction and
+  the Clark's Motel dog. The truck fixture finishes the native seat transition before
+  measuring contact. The lying-spine fixture checks the constraint after the solver
+  reports sleep. The random shotgun spread and traffic population still vary between
+  launches. [Exact-build comparison](JOURNAL.md#2026-12-06--ragdoll-release-comparison-in-the-retail-labs).
+  The owner observed changed pedestrian falls during ordinary Free Ride impacts.
+  A matched gameplay comparison is pending. The published December 6 pair is
+  available in the 1.0 lab for comparison.
+
 - **Device clients for the SDK (2026-12-06).** The isolated SDK build passed 17 live checks on
   each retail build with the test client. It exercised stereo texture handoff, scoped analog input,
   native wheel contacts and slip, and Jolt grips with release on reload, tracking loss and fault.
@@ -1780,10 +2902,451 @@ merged, sorted by importance):
   Validate those separately with a disabled-category benchmark and hashes from two independent
   builds. [Existing VR and ragdoll contracts](RAGDOLL_INTEROP.md).
 
+- **VR SDK input arbitration rerun (2026-12-13).** The installed retail
+  lab pair passed the stereo, wheel telemetry and grip checks. A 1.2
+  capture case still observes actor heading movement after general
+  capture rejects all 12 camera samples. Isolate the source of the
+  movement with a stationary control and a completed active input
+  burst before changing engine input handling.
+  [PR review and receipts](JOURNAL.md#2026-12-13--external-prs-and-vr-sdk-review).
+
 - **External VR hook order (2026-12-06).** MafiaModLoader and the VR mod's optional
   render hook share the same 1.0 LS3DF render entry. The joint VR runtime and order
   remain unverified. The separate Developer Tools ASI passed Freeride and world-stage
   rendering in both load orders on the 1.2 dxwrapper lab. [Review receipt](JOURNAL.md).
+
+- **Racing line oscillation (2026-11-30).** Native Fair Play telemetry
+  shows oscillations in the saved path on the climb and finish straight,
+  plus steering reversals while tracking a smooth planned arc elsewhere.
+  The brake replanner now generates its line from the corridor and
+  regenerates control options over the entire changed span. Its first
+  five-minute native check had essentially the same lap time and needed
+  a release alternative. The path-relative preview removed the
+  reversal on the 19 s arc in a fresh native drive. A fresh
+  Countryside Bolt-Thrower plan finished all 46 gates in 86.814 s
+  with preview tracking. It missed the historical 32 s gate 15
+  limit by 1.647 s. The approach and Falconer transfer remain open.
+  Isolate the remaining sources of planned oscillation. See
+  [the steering audit](RACE_STEERING.md#path-relative-steering-preview).
+  The [85.094 s Fair Play audit](JOURNAL.md#2026-12-02--fair-play-reference-geometry-and-trajectory-qualification)
+  found the weave in the cold seed's inherited guide. The preparation
+  moved the reference with station-wise pavement midpoints. Keep the
+  pavement envelope, the guide and gate-to-station mapping independent.
+  The [experimental joint planner](JOURNAL.md#2026-12-02--shared-joint-search-reference-and-cross-route-rule)
+  separates those inputs and interpolates its guide offsets in metres.
+  Its native Fair Play witness stopped after 25 of 52 gates. Forest
+  added heading variation to the realized path. Keep it opt-in while
+  working on independent-release tracking and contact validation.
+  The [tracking-informed seed trial](JOURNAL.md#2026-12-02--tracking-informed-whole-route-seed-profiles)
+  supplies a clean independent-release Fair Play witness for the next
+  planned-line review. Keep the existing geometry and contact audits
+  active during repeatability checks on all three fixtures.
+  The [corridor-chord trial](JOURNAL.md#2026-12-02--geometry-only-review-of-chords-through-linked-bends)
+  improves the Fair Play forecast through the linked kerb section.
+  Its exported standing forecasts add counterturn. Keep the
+  proposal family opt-in and measure early lateral preparation and
+  exact swept wall clearance.
+  The [continuous fit with endpoint coverage](JOURNAL.md#2026-12-02--continuous-fit-with-endpoint-coverage)
+  has a clean native Fair Play witness with less counterturn in the
+  three forecast windows. Countryside still loses wheel surface
+  support after gate 7 on the nominal model release. The two Forest
+  seeds that finish the model exceed the registered native window.
+  Apply the [cross-route rule](../AGENTS.md)
+  to every production fix. Local reproductions diagnose shared
+  behavior. Use fixed route and acceptance data to compare full drives
+  on all three fixtures and more than one car.
+  The optional rolling-sector handoff compares time and crossing speed
+  in the same model trace and scores a legal continuation to the common
+  guard. Qualify it against the fixed work and native release checks
+  in the [development plan](AUTOPILOT_DEVELOPMENT_PLAN.md#0-freeze-the-evidence-and-acceptance-protocol).
+  Qualify the reproduced curve and the archived tracking regression
+  before using whole-route lap deltas for promotion.
+  The [linked full-throttle coverage trial](JOURNAL.md#2026-12-02--linked-full-throttle-proposal-coverage)
+  exercises the linked continuation on all three fixtures. Keep the
+  trial opt-in. The [autonomous throttle discovery](JOURNAL.md#2026-12-03--autonomous-throttle-discovery)
+  uses the autopilot's measured pedal interruptions across the full lap.
+  The experimental search tries full throttle and retains the reference
+  if it finds no confirmed gain. Keep nominal speed as a proposal
+  input and test that changes to it preserve the selected pedal commands.
+  New independent joint searches use [physical pedal feedback](JOURNAL.md#2026-12-03--physical-pedal-feedback-on-fresh-joint-plans).
+  The [line-agreement run](JOURNAL.md#2026-12-03--guide-forecast-and-native-path-agreement)
+  finished all three native routes on permitted surfaces after removing
+  the legacy steering cap. The three native finishes used a single
+  release per fixture.
+  Fair Play still departs from the cyan line by up to 2.541 m and the
+  optimizer can prefer a faster model rollout that departs from its guide.
+  The [tracking selection trial](JOURNAL.md#2026-12-03--tracking-error-in-the-joint-search)
+  retains trade-offs across matched model releases measured by peak,
+  weighted RMS and time. Native blue-line error improved on Fair Play
+  and Countryside. Forest's balanced plan and pace challenger both
+  regressed against the native tracking reference. Keep native tracking
+  qualification open. Feed the registered native horizon into
+  future comparison requests and preserve the native witnesses before promotion.
+  Measure changing wheel loads, slip, bank and grade.
+  Use the [line agreement contract](JOINT_RACE_ARCHITECTURE.md#optimize-controls-and-physical-states-together)
+  to measure signed tracking errors on the full routes. Use the same
+  active guide for steering and braking and preserve the road guard through
+  planned pedal edits. Keep native line agreement open until the repeating
+  divergence is resolved on the registered fixtures.
+  The [five-minute Fair Play audit](JOURNAL.md#2026-12-03--fair-play-pedal-switching-and-forecast-weaving)
+  also found weaving in the displayed forecast while the native car
+  followed it closely. Include adjacent-tick pedal reversals and linked
+  exit pace in qualification and require a body-contact result in
+  addition to wheel legality before certifying a near-wall pass.
+  The current sector pass begins with a 300 s standing-approach search
+  whose finish and only scored metric are the native timing plane and
+  crossing speed. Compare with the held-out manual 198.181 km/h entry
+  before working through the corners in driving order.
+  The [run-up timing audit](JOURNAL.md#2026-12-03--faster-search-for-the-fair-play-run-up)
+  packed CUDA launches and reused exact duplicates. The
+  [parallel run-up replay](JOURNAL.md#2026-12-03--parallel-rust-validation-of-the-standing-run-up)
+  reached the same 203.078 km/h candidate in 146 s, down from 184 s.
+  The [release-built solver](JOURNAL.md#2026-12-03--release-build-and-five-minute-fair-play-run-up)
+  reached the previous best candidate in 90 s and found 203.895 km/h
+  within the five-minute search. The
+  [exact screen cache](JOURNAL.md#2026-12-03--exact-screening-work-in-the-fair-play-run-up)
+  reached the same 203.895 km/h candidate in 264 s, down from 287 s,
+  and reduced individual CUDA rollouts by 24 percent in a five-minute
+  search. The [1,500 m trial](JOURNAL.md#2026-12-03--fair-play-1500-m-standing-approach)
+  reached 205.858 km/h on its slowest release at the same timing
+  plane. The [ten-minute search](JOURNAL.md#2026-12-03--ten-minute-fair-play-run-up)
+  reached 206.084 km/h from the same three standing releases. It
+  added line proposals for losses likely to affect speed at the
+  timing line and kept distinct candidates in confirmation slots.
+  Use the [archived 78.865 s lap](JOURNAL.md#2026-12-03--trackmafia-archive-and-local-fair-play-witness)
+  as a measured trace from Mafia 1.0. The [rolling kilometre trial](JOURNAL.md#2026-12-03--fair-play-rolling-kilometre)
+  starts at the native 190 km/h crossing and scores the continuation
+  across the timing plane. Require a verified native handoff, line
+  agreement and clean contacts before presenting the sector as passed.
+  The [rolling speed-loss audit](JOURNAL.md#2026-12-03--fair-play-rolling-speed-loss)
+  traced the first brake command to new guide curvature and the next
+  pace loss to fixed spatial commands and a primary brake ramp in the
+  secondary-pedal preview. Validate the preview against the measured
+  actuator mode through matched linked bends on the registered asphalt
+  fixtures. Preserve fast and trackable candidates until that comparison.
+  The [sector exit audit](JOURNAL.md#fair-play-sector-exit-speed-audit)
+  measured repeated gear requests through clutch recovery, unnecessary
+  service brake at the hairpin exit, and a late road-guard intervention.
+  Validate gear selection using the executed pedals and measured clutch
+  recovery, together with a regenerated linked exit and full-route pace.
+  The [powered exit proposals](JOURNAL.md#fair-play-powered-exit-proposals)
+  found an earlier throttle onset through the linked hairpin and gained
+  0.428 s natively over the same sector. Compare gear recovery and the
+  backend command divergence with matched observations before promotion.
+  The [braking and gear reversal audit](JOURNAL.md#fair-play-braking-and-gear-reversals)
+  reproduced adjacent-tick pedal reversals with the gear held and the
+  road guard inactive. The
+  [continuous longitudinal preview](JOURNAL.md#fair-play-continuous-longitudinal-preview)
+  calculates brake reach over the regenerated guide and eliminated the
+  adjacent-tick reversals at the Fair Play failure interval in a clean
+  native replay. Require repeatable pace, line agreement and clearance
+  from matched releases over the full routes. Validate the preview
+  distance and gear recovery on the other asphalt fixtures and more
+  than one car before enabling this controller for shared driving.
+  The [exit pace refinement](JOURNAL.md#fair-play-exit-pace-and-recorded-sector)
+  replanned paired approach and exit geometry through observed
+  braking and gear changes. It improved the Fair Play sector on
+  three measured inputs and two native passes. The late exit and
+  finish speed differences remain candidates for matched refinement.
+  Follow the owner's [six-item rolling-sector review](AUTOPILOT_DEVELOPMENT_PLAN.md#fair-play-rolling-sector-review)
+  in order. The [rolling wheel forecast and control review](JOURNAL.md#fair-play-rolling-wheel-forecast-and-sector-controls)
+  confirms the overlay correction and a direct downshift on Fair Play.
+  The combined 19.560 s policy travels farther inside at the right-hand
+  kerb, reduces the following counterturn and finishes at 137.94 km/h
+  without late guard braking. Retain the 20.111 s film for reproduction
+  and the three frozen moving entries for matched comparisons. Check
+  the remaining course changes and the later gear reversal. The cold
+  five-minute search reached 19.724 s in the game and lost its matched
+  time chiefly through the first linked exits. Keep the 1 km comparison
+  for longer searches from the same measured entry. The 15-minute
+  2 km search exposed a seam regression after the initial splice. Use
+  the [overlapping sector checks](AUTOPILOT_DEVELOPMENT_PLAN.md#overlapping-moving-sectors)
+  before unattended sequential optimization. The full Fair Play survey
+  now has a six-window layout from the rolling entry to the finish.
+  The [sector pilot](JOURNAL.md#2026-12-04--fair-play-sector-pilot-and-checkpoint-cursor)
+  caught and fixed a stale run-up action cursor in the CPU checkpoint
+  collector and a brake-preview dependency beyond the protected
+  steering guide. The full pilot also exposed release sensitivity and
+  a body impact with legal wheel materials. The corrected 86.471252 s
+  native Fair Play baseline passed all joins and body checks. The six
+  one-hour refinements produced a clean 86.345023 s native lap.
+  The [repeat preflight](JOURNAL.md#december-6-repeat-preflight)
+  verified the five qualified entries, the first resumed checkpoint and
+  a short CUDA search for another six one-hour windows.
+  The [overnight result](JOURNAL.md#overnight-fair-play-result) measured
+  a 0.054 s gain from the same captured release. Continue with the
+  [owner-led review](AUTOPILOT_DEVELOPMENT_PLAN.md#owner-led-sector-review)
+  from lap start to finish. Spend five minutes searching the active
+  sector and use its overlap to verify the exit. Apply shared fixes
+  and replay the assembled lap to check for regressions.
+  The [first-sector review](JOURNAL.md#fair-play-first-sector-entry-shifts-and-linked-exit)
+  verified the temporary upshift loss and a faster gear hold through
+  the linked exit. The start weave and positioning for the following
+  link remain open. The previous clean full native lap remains the
+  baseline while the new policy awaits native finish qualification.
+  The [matched start test](JOURNAL.md#matched-fair-play-start-weave-test)
+  ruled out a meaningful time difference on the filmed input through
+  the clean first-corner exit. The other releases exposed unstable
+  gear selection and pace loss with candidates that passed the gates.
+  The [hairpin review](JOURNAL.md#fair-play-hairpin-exit-through-the-following-acceleration)
+  scores to the end of the following powered run. Re-evaluating the
+  exit gears after a faster hairpin made the gain consistent on seven
+  measured states. Matched pace screening is available to the moving
+  search, with Rust confirmation of the CUDA order.
+  The [rotation review](JOURNAL.md#fair-play-hairpin-line-braking-and-rotation-review)
+  gained exit speed on eight states by refitting the line around an
+  earlier downshift. The tested late-apex and parking-brake policies
+  lost pace through acceleration. The larger rotation under power
+  seen in the manual trace and the next-link live pace remain open.
+  The [braking and link review](JOURNAL.md#fair-play-braking-rotation-and-following-link-pace)
+  tested 1,512 coupled steering and brake proposals. The clean finalists
+  lost pace. The manual trace instead gained most of its time in the
+  following link. Refitting that link recovered pace on all eight
+  model inputs with the approaching hairpin preserved. The native
+  section held full power through the link and gained 0.435 s. The
+  remaining gap at the hairpin exit and the pace beyond the guard
+  remain open.
+  The [cold fixed-work comparison](JOURNAL.md#fair-play-cold-fixed-work-comparison)
+  independently found full power through the link on eight entries.
+  Its first-gear engagement, return to power and exit speed through
+  the preceding hairpin still limited its pace at the guard.
+  The [15,000-trial review](JOURNAL.md#fair-play-15000-trial-branch-review)
+  captures intermediate times in the resident CUDA rollout and pairs
+  related guide and gear edits. Allocate further work according to
+  each branch's measured contribution to the first-sector objective.
+  The current [first-sector target](JOURNAL.md#fair-play-first-sector-target-at-15000-evaluations)
+  is 19.223372 s at 752.452 m from the timing line. The archived path
+  crosses unpaved ground in the current lab survey at 625 to 662 m.
+  Keep the asphalt-and-kerb rules while improving the approach,
+  exit speed and continuation within the 15,000-evaluation allowance.
+  The repeated native cold control took 19.698 s, with allowed materials
+  and no impacts through the guard. The [telemetry audit](JOURNAL.md#fair-play-first-sector-telemetry-attribution)
+  isolates excessive guide-based lateral demand on one hairpin release
+  and separates the second link's path-length loss from its pace loss.
+  The [five-minute direct-brake search](JOURNAL.md#fair-play-five-minute-cold-search-with-direct-braking)
+  completed the same guard in the 1.2 lab. Its fastest native sector
+  was 20.236 s at 132.74 km/h. The cold search still leaves pace in
+  the 150–100 km/h part of the braking zone and in the acceleration
+  after the hairpin. Replan the pressure release, turn-in and exit
+  together and keep both measured ghost references.
+  The [seed and pedal composition fixes](JOURNAL.md#fair-play-retained-search-seeds-and-coupled-brake-proposals)
+  keep the joined policy available against its refit and prevent stale
+  brake feedback inside an explicit pedal replacement. A clean native
+  cold result reaches the sector plane in 20.080 s at 135.64 km/h.
+  Stronger braking is available in a coupled diagnostic. Carry it
+  into a later, faster exit before promoting a new sector policy.
+  The [gear-hunting audit](JOURNAL.md#fair-play-gear-hunting-under-partial-throttle)
+  makes automatic shifts depend on the applied pedal pair, recovered
+  clutch coupling and progress when full throttle returns. A fresh
+  standing search and native Fair Play run confirmed clean passage
+  through the first guard and the 3→2→1→2 sequence. The sector still
+  trails both ghosts. Archived full-route Forest and Fair Play policies
+  need replanning under the new controller before live qualification.
+  The [first-sector replan on the fresh approach](JOURNAL.md#fair-play-first-sector-replan-from-the-new-standing-approach)
+  reached the guard in 20.270 s at 149.13 km/h. Its time beats the
+  manual ghost by 0.058 s, with 0.64 km/h less exit speed. The archive
+  leads by 0.433 s. Keep the two verified parents and all seven recorded
+  entries when refining the following acceleration and linked bends.
+  The [fresh direct-shift review](JOURNAL.md#fair-play-fresh-line-and-countersteering-after-a-direct-downshift)
+  verifies the simultaneous brake and clutch and the direct selection of
+  first gear in the game. The legal candidate still loses speed on full
+  throttle and diverges from its guide. Include the return from sideslip
+  in the line and control search and check the measured exit and guard.
+  The [contact-limited braking review](JOURNAL.md#fair-play-contact-limited-braking-and-matched-release-screening)
+  obtained a clean native direct downshift without wheel lock. The new
+  policy still lost pace and diverged from the guide. Keep the existing
+  pace reference and use the measured exit to constrain subsequent
+  searches for guide fidelity and retained speed through the guard.
+  The [controlled-drift review](JOURNAL.md#fair-play-signed-drift-target-and-yaw-aware-recovery)
+  adds a signed slip target and curvature-based yaw correction to the
+  moving search. The native finalist recovered from the drift on
+  allowed surfaces. Keep elapsed time, exit speed and guide error
+  in the criteria for selecting a drift policy over the pace control.
+  The [grip search](JOURNAL.md#fair-play-grip-continuation-from-the-measured-hairpin-exit)
+  refitted the acceleration from protected hairpin exits and reopened
+  braking and the apex. Next evolve distinct exit positions, courses
+  and powertrain states together with their lines and controls. Compare
+  time and speed through the common guard on matched 190 km/h releases.
+  The [grip exit review](JOURNAL.md#fair-play-grip-exits-and-continuous-power-through-the-guard)
+  keeps continuous power and shorter control intervals in the search.
+  The [powered-link review](JOURNAL.md#fair-play-powered-link-after-the-hairpin)
+  screens the first acceleration split and the guard together. Use
+  matched wheel and pedal traces to recover time on the legal link
+  from the hairpin to 500 m while preserving exit speed.
+  The [wheel forecast review](JOURNAL.md#fair-play-wheel-forecast-and-powered-exit-course)
+  traces the correction to the limiting wheel, refits the preceding
+  course and checks the initial survivors against all recorded inputs.
+  The [overlapping bend review](JOURNAL.md#fair-play-overlapping-bend-search-with-matched-crossing-speed)
+  screens linked shapes using interpolated guard speed and time on CUDA.
+  Preserve the measured gear schedule as an alternative during refits.
+  Carry the two native-clean policies into the next overlap. Reuse the
+  live contact survey for matched forecasts and keep the extra rejected
+  entry in the Rust and CUDA edge parity review.
+  The [second-sector transition](JOURNAL.md#fair-play-transition-into-the-second-sector)
+  exposed a sharp guide kink downstream of the previous scored horizon.
+  The moving join can now preserve the incoming guide and controls while
+  screening a smooth blend to the next guide beyond the committed previews.
+  The finalist kept the ten matched first-sector prefixes and ran to the
+  next window finish in 32.205 s without native body or material rejection.
+  The [first-sector pace comparison](JOURNAL.md#fair-play-first-sector-pace-before-advancing)
+  takes priority. Rebuild the historical quick hairpin approach using
+  the current brake actuator and measure the following legal acceleration
+  before resuming second-sector optimization.
+  The [coupled brake and exit review](JOURNAL.md#fair-play-coupled-brake-and-powered-exit-review)
+  passed eleven measured entrances in Rust and CUDA and drove a clean
+  19.428 s sector. Carry the standing approach state into the sector
+  comparisons and keep the first-sector target at 19.223 s.
+  The [standing acceleration review](JOURNAL.md#fair-play-standing-acceleration-review)
+  found the existing 1,502.9 m search ahead in a matched five-minute
+  comparison. Replan the 190 km/h handoff through the timing plane
+  and first-sector guard on measured entrances. The later join passed
+  all eleven matched entrances and crossed at 206.069 km/h in the lab.
+  The [powered continuation](JOURNAL.md#fair-play-powered-continuation-after-the-faster-handoff)
+  passed twelve entrances and gained 0.233 km/h at the guard on the
+  matched native entrance. The [energy-guided line](JOURNAL.md#fair-play-line-fits-guided-by-powered-corner-losses)
+  passed thirteen entrances and drove a clean 19.376 s sector. It
+  carried the gain through the following window on all thirteen
+  replays. The [hairpin split audit](JOURNAL.md#hairpin-speed-against-the-archived-78865-s-lap)
+  found a 6.50 km/h deficit at minimum speed and a 2.35 km/h deficit
+  at 500 m. Reopen the linked brake, apex and acceleration solve from
+  measured approaches and compare through the first-sector guard. The
+  brake policy finishes releasing before the spatial throttle command.
+  A feasible earlier return requires joint line and continuous pedal
+  refinement from measured approaches. The [motion-seeded review](JOURNAL.md#hairpin-fits-seeded-from-simulated-motion)
+  gained time through the post-hairpin acceleration plane on fourteen
+  matched releases. Four of those gave back the gain by the guard.
+  A fresh native release rejected the candidate in the following bend.
+  The expanded screen includes that state and retains the 19.376 s
+  sector as the pace control. The [velocity-aware review](JOURNAL.md#velocity-at-the-shared-guide)
+  produced a clean 19.352 s diagnostic. Both paired native releases
+  carried the gain through the acceleration plane. The result at the
+  end of the extended window depended on the release.
+  The [continuation review](JOURNAL.md#continuation-bottlenecks-after-the-rejoin)
+  uses the first wheel forecast at the onset of an edge intervention
+  and excess nominal service brake on matched clean replays to refit
+  the later course and controls. The Fair Play screen recovered both
+  rejected releases and passed all seventeen measured states. A fresh
+  Fair Play game run stayed clean and exposed another late-brake
+  episode. Adding that release to the screen kept eighteen of eighteen
+  legal and removed the repeated impulse in the matched replay.
+  Another clean game run reproduced the change and gained time and
+  speed through the following bend in the matched replay. The steering
+  guide still diverged from the accurately replayed motion in that bend.
+  Keep the full following window in pace and exit-speed qualification.
+  The [pace loss audit](JOURNAL.md#pace-loss-against-the-archive-on-common-survey-planes)
+  measured the archive's unpaved shortcut separately from the clean
+  acceleration and linked bends. Long coasting at zero nominal lateral
+  reserve escaped brake-only repair. A refit drove through the later
+  bend under full power in the 1.2 lab and gained 0.140 s and 14.40 km/h
+  on the matched fresh entry. Refit legal lines with a powered
+  exit through matched windows and score gear choices over the linked
+  sector and continuation. The [first-sector approach review](JOURNAL.md#alternative-braking-approaches-to-the-first-timed-sector)
+  combines guide, brake release and power return. Its fastest primary
+  trace stayed 0.038 s outside record pace and passed eleven of twenty
+  entrances. A fresh game pass was legal at 19.382 s and gained 0.050 s
+  in the exact matched comparison. The [observed continuation review](JOURNAL.md#continuation-selection-from-the-measured-hairpin-state)
+  chooses a prepared legal exit from the measured driver and vehicle
+  state. A qualified base with prepared fallbacks covered all 20 model
+  entrances. Two fresh native states selected different continuations.
+  The refined pass gave a clean 19.325 s at 144.49 km/h. The first sector
+  is still 0.102 s and 2.02 km/h behind the archive. Keep screening speed
+  and time through the later gate when improving the hairpin approach
+  and exit. The measured decisions took 1.825–1.994 s with the clock
+  paused. The selector needs a
+  bounded execution path before real-time qualification.
+  The [powered bend review](JOURNAL.md#powered-bend-after-the-first-acceleration)
+  refits the line and steering through a full-throttle bend from the
+  next observed acceleration state. Retain the protected approach and
+  compare entry, apex, sector exit speed and the later guard together.
+  The [residual proposal experiment](JOURNAL.md#december-6-residual-proposal-experiment)
+  is opt-in. The equal-budget test gained only 0.00142 s on average
+  at the sector and did not improve wall time.
+  Require full-route results on all three
+  asphalt fixtures and more than one
+  car for shared qualification.
+  Measure the effect
+  of long-running cases across complete proposal waves before
+  changing matched screening.
+  The [Fair Play tick audit](JOURNAL.md#2026-12-02--matched-fair-play-rollout-divergence)
+  traced the timing divergence to a spatial pedal interval near a
+  stop and corrected roughness transport in the observed path. The
+  [speed-based brake release trial](JOURNAL.md#2026-12-02--speed-based-brake-release-through-linked-bends)
+  clears the near-stop case. Both native drivers applied the expected
+  pressure on Fair Play and Countryside. Forest has one clean native
+  finish with a state-dependent brake interval. Its repeatability and
+  the shape of the faster Fair Play forecasts still block promotion.
+  The [shape and pace comparison](JOURNAL.md#2026-12-02--measured-shape-and-pace-frontier)
+  retains verified shape alternatives and uses them in refinement.
+  The [independent release audit](JOURNAL.md#2026-12-02--independent-releases-and-local-trajectory-measurements)
+  confirms the Countryside improvement on nine measured starts.
+  Forest has multiple legal finishes inside its native replay horizon.
+  The faster Fair Play policies that finished every release still
+  widen the kerb passage. Use linked-window measurements in selection
+  and repeat qualification on new measured releases.
+  The experimental [protected refinement parent](JOURNAL.md#2026-12-02--protecting-the-refinement-parent-from-local-regressions)
+  survives local regressions in faster exploratory branches.
+  Qualification of a new reference remains a separate step.
+  The [matched slot comparison](JOURNAL.md#2026-12-02--matched-cost-of-the-protected-refinement-slot)
+  kept the same protected policies in both archives on all three
+  fixtures. A fixed slot changes the pace and local shape trade-offs.
+  The [selective slot trial](JOURNAL.md#2026-12-02--selective-use-of-the-protected-refinement-slot)
+  covered all three fixtures at the same budgets. Its quickest
+  Countryside and Forest candidates lost held-out finishes. The
+  selector mostly used archived comparisons and still needs paired
+  proposal evidence from a common approach.
+  The [paired continuation trial](JOURNAL.md#2026-12-02--paired-continuations-from-a-shared-measured-entry)
+  supplies that comparison on all three fixtures. The
+  [six-window repetition](JOURNAL.md#2026-12-02--brake-interval-divergence-and-new-paired-entries)
+  reproduced the large timing error on Fair Play and Forest.
+  Spatial edits held the brake on near a standstill and amplified
+  the CPU and GPU differences in time to release. Some Fair Play
+  pairs improved local shape and pace and completed every parked
+  release. Repeat with speed-dependent brake proposals and a
+  regenerated linked approach and exit before changing slot allocation.
+  The [standing feasibility correction](JOURNAL.md#2026-12-02--continuous-feasibility-targets-at-route-branches)
+  removes the single-slice junction excursion without reducing
+  the surveyed corridor. The refined Countryside plan passed the
+  native route. Most of its guide remains inside the central half.
+  Qualify wider linked entry and exit proposals and check the
+  remaining heading changes in long curves.
+  The [control potential audit](JOURNAL.md#2026-12-02--control-potential-before-shape-ranking)
+  found that the wider Countryside finalists retained the
+  72.2 km/h feasibility target on most of the survey. Compare
+  each shape family's pace after matched coupled refinement.
+  The [matched control stage](JOURNAL.md#2026-12-02--matched-control-search-for-distinct-guides)
+  supplies equal control proposals to clean initial guide families.
+  It revisits windows where the starting geometry differs and
+  exports one resulting policy per family for independent checks.
+  The fleet test compares the HUD target as an exact binary value.
+  A one-ULP difference across the game bridge rejected a Forest
+  receipt. The HUD displays the value to milliseconds.
+
+- **Fair Play corner tracking (2026-11-30).** The
+  calibrated Rust vehicle reproduces the Fair Play apex miss within
+  about 0.15 m of the native position at the apex. The miss begins before any
+  braking or steering clipping. The current search can accept a
+  complete rollout while its steering guide and driven path differ
+  by metres. Fair Play uses the restored geometric line-following
+  controller with the braking and straight-line geometry improvements.
+  Validate native wheel positions and exit speed through linked
+  corners across cars and routes. See the turn-in causality
+  entry in [the journal](JOURNAL.md#fair-play-turn-in-causality).
+
+- **Racing physics across vehicles and surfaces (2026-11-28).** The
+  1.2 racing exporter and Rust CPU/CUDA contact kernels now carry
+  surveyed material through each wheel's tyre force and roughness.
+  Broader validation is still needed for other vehicles, damaged
+  tyres and nonplanar contacts. Mixed materials match the observed
+  bridge response, but small earlier state discrepancies can still
+  change the planned line later in a full-route rollout.
+  The 30-car overnight field records separate native calibration,
+  powered preflight, model search and clean full-route evidence for
+  each vehicle. Review the skip reasons and native-model differences
+  before treating the results as vehicle-transfer validation.
+  All ten dry-asphalt calibration failures passed export and powered
+  preflight after switching to the native material lookup. Full-route
+  validation for those cars and contact masking for unlisted surfaces
+  remain open.
 
 
 - **Ragdoll test ordering after an in-place load (2026-11-25).** The teleport setup for
@@ -2353,6 +3916,111 @@ merged, sorted by importance):
   path are seen on the RTX 3070 (SR alone, frame generation's stand-in); DLSS-NR at the render size, DLSS-FG itself
   and the frame rate on the friend's RTX 5060 laptop wait for his next logs (the log's minute line now says whether
   the CPU or the GPU holds the frame).
+- **DXVK fails to renew a fixed-function vertex constant buffer** (2026-12-06, Steam 1.2, RTX 5060 Laptop):
+  two `mise15-mesto` crashes in DXVK 3.1.1 at `d3d9.dll+0x4A9D5` follow a failed 64 KiB allocation.
+  `D3D9ConstantBuffer::Alloc` dereferences the empty replacement slice. DXVK 3.2 retains that code.
+  The DLSS pack builds DXVK 3.1.1 with the local recovery patch. The source change waits on the D3D9 submission
+  fence before reusing storage. Four injected failures passed on each game build and the packaged DLL passed
+  a clean load of the affected 1.2 mission on the RTX 3070. Validation on the affected laptop and the source of
+  the memory pressure are still open. See the 2026-12-06 Renegade entry in the journal.
+- **The Vulkan graphics bridge can stop during Lucky Bastard** (2026-12-07 follow-up, RTX 5060 Laptop):
+  one run lost the Vulkan device after the mission loaded and another timed out waiting for the bridge's copy.
+  GPU-ordered submission needs a way to distinguish a late ring slot from a dead device while preserving the
+  shared texture handoff order. Railway and Lucas checkpoints loaded with the existing renderer on RTX 3070,
+  and all 18 supplied racing models loaded as native props. The affected laptop's asset mapping and GPU loss cause
+  are open. The December 7 and 9 downloads add device loss about six seconds after load with both NR + Quality
+  and NR + Ultra Performance. The Quality loss has no showing or Frame Generation textures. A separate
+  December 9 timeout disabled the bridge before a normal game exit. Trace the timed-out submission's direction
+  and ownership before implementing recovery. For device loss, compare the same save and renderer settings on the
+  laptop with each texture pack and record memory budgets at the failure.
+  [Run correlation](JOURNAL.md#2026-12-10--renegades-december-7-and-9-lucky-bastard-logs).
+- **A dedicated DXVK texture upload buffer can fail to allocate** (2026-12-07, Steam 1.2, RTX 5060 Laptop):
+  The December 10 texture audit found 4,769 MiB of managed D3D9 image storage in the local railway fixture.
+  DXVK already evicts to non-local memory. The tested lower local budget shifted allocation to that heap.
+  The full-resolution streaming stage needs lossless backing for cold textures and matched timing and
+  first-use pixel checks. [Texture residency audit](JOURNAL.md#2026-12-10--lucky-bastard-texture-residency-audit).
+  **Texture disk cache (restart)** is now an opt-in loader rendering setting for the patched x86 DXVK.
+  It moves eligible managed 2D textures' CPU copies to temporary files and keeps their existing mapping policy.
+  GPU residency, the x86 mapping budget, and scene prefetch are separate work. Measure disk use and loading
+  latency alongside commit before recommending the setting for a texture pack.
+  [Opt-in disk cache trial](JOURNAL.md#2026-12-10--opt-in-dxvk-texture-disk-cache).
+  Track x86 address fragmentation, system commit and each GPU memory heap separately. Qualify against
+  scene transitions and a larger fixture with distinct textures. Filename deduplication does not establish
+  useful capacity on the railway sample. [Headroom design](JOURNAL.md#2026-12-10--memory-headroom-for-larger-scenes).
+  Opt-in `MML_DXVK_MEMORY_TRACE=1` now samples these counters during texture creation as well as rendering.
+  The local Renegade railway and Lucas Bertone checkpoints passed in both cache modes. The Lucas comparison
+  showed 4,755 MiB less growth in system commit with essentially the same address-space and DXVK heap use.
+  Full-city Free Ride in the same copy activated 315 blocks and reached 4,416 MiB of DXVK non-local
+  allocations with the cache enabled. It provides a heavier local comparison for streaming work.
+  The per-scene sampler trace and bounded prefetch replay add a qualification workload for this fixture.
+  Its two in-place reversals required up to 934 MiB absent from the previous view. Plan prefetch using
+  prepared sector source sets and keep the current allocations where coverage or readiness is unknown.
+  [Texture working-set replay](JOURNAL.md#2026-12-10--texture-working-set-and-prefetch-replay).
+  Cross-checked the native SDK's texture sets against the first reversed scene on both builds and Renegade's
+  heavy pack. The full native preparation took up to 1.85 seconds on the wide fixture and still missed used
+  textures. Build a cached material index around streamed block lifetimes and retain unclassified resources.
+  [SDK coverage and the MSE startup fix](JOURNAL.md#2026-12-10--sdk-texture-source-coverage-on-a-camera-turn).
+  The opt-in SDK now indexes active blocks from static material slots and main-world texture binds. Its
+  budgeted prefetch collects request fences without blocking on the GPU. The next qualification is to
+  correlate actual upload success and first-draw use per resource through a cold turn and a block transition.
+  Leave eviction disabled until that passes with frame pacing and first-use image checks on both builds
+  and the heavy pack.
+  [Regional texture SDK](JOURNAL.md#2026-12-10--regional-texture-index-and-prefetch-sdk).
+  Isolate cold transition and memory stalls with native visibility. The forced 5,000 m benchmark reaches
+  255 ms with the SDK disabled and spends the bulk of its time drawing the full city. The local railway
+  checkpoint's post-load windows peaked at 43 ms. Keep these workloads distinct when qualifying eviction.
+  [Frame attribution](JOURNAL.md#2026-12-10--attribution-of-the-255-ms-regional-texture-stress-measurement).
+  Native-visibility cold camera transitions now correlate individual early requests with
+  draw-driven transfers and the first presented view. All early requests in the local test
+  found their images already uploaded. The first Renegade view still contained 525.7 MiB of
+  managed images outside the early request set. Keep those resources protected. Qualify
+  with textures that actually require restoration after a controlled release, and verify
+  the first draw under pressure on both builds before enabling eviction.
+  [Native transition audit](JOURNAL.md#2026-12-10--native-visibility-texture-transition-audit).
+  The opt-in prototype now proves an allocator release and pixel-identical mip restoration
+  for RGBA8 and DXT1 via both prefetch and first bind. Parallel lab proof used isolated
+  D3D9 devices. The loaded Renegade checkpoint also passed on its game device.
+  Add fence-based retirement and ownership over exact per-texture eligibility before
+  trying a region's real assets. The prototype's synchronous drain is for measurement.
+  [Controlled reclamation audit](JOURNAL.md#2026-12-11--controlled-dxvk-managed-image-reclamation).
+  The fence-based trial released an allow-list of real world textures on 1.0, 1.2 and
+  Renegade. Early prefetch completed before the first relevant draws on uninterrupted
+  approaches. A narrow retention set missed four textures on an abrupt turn, and a
+  late approach trigger missed textures on all three installations. The SDK audit now
+  measures real draws against active-block retirement and predicted upload deadlines.
+  Prioritizing restoration when the last active block association disappears reduced
+  misses on the retail labs. Renegade still recorded 159 deadlines missed, mainly
+  textures admitted after the first-use scene or absent from the queue. The native
+  camera and LOD visibility audit reduced the heavy fixture to two missed deadlines.
+  Both came from cached world bounds that had yet to be resolved or diffuse bindings
+  missing on lightmapped objects. With both sources indexed correctly, the heavy route
+  has no approved retirement candidates. The scene catalogue now associates pooled
+  template materials with all their native placements before active block handoffs.
+  The former readiness miss is absent in both retail lab replays. Placement-specific
+  bounds now identify candidates on both lab routes and the longer heavy checkpoint
+  replay. Controlled release and prefetch freed 63.94 MiB in DXVK across 15 images
+  on Renegade's checkpoint. The SDK's paced live planner separately reclaimed
+  23.68 MiB at peak with heavy textures. The final paired replay joined 48
+  real first-use scenes across the three installations without a readiness
+  miss. Heavy restore submissions peaked at 3.42 ms of CPU time in one
+  scene. Players can opt in through the loader's DXVK memory page. Qualify
+  unknown-resource headroom and native Frame Generation pressure before
+  making retirement the default.
+  [Native retirement audit](JOURNAL.md#2026-12-11--fence-based-retirement-of-selected-native-textures).
+  [Camera motion audit](JOURNAL.md#2026-12-11--texture-retirement-across-camera-turns-and-continuous-movement).
+  [Regional residency audit](JOURNAL.md#2026-12-11--regional-texture-retirement-audit-without-image-releases).
+  [Native visibility audit](JOURNAL.md#2026-12-11--native-visibility-bounds-for-regional-texture-retirement).
+  [Bounds and material source fix](JOURNAL.md#2026-12-11--native-bounds-and-lightmapped-diffuse-sources-in-the-texture-index).
+  [Native block handoffs](JOURNAL.md#2026-12-11--texture-ownership-across-native-block-handoffs).
+  [Placed bounds and live trial](JOURNAL.md#2026-12-11--placed-texture-bounds-and-a-live-sdk-retirement-trial).
+  Reproduce the shared-memory limit with his 2K pack and frame generation on compatible hardware before
+  counting the disk cache as a fix for the reported crash.
+  [Memory traces](JOURNAL.md#2026-12-10--memory-traces-on-renegades-texture-pack).
+  The Chinatown dump identifies a 16 MiB staging allocation failure in the packaged recovery DLL, followed by a
+  null dereference in `DxvkBuffer::assignStorage`. The new build retries, can upload in bands and leaves managed
+  textures dirty if the pooled allocation also fails. Three injected failure cases passed GPU readback and the
+  clean build passed the local Chinatown smoke run. Validation on the affected laptop is still open. See the
+  texture upload allocation recovery build entry in the journal.
 - **The game faults at its exit in LS3DF+0x5AC2E** (from +0x5BA73, the index buffers' release in drvClose; 2026-10-23
   and 2026-10-24, the RTX 5060 friend's DXVK game, after the session): not reproduced in the labs, not looked into.
 - **MCP tools take an unknown parameter without a word** (2026-10-23): `mem_write {"type": "f32", "values": [2, 2,
@@ -2447,14 +4115,11 @@ merged, sorted by importance):
   the player's car driven, `dlss_nr` debug 1, 5, 6).
 - **The developer tools' block** (2026-10-19): seen in both labs, but not yet the distances `triggers` draws (a
   mission waiting on a GETACTORSDIST) nor the `names` and `web` views looked at closely in 1.0.
-- **Wireframe** (2026-10-18, from PR 2): not made. The proper way is LS3D's own driver state (Insanity3D's
-  RS_WIREFRAME = 7: the driver sets D3DRS_FILLMODE and keeps a flag); its SetState in LS3DF (the driver's vtable
-  +0x14) is not found yet. Setting the fill mode from a mod at RENDER_BEGIN would also reach the HUD (the loader's
-  state block at RENDER_WORLD puts the wireframe back for the 2D pass); PR 2's other plugin set it on each draw call.
-- **DEBUG_TEXT** (2026-10-18, from PR 2): the retail game knows the keyword but runs nothing for it (PR 2's claim, not
-  checked here); a mission author's debug lines would be an event and a line of the log. Its compile (DecodeInstruction
-  1.2 0x463960, 1.0 0x5B1B60; ParseArgs 1.2 0x461C70, its 1.0 twin not paired yet) and the dispatch (1.2 0x46D3FE,
-  1.0 0x5BB31E) would take three hooks in the script machine.
+- **PR 2 diagnostics through the SDK** (2026-12-06). `scene_wireframe` changes the fill mode for each
+  main-world triangle draw and restores it afterwards. `debug_text` dispatches formatted messages
+  through `SCRIPT_DEBUG_TEXT` after the mission interpreter returns. Both builds passed the dedicated
+  Developer Tools fixture with camera ownership, flight, ammunition and unload restoration.
+  See [the SDK guide](MODDING.md#world-wireframe-and-mission-script-diagnostics).
 
 - **The sidecar** (2026-10-18): a channel has no way to wait for a new version (a 64-bit half reads it when `FRAME`
   wakes it, as `side_picture` and `physx_crates` do, or polls); PhysX's measure did not need one (its poses were whole

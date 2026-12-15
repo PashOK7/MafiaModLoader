@@ -15,12 +15,51 @@ def test_release_input(g):
     g.later('config.set', mod='ragdoll', key='player_hotkey', value=cfg['changes'].get('player_hotkey'))
     # An override left behind by an older installation must not reserve either key.
     g.call('config.set', mod='ragdoll', key='player_hotkey', value='F12')
-    g.tool('input', steps=[{'key': 'J', 'ms': 100}, {'key': 'F12', 'ms': 100}])
+    g.tool('input', steps=[{'key': key, 'ms': 100} for key in ('J', 'F8', 'F12')])
     actor = g.player()['actor']
     g.check('release leaves manual ragdoll keys free',
             all(b['actor'] != actor for b in g.call('ragdoll.state')['ragdolls']))
     g.check('ragdoll registers no hotkeys', not any(h.get('mod') == 'ragdoll'
             for h in g.call('input.state')['hotkeys']))
+
+
+def test_player_f8(g):
+    load_ragdoll(g)
+    original = g.call('config.get', mod='ragdoll')['changes']
+    key = 'player_ragdoll_f8'
+    g.later('config.set', mod='ragdoll', key=key, value=original.get(key))
+    g.call('config.set', mod='ragdoll', key=key, value=True)
+    actor = g.player()['actor']
+
+    def body():
+        return next((r for r in g.call('ragdoll.state')['ragdolls'] if r['actor'] == actor), None)
+
+    def press(key='F8', ms=100):
+        g.tool('input', steps=[{'key': key, 'ms': ms}, {'wait_ms': 100}])
+
+    if g.player()['vehicle']:
+        press()
+        g.check('F8 leaves the seated player in the car', not body() and g.player()['vehicle'])
+    if not g.check('the player can leave the car', g.on_foot()):
+        return
+    g.sleep(650)
+    press('Esc')
+    press()
+    paused = g.call('game')['mission_state'] == 'paused'
+    g.check('F8 leaves Tommy alone in the pause menu', paused and not body())
+    if paused:
+        press('Esc')
+    health = g.player()['health']
+    press(ms=400)
+    active = body()
+    if not g.check('one held F8 press starts a living player ragdoll', active and active['puppet'], active):
+        return
+    press()
+    g.check('the next F8 press gives Tommy back to the game', not body() and g.player()['health'] == health)
+    g.call('config.set', mod='ragdoll', key=key, value=False)
+    g.sleep(2500)
+    press()
+    g.check('disabling the setting stops F8 from starting a ragdoll', not body())
 
 
 def test_live_settings(g):

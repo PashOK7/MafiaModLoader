@@ -86,7 +86,7 @@ Taps can also start with the game, before its first frame: `"taps": ["5409D0 n=4
 | `world.ground` | `at` (`[x, y, z]` or an actor, 0.5 m up; default the player), `depth` (100) | the static world straight below: `height`, `normal`, `surface`... |
 | `world.water` | `at` (`[x, y, z]` or an actor; default the player) | the game's water under it (looked for from 2 m above, 200 m down): `water`, `height`, `surface` (31 deep, 44 shallow), `deep`, `depth` (to the bed; -1 none in 100 m), `covered` (a bridge above it), `below` (its height under `at`), `prim` |
 | `world.near` | `at`, `radius` (30), `type` (0 any, 2 the player, 4 cars, 8 trams and trains, 27 people), `max` (50) | the actors within `radius`, nearest first (the traffic's cars too, parked ones included: actors the game keeps out of its lists): `actor`, `type`, `name`, `pos`, `distance`; `count` |
-| `world.shapes` | `at` and `radius` (3), or `lo`, `hi`; `what`, `max` (100) | the collision shapes there: `count`, `kinds` (counts), `shapes` (`kind`, `corners` and `normal`, or `center`, `half`, `axes`, `radius`; `surface` and its `material` name, or `actor`, `classes`) |
+| `world.shapes` | `at` and `radius` (3), or `lo`, `hi`; `what`, `max` (100), `native_triangles` (false) | the collision shapes there: `count`, `kinds` (counts), `shapes` (`kind`, `corners` and `normal`, or `center`, `half`, `axes`, `radius`; `surface` and its `material` name, or `actor`, `classes`). With `native_triangles`, static triangles return unrounded geometry and the stored `plane` [nx, ny, nz, d] |
 | `world.materials` | | the game's surfaces (tables\materials.def as it read it: what a static face's `surface` number names): `materials` (each `id`, `name`); `why` when there are none |
 | `exhaust.state` | `car` (default `"car"`: the one the player drives, else drove last) | the exhaust hook (`hooked`, `hook` (a mod's id or `none`), `calls`, `skipped`, `faults`) and the car's exhaust: `type`, `emitting`, `jet_speed`, `max_speed`, `pipes` (`pos`, `dir`, `carry`), `add_birth`, `add_death`, `death_share` |
 | `weather.state` | | the mission scene's weather (LS3D's): `on`, `sectors`, `dummies`, `color_high`, `color_low` (0xAARRGGBB), `speed`, `length`, `width`, `max_dist`, `max_height`, `max_count`, `dir_x`, `dir_y`, `dir_z`, `mode` |
@@ -142,7 +142,7 @@ Taps can also start with the game, before its first frame: `"taps": ["5409D0 n=4
 | `player.lock` | `on` (default true) | the player's own control locked (the scripts' PLAYER_LOCKCONTROLS) or given back: `locked` |
 | `vehicle.body` | `car` (`"car"` default, `"0x..."`: a car or an airplane), and to write: `pos`, `velocity`, `turn` ([x, y, z]) | the vehicle's body: `kind` (`car`, `airplane`), `pos`, `velocity`, `turn`, `forward`, `right`, `up` (an airplane's velocity is its facing times its speed, unless it was flown) |
 | `vehicle.move` | `car` (a car or an airplane), `velocity`, `turn` ([x, y, z], m/s and rad/s), `ms` (default 1000, 0 stops) | the vehicle moved by them each step for `ms`, the game's physics or flight left out (a mod's `vehicle_hook` goes first; a parked car, asleep, is woken first): `car`, `kind`, `ms`, `moving` |
-| `vehicle.trace` | `save` (true: save the current history as a manual capture) | automatic incident recorder for the player's car: `supported`, `samples`, `automatic_captures`, `buffer_bytes`, `file`. A rapid gain in speed or upward velocity saves up to 3.5 s (512 ticks) to `mml/logs/vehicle-trace.json`, with the previous capture beside it. Records native tick boundaries, motion changes in individual mission-tick mod callbacks, controls, wheels and relevant contacts. New schema-1 captures include `forward_after_native` (world-space unit vector) and `steering_angle_rad` (native wheel steering angle). |
+| `vehicle.trace` | `save` (true: save the current history as a manual capture), `wheel_surfaces` (optional boolean, enables or removes the native wheel observer), or `since_tick` with `limit` (1..128, default 96) | automatic incident recorder for the player's car: `supported`, `samples`, `automatic_captures`, `buffer_bytes`, `file`, `wheel_surfaces` (observer state). `since_tick` reads completed samples after the supplied tick directly from the ring, oldest first, with `latest_tick` and `mission_ms`. A rapid gain in speed or upward velocity saves up to 3.5 s (512 ticks) to `mml/logs/vehicle-trace.json`, with the previous capture beside it. Records native tick boundaries, motion changes in individual mission-tick mod callbacks, controls, wheels and relevant contacts. Schema-1 captures include `forward_after_native` and `steering_angle_rad`. With the wheel observer enabled, the sample reports `wheel_solves`, `wheel_surfaces` and native ground points `wheel_contacts_x_y_z` from the last solve in native wheel order (`null` for no decoded contact). The `grass_wheels_mask` and `wheel_surfaces_unknown_mask` accumulate across all solves in the tick. |
 | `interact.list` | | `items` (each `id`, `kind` zone, use or timer, `by`; a zone's and a use-point's `at`, `radius`, `inside`, `label`, `text_id`; a timer's `ms`, `left`, `repeat`, `fired`), `player`, `on_foot`, `using_objects` (the hooks), `action_menus`, `picked` |
 | `zone.add` | `at` [x, y, z] (default: where the player is), or `on` an actor and `bone`, `pos`; `radius` (3); `who` (`player` default, `people`, `cars`, `all`, or an actor) | `id`, `at`, `who`: the crossings go to `events.since` (ZONE_ENTERED, ZONE_LEFT, with the `actor`) |
 | `use.add` | as `zone.add`, `radius` (2), `label` (its line in the game's Action choice menu) | `id`, `at`: the player's taking it goes to `events.since` (USED) |
@@ -213,11 +213,11 @@ Taps can also start with the game, before its first frame: `"taps": ["5409D0 n=4
 | `world.cars` | `query` (a part of a name or a model) | the game's car list: `id`, `name`, `model` |
 | `world.items` | `query` | the items of `tables\predmety.def`: `id` (what `human_addweapon` takes), `name`, `kind` (`firearm`, `throwable`, `melee`, `item`), `model`, `magazine`, `reserve`, `flags`; a mod's item its `mod` ("mod/name") |
 | `items.define` | `name` (the bridge's own), `label`, `model`, `like` (the game's item copied, default 16 a key), `flags` (-1: like's), `collected` | `id` (35 and up, kept for the name in `mml\items.json`), `key`, `name` |
-| `items.dropped` | | Native dropped inventory items with session `id`, `phase` (1 flying, 2 pickup, 3 restored), item ID, ammunition, motion owner and holder flags, world pose and velocities, and local bounds |
-| `items.pickup` | `id` (from `items.dropped`) | `collected`: the on-foot player collected this item into the native inventory |
 | `stats.state` | | in-memory counters requested by mods: `collecting`, `game` (reset on load) and `profile` (collection-session totals), each `kills`, `deaths`, `shots`, `hits`, `cars_driven`, `crashes`, `falls`, `items`, `on_foot_m`, `in_vehicle_m`, `played_s`, `money_earned`, `money_spent`; `profile_number`. Read-only; does not enable collection or save data |
 | `profile.progress` | | the profile's own progress: `profile`, `name`, `chapter` (its newest story save's), `newest_slot`, `saves_count`, `saves` (each `slot`, `name`), `freeride_level`, `race_cars`, `steal_cars`, `freeride_cars` (the car groups' letters), `garage` (each `index`, `car`) |
 | `items.state` | | `known`, `game_items`, `count`, `installed` (the table moved to the loader's), `room`, `file`, `items` (each `id`, `key`, `defined` this run; `label`, `like`, `model`, `flags`) |
+| `items.dropped` | | Native dropped inventory items with session `id`, `phase` (1 flying, 2 pickup, 3 restored), item ID, ammunition, motion owner and holder flags, world pose and velocities, and local bounds |
+| `items.pickup` | `id` (from `items.dropped`) | `collected`: the on-foot player collected this item into the native inventory |
 | `world.spawned` | | `known`, the actors `world.spawn` and mods made that are still there: actor, by (the mod, or `bridge`), model, pos |
 | `start.state` | | the start asked by `<game>\mml\start.json`: `waiting`, `profile`, `main`, `freeride`, `place`, `done`, `failed` (+ `error`; `kind`; `note`: a kind the profile had not opened) |
 | `input.actions` | | every action slot: its name, primary or secondary binding, the device and key it is bound to, its values now |
@@ -226,17 +226,20 @@ Taps can also start with the game, before its first frame: `"taps": ["5409D0 n=4
 | `input.mouse` | `mouse` [x, y] (800x600 units), or `button` (`"left"`, `"right"`, `"middle"`) with `ms` or `frames`, or `wheel` (notches, up positive); `after_ms` or `after_frames` | the menus' mouse, injected after LS3D's read of the mouse: a move puts the menus' cursor exactly there (only while a menu is open; it waits up to 2 s for one), a button is held, the wheel turned (the game gives the wheel to the focused control; its lists do not scroll by it) |
 | `input.text` | `text` (up to 200 characters of the US layout), `every_ms` (default 120), `ms` (each key held, default 60) | each character typed as a key press, with Shift where it needs it: the menus' text fields take what LS3D makes of the keys |
 | `input.seq` | `steps`: up to 256 of the above (each with `action`, `key`, `turn`, `mouse`, `button` or `wheel`) | all of them started on one clock (their `after_ms`), or none when one is wrong |
+| `input.drive_exchange` | `car` (expected driven actor), optionally `steps` and `observed_ms` from the previous reply | samples `car`, `mission_ms` and `mission_tick` (elapsed time and count of completed positive mission steps). In the same bridge pump, queues valid `input.seq` steps for the upcoming update and returns `observation_age_ms`. Returns `queued:false` until a positive step has elapsed since `observed_ms`. Refuses a changed car, future observations and observations over 160 ms old. |
+| `input.replay` | `segments`: 1..256 of `{ticks, ms, held?, pressed?}` (1..50 ms each tick, up to 4096 ticks total), optional `contact_steering: true` and `contact_accelerator: true`, or `cancel: true`, or no parameters for status | after `state.time` scale 0 and `input.release`, replay primary action values in [0, 1] at the native mission input boundary. Unspecified slots are zero, and `pressed` applies on the first tick of its segment. With `contact_steering`, the active contact stream may provide primary steering for the next tick. Opt in to `contact_accelerator` alongside it to accept the accelerator value in the same request. Missing, invalid or stale requests use the segment inputs. Opening the native pause menu keeps `state` at `running` with `paused: true` and holds the completed tick count. Closing the menu resumes from the pending tick. The simulation stays paused when the replay ends. Status also returns completed `ticks`, `total`, `error`, `steering_used` and `steering_missed`. |
 | `input.release` | `what`: `"all"` (default), an action's or a key's name | holds dropped |
 | `input.state` | | the hooks, the holds running and waiting, the keys down at the last read, the mods' hotkeys, `captures` (camera-scoped requests report `camera_active`) |
 | `input.capture` | `key` (a name or code), or `action` (a name or slot: the action, its primary and secondary bindings both), `on` (default true); or `all` with `on` false | kept from the game (it reads the key up, the slot 0) while mods and `input.state` still see them: `captures` |
-| `joy.state` | | the game's joysticks (host/joyplug.cpp: a pad plugged in while the game runs is opened): `hotplug`, `watch` (`"device interfaces"`, `"poll"` or `"none"`, `watch_why`), `events` (the devices' changes seen), `checks`, `reopens`, `opened` (the game's IJoy base's devices: `index` (what a binding names), `name`, `product`, `guid`, `ijoy` (the game has an IJoy of it), `acquires`), `attached` (DirectInput's game controllers now: `name`, `product`, `guid`), `last` (the last opening again) |
+| `joy.state` | | the game's joysticks (host/joyplug.cpp: a pad plugged in while the game runs is opened): `hotplug`, `watch` (`"device interfaces"`, `"poll"` or `"none"`, `watch_why`), `events` (the devices' changes seen), `checks`, `reopens`, `opened` (the game's IJoy base's devices: `index` (what a binding names), `name`, `product`, `guid`, `ijoy` (the game has an IJoy of it), `acquires`, `ffb` when available with `capable`, DirectInput `effects` bitmask, `caps_hr`, `enum_hr`), `attached` (DirectInput's game controllers now: `name`, `product`, `guid`), `last` (the last opening again), `ffb` (stock vehicle feedback: `muted`, `owner`, `created` and `active` slot masks, `blocked_starts`, steering `bindings`, `car`, `driver`, `vehicle_enabled`, `direct_steering`, `inactive_reasons` hints, see MODDING.md) |
 | `joy.rescan` | `force` (default false: only when a controller is new, or back and not readable) | the check the devices' changes run, now: `reopened`, `why`, `before`, `opened` (the names), `joysticks` (the game's IJoys), `faults` (a step of the game's own that faulted: `step`, `exception`); without a reason `attached`, `opened` (counts) |
 | `joy.drop` | | the game's joysticks let go as a start with none attached leaves them (its base and IJoys released, the controls' list empty, the profile's bindings given again: a joystick's dropped), in one frame: the next `joy.rescan` (or a device's arrival) finds the attached ones new. A plug-in tested without a controller; the same answer as `joy.rescan` |
 | `joy.hotplug` | `on` | the watch's checks on or off (on by default); `joy.state` |
 | `text.get` / `text.find` | `id` / `text`, `from`, `to` | the game's localised texts (its text database), by id or by a part of the text |
 | `screenshot` | | asks for the next frame the game presents: `{id}` |
 | `screenshot.when` | `actor`, `at`, `normal`, `timeout_ms` (20000) | the frame presented when the actor's world place crosses the plane through `at` with that normal (from the side it is on when asked): `{id}`, then `screenshot.state`; one at a time. A repeatable test's shot at one place of a drive (`tools/pass_test.py`) |
-| `screenshot.state` | `id` | `done`, `ok` or `error`, `path` (`<game>\mml\shots\<id>.bgra`: 16 bytes `"MMLS"`, width, height, 0; then BGRA rows, top first), `width`, `height`; a crossing's `crossing` (`pos` the actor's place in that frame, `past` its distance past the plane, metres) |
+| `screenshot.state` | `id` | `done`, `ok` or `error`, `path` (`<game>\mml\shots\<id>.bgra`: 16 bytes `"MMLS"`, width, height, 0; then BGRA rows, top first), `width`, `height`. When available, `camera` gives the rendered world's `eye`, axes, `near` and `projection_xy` (D3D _11, _22, _31, _32). A crossing also gives `crossing` (`pos` in that frame and `past` in metres). |
+| `screenshot.stream` | `action` (`start`, `poll`, `stop`), `interval_ms` (32), `simulation` (false) | Direct3D 9 video frames. Start one stream, poll for completed frames and stop then poll until `busy` is false. Each returned frame has the screenshot file format and camera, `wall_s` (performance counter seconds) and `simulation_ms` (elapsed native mission steps). With `simulation` the interval uses mission time. The bounded stream reports `dropped` and `error`. Poll transfers ownership of the returned files to the caller. |
 | `draw.text` | `x`, `y`, `text`, `size` (default 20), `color` (`"#AARRGGBB"`, `"#RRGGBB"` or a number; default white), `font` (0 small, 1 big, 2 title), `align` (`"left"`, `"center"`, `"right"`), `ms` (default 3000) | a text held in the game's frame for that long: `held`, `hooked` (false: no known build, nothing is drawn) |
 | `draw.rect` / `draw.line` | `x`, `y`, `w`, `h`, `filled` (default true) / `x0`, `y0`, `x1`, `y1`; `color`, `ms` | a rectangle (or its outline) / a line, held the same way |
 | `draw.picture` | `file` (a picture of the game's `maps\`: the archives' or a mod's `files\Maps\`; a .tga with its alpha, a .bmp), `alpha` (a .bmp's `+` twin), `x`, `y`, `w`, `h` (default its pixels), `angle` (degrees clockwise), `color` (a tint; default white), `uv` [u0, v0, u1, v1], `ms` | a picture opened by the game's own texture loader, held the same way |
@@ -277,12 +280,41 @@ Taps can also start with the game, before its first frame: `"taps": ["5409D0 n=4
 
 The core mod's commands: `game` (the build, the mission's name and state), `player`, `car` (the car the player
 drives now, else drove last; or `car`: an address): position, velocity, speed (m/s, km/h, mph), steering, gear, rpm,
-fuel, engine health and damage; `state_bytes` (its saved state's size: it grows with the
+fuel, engine health and damage. `gear` is selected and `gear_effective` is the ratio presently used by the
+drivetrain. The gear fields also appear in `vehicle.trace`. `steer_linearity` is the vehicle's current curve
+parameter and `steer_direct` reports whether the last native input used the analog curve and direct wheel response.
+Both steering values are in the same snapshot as `steer_angle`, `steer_wanted` and `steer_max`.
+`state_bytes` is the saved state's size (it grows with the
 body's dents); `body` (the rigid body as the physics keeps it: `awake`, `calm`, `angular_velocity` rad/s, `forward`,
-`right`, `up`, `step_s`, `substep_max_s`) and `wheels` (each: its frame's name, `on_ground`, `load_n`, `force_n`,
+`right`, `up`, `step_s`, `substep_max_s`) and `wheels` (each: its frame name, `frame_address` for a `frame` query, `on_ground`, `load_n`, `force_n`,
 `compression_m`, `free_length_m`, `stiffness`, `flags`); `car.save` / `car.restore` (the car's whole state kept in memory, across the core's reloads, and put
 back into it or another car of its model: repaired, then the game's own `SaveVehicleState` / `LoadVehicleState`), `humans` (`radius`), `actors`, `frame` (`addr`),
 `frames.find` (`name`, `limit`).
+
+`car.contact_state` takes an optional `car` address and reads the body's
+position, mass centre, velocity, angular velocity and axes in one game-thread
+command. Axes are right, up and forward in that order. It also returns speed,
+steering angle, the last physics step in seconds, raw engine revs per second,
+selected and effective gear, clutch, launch latch and gearbox flags. The
+`wheels` array is in the native wheel order. Each entry contains the ground
+point, hub, normal, tangent velocity, rolling direction, travel since the
+last ray, flags, spring length and load. The five `roughness` elements are
+flat distance, bump length, active offset, pending offset and travel in
+the current phase. All five are in metres.
+
+`car.contact_stream {"start": true}` publishes the occupied car's
+contact state after every mission tick and returns the local mapping
+name, notification event, byte size and car address. The Windows ABI
+is declared in `sdk/include/mml/game/contact_stream.h`. Readers check
+the even state sequence before and after copying a snapshot. A
+single producer may publish a signed primary steering value in
+[-1, 1] under the input sequence and mark its source state. Version 2
+appends an accelerator request in [0, 1] and its acknowledgement.
+A replay only applies the request at the next mission input boundary
+for that car. When the replay opts in to accelerator control, the
+published state also reports the accelerator applied on that tick.
+`{"stop": true}`, leaving the car, a mission close or unloading the
+core stops publication.
 
 With `gfx.state {"timing_stages": true, "timing_reset": true}`, `timing.stages` reports the latest and
 slowest completed D3D9 timeline samples after the reset. Each sample records the loader frame and spans for

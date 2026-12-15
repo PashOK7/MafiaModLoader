@@ -454,6 +454,9 @@ impl<'a> Event<'a> {
     pub fn crash(&self) -> Option<&'a CarCrash> {
         if later!(self, crash) { unsafe { self.0.crash.as_ref() } } else { None }
     }
+    pub fn telemetry(&self) -> Option<&'a VehicleTelemetry> {
+        if later!(self, telemetry) { unsafe { self.0.telemetry.as_ref() } } else { None }
+    }
     pub fn fall(&self) -> Option<&'a Fall> {
         if later!(self, fall) { unsafe { self.0.fall.as_ref() } } else { None }
     }
@@ -1229,7 +1232,7 @@ pub mod people;
 pub mod world;
 
 pub use control::{CarDynamics, CarInteraction, RailwayMotionState, RoadSeat, TransportOccupant, TransportShot,
-    VehicleBody, VehicleStep, WheelContact};
+    VehicleBody, VehicleStep, WheelContact, VehicleTelemetry, WheelTelemetry, FfbState, FfbDevice};
 pub use data::{Model, ModelMesh, Progress, Stats};
 pub use gfx::{AtmosphereSettings, AtmosphereState, GeomCapture, GfxFrame, MeshPiece, ShaderRule, ViewCamera};
 pub use media::{Marker, MenuControl, SoundState};

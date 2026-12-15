@@ -18,6 +18,7 @@ bool Start(IDirect3DDevice9 *dev9, std::string *why);
 bool On();
 void Stop();                                   // every link freed first
 bool IsDxvk(IDirect3DDevice9 *dev9);           // DXVK's device (its interop interface answers)
+uintptr_t TextureIdentity(IDirect3DBaseTexture9 *texture); // DXVK trace handle, or the native interface value
 bool Luid(LUID *out);                          // the adapter of DXVK's Vulkan device (Start first)
 
 // The hand-overs ordered on the GPU: two fences of Direct3D 11 (11.4) shared with DXVK's device as timeline

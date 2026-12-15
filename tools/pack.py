@@ -1,5 +1,6 @@
 """pack.py: a player's archive: the loader, the mods it names and what they need, laid out as the game's folder.
 
+    python tools/pack.py fsr          # build/dist/Mafia-FSR.zip (Windows Direct3D 9Ex, FSR SDK 2.4.0)
     python tools/pack.py dlss_nr      # build/dist/Mafia-DLSS5-NR-RTX50.zip (and the folder beside it)
     python tools/pack.py dlss_nr --since <an older archive of it>
                                       # also <name>-update.zip: only what changed since that archive (a player
@@ -20,6 +21,9 @@ third_party/dxwrapper/patch.py; a pack's "dxwrapper" settings over it), MafiaMod
 sidecar when one has a half; switched on in the archive's manifests: a graphics mod must be on when the game starts),
 the pack's own files, FFmpeg (the loader's video player: mml/ffmpeg, its BUILD.txt and licences), its README
 (tools/pack/<pack>.txt) and every license. No PDBs (players send logs and dumps).
+
+The DLSS pack builds its x86 Direct3D 9 from pinned DXVK source with the allocation recovery patch
+(third_party/dxvk/build.py). The build uses Meson, Ninja and the Visual Studio x86 C++ toolchain.
 """
 import glob
 import os
@@ -37,8 +41,19 @@ OUT86 = os.path.join(ROOT, 'build', 'x86', 'out')
 OUT64 = os.path.join(ROOT, 'build', 'x64', 'out')
 DEPS = os.path.join(ROOT, 'third_party', '_deps')
 DIST = os.path.join(ROOT, 'build', 'dist')
+FSR_BIN = os.path.join(DEPS, 'fsr', 'Kits', 'FidelityFX', 'signedbin')
 
 PACKS = {
+    'fsr': {
+        'name': 'Mafia-FSR',
+        'mods': ['core', 'antialiasing', 'fps_unlock', 'fusion_fix'],
+        'files': {'licenses/MafiaFusionFix-LICENSE.txt': os.path.join(ROOT, 'mods', 'fusion_fix', 'LICENSE'),
+                  'mml/mods/antialiasing/LICENSE-AMD-FSR.md': os.path.join(DEPS, 'fsr', 'docs', 'license.md'),
+                  'mml/mods/antialiasing/x64/amd_fidelityfx_loader_dx12.dll': os.path.join(FSR_BIN, 'amd_fidelityfx_loader_dx12.dll'),
+                  'mml/mods/antialiasing/x64/amd_fidelityfx_upscaler_dx12.dll': os.path.join(FSR_BIN, 'amd_fidelityfx_upscaler_dx12.dll')},
+        'inside': ['AMD FSR SDK 2.4.0 signed upscaling binaries (mml\\mods\\antialiasing\\LICENSE-AMD-FSR.md).',
+                   'Mafia Fusion Fix by ThirteenAG, ported to the loader (mml\\mods\\fusion_fix, MIT).'],
+    },
     'dlss_nr': {
         'name': 'Mafia-DLSS5-NR-RTX50',
         'mods': ['core', 'dlss_nr', 'fps_unlock', 'fusion_fix'],
@@ -47,17 +62,22 @@ PACKS = {
                   'mml/mods/dlss_nr/nvngx_dlss.dll': os.path.join(DEPS, 'ngx', 'bin', 'nvngx_dlss.dll'),
                   'mml/mods/dlss_nr/nvngx_dlssg.dll': os.path.join(DEPS, 'ngx', 'bin', 'nvngx_dlssg.dll'),
                   'licenses/NVIDIA-RTX-SDKs-LICENSE.txt': os.path.join(DEPS, 'ngx', 'bin', 'LICENSE.txt'),
-                  # DXVK's Direct3D 9 (tools/deps.py dxvk): on Vulkan the graphics bridge orders the game's frame and
+                  # DXVK's Direct3D 9 (third_party/dxvk/build.py): on Vulkan the graphics bridge orders the game's frame and
                   # DLSS on the GPU (shared fences) and the game's thread waits for neither; on Windows' Direct3D 9Ex
                   # it waits for both devices each frame (docs/MODDING.md "Effects over the frame")
-                  'd3d9.dll': os.path.join(DEPS, 'dxvk', 'x32', 'd3d9.dll'),
+                  'd3d9.dll': os.path.join(DEPS, 'dxvk-recovery', 'x32', 'd3d9.dll'),
                   'licenses/DXVK-LICENSE.txt': os.path.join(DEPS, 'dxvk', 'LICENSE'),
+                  'licenses/DXVK-allocation-recovery.patch': os.path.join(
+                      ROOT, 'third_party', 'dxvk', 'allocation-recovery.patch'),
                   'licenses/MafiaFusionFix-LICENSE.txt': os.path.join(ROOT, 'mods', 'fusion_fix', 'LICENSE')},
         'inside': ['NVIDIA nvngx_dlssnr.dll, nvngx_dlss.dll and nvngx_dlssg.dll 310.9.16.0 (NVIDIA RTX SDKs license).',
-                   'DXVK 3.1.1 d3d9.dll (Direct3D 9 on Vulkan; zlib license).',
+                   'DXVK 3.1.1 d3d9.dll with constant-buffer and texture upload allocation recovery (zlib license).',
                    'Mafia Fusion Fix by ThirteenAG, ported to the loader (mml\\mods\\fusion_fix; MIT).'],
         # UPDATE.txt's words before its list of files (an update over the archive of 2026-10-25's evening)
-        'update_notes': ['New: MafiaCountrysideMap 2.0 (scripts\\libMafiaCountrysideMap2.0.asi) works. It changes',
+        'update_notes': ['DXVK recovers from the constant-buffer and texture upload allocation failures seen in You Lucky Bastard.',
+                         'The update replaces the d3d9.dll already installed by the DLSS pack.',
+                         '',
+                         'New: MafiaCountrysideMap 2.0 (scripts\\libMafiaCountrysideMap2.0.asi) works. It changes',
                          'the game\'s code without asking Windows first, which failed before; the loader now lets',
                          'its writes through (mml\\logs\\mml.log names them). Hold Tab in the countryside: the whole',
                          'map.',
@@ -148,6 +168,8 @@ def main():
     if len(sys.argv) < 2 or sys.argv[1] not in PACKS:
         sys.exit(__doc__ + '\npacks: ' + ', '.join(PACKS))
     pack = dict(PACKS[sys.argv[1]])
+    if sys.argv[1] == 'dlss_nr':
+        subprocess.run([sys.executable, os.path.join(ROOT, 'third_party', 'dxvk', 'build.py')], check=True)
     dest = os.path.join(DIST, pack['name'])
     shutil.rmtree(dest, ignore_errors=True)
     os.makedirs(dest)

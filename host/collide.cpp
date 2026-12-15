@@ -655,6 +655,7 @@ bool CollideMethod(const std::string &method, const std::string &paramsJson, std
                 hi = at + V3{r, r, r};
             }
             int max = std::min(std::max(p.value("max", 100), 0), 5000);
+            bool native_triangles = p.value("native_triangles", false);
             std::vector<MmlShape> buf(5000);
             int n = Shapes(lo, hi, What(p), buf.data(), 5000);
             json kinds = json::object(), list = json::array();
@@ -665,8 +666,18 @@ bool CollideMethod(const std::string &method, const std::string &paramsJson, std
                 kinds[k] = kinds.value(k, 0) + 1;
                 if (static_cast<int>(list.size()) >= max) continue;
                 json j = {{"kind", k}, {"flags", HexOf(reinterpret_cast<void *>(static_cast<uintptr_t>(s.flags)))}};
-                if (s.kind == MML_SHAPE_TRIANGLE) j["corners"] = {Arr3(s.corner[0]), Arr3(s.corner[1]), Arr3(s.corner[2])}, j["normal"] = Arr3(s.normal);
-                else j["center"] = Arr3(s.center);
+                if (s.kind == MML_SHAPE_TRIANGLE) {
+                    if (native_triangles && !s.actor) {
+                        auto exact_vector = [](const float *v) { return json::array({v[0], v[1], v[2]}); };
+                        j["corners"] = {exact_vector(s.corner[0]), exact_vector(s.corner[1]), exact_vector(s.corner[2])};
+                        j["normal"] = exact_vector(s.normal);
+                        const float *plane = reinterpret_cast<const float *>(s.prim) + 4;
+                        j["plane"] = {plane[0], plane[1], plane[2], plane[3]};
+                    } else {
+                        j["corners"] = {Arr3(s.corner[0]), Arr3(s.corner[1]), Arr3(s.corner[2])};
+                        j["normal"] = Arr3(s.normal);
+                    }
+                } else j["center"] = Arr3(s.center);
                 if (s.kind == MML_SHAPE_BOX) j["half"] = Arr3(s.half), j["axes"] = {Arr3(s.axes), Arr3(s.axes + 3), Arr3(s.axes + 6)};
                 if (s.kind == MML_SHAPE_SPHERE || s.kind == MML_SHAPE_POLE) j["radius"] = std::round(s.half[0] * 1000) / 1000;
                 if (s.actor) {

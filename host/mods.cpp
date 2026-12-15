@@ -29,6 +29,7 @@ struct ModEntry;
 struct MmlMod {             // one load of a mod (a reload makes a new one; old ones are kept, dead, never freed)
     ModEntry *entry;
     bool alive;
+    float contactThreshold = 1.0f;
 };
 struct MmlReply { std::string text; bool error = false; };
 
@@ -57,6 +58,8 @@ namespace {
 std::vector<std::unique_ptr<ModEntry>> g_mods;
 struct Sub { MmlMod *mod; MmlEventType type; MmlEventFn fn; void *user; };
 std::vector<Sub> g_subs;
+// Native substeps are synchronous and can outnumber frames. Keep them out of the bridge event history.
+std::vector<Sub> g_physicsSteps, g_vehicleContacts;
 struct Command { MmlMod *mod; std::string help; MmlCommandFn fn; void *user; };
 std::map<std::string, Command> g_commands;
 struct Service { MmlMod *mod; uint32_t version; const void *table; };
@@ -166,6 +169,7 @@ void Faulted(MmlMod *m, const char *where, DWORD code) {
         ScopeLensModGone(m);
         SceneWireframeModGone(m);
         ControlKinematicModGone(m);
+        FfbMute(m, false);
     }
     char touched[48] = "";
     if (code == EXCEPTION_ACCESS_VIOLATION)
@@ -344,6 +348,21 @@ int H_CodePatch(MmlMod *m, uintptr_t at, const void *expect, const void *bytes, 
 }
 int H_Subscribe(MmlMod *m, MmlEventType type, MmlEventFn fn, void *user) {
     if (!Alive(m) || !fn || type <= 0 || type >= MML_EVENT_COUNT_) return 0;
+    if (type == MML_EVENT_VEHICLE_PHYSICS_STEP || type == MML_EVENT_VEHICLE_CONTACT) {
+        if (GetCurrentThreadId() != MainThread() || m->entry->faulted) return 0;
+        if (type == MML_EVENT_VEHICLE_PHYSICS_STEP) {
+            std::string error;
+            if (!EnsureVehicleTelemetry(&error)) {
+                Log(MML_LOG_WARN, Who(m), "vehicle telemetry: %s", error.c_str());
+                return 0;
+            }
+            g_physicsSteps.push_back({m, type, fn, user});
+        } else {
+            if (!VehicleContactAvailable()) return 0;
+            g_vehicleContacts.push_back({m, type, fn, user});
+        }
+        return 1;
+    }
     if (type == MML_EVENT_DOG_HIT) {
         std::string error;
         if (!EnsureDogHooks(&error)) {
@@ -1174,12 +1193,14 @@ bool UnloadMod(ModEntry *e, const char *why) {
     ModelsModGone(m);
     MeshesModGone(m);
     SceneResidencyModGone(m);
+    TexturePrefetchModGone(m);
     ShadersModGone(m);
     SkinModGone(m);
     ShadowsModGone(m);
     GameCameraModGone(m);
     SoundModGone(m);
     ControlModGone(m);
+    FfbMute(m, false);
     CarInteractionModGone(m);
     InteractModGone(m);
     HudModGone(m);
@@ -1194,7 +1215,8 @@ bool UnloadMod(ModEntry *e, const char *why) {
     CapturesRemove(m);
     SidecarChannelsForget(m);
     ConfigForget(m);
-    g_subs.erase(std::remove_if(g_subs.begin(), g_subs.end(), [&](const Sub &s) { return s.mod == m; }), g_subs.end());
+    for (auto *subs : {&g_subs, &g_physicsSteps, &g_vehicleContacts})
+        subs->erase(std::remove_if(subs->begin(), subs->end(), [&](const Sub &s) { return s.mod == m; }), subs->end());
     for (auto it = g_commands.begin(); it != g_commands.end();) it = it->second.mod == m ? g_commands.erase(it) : std::next(it);
     std::vector<std::string> gone;
     for (auto it = g_services.begin(); it != g_services.end();) {
@@ -1851,6 +1873,16 @@ void ModsInit() {
     g_host.prop_physics_motion = [](MmlMod *m, void *frame, const MmlVec3 *linear, const MmlVec3 *angular) -> int {
         return Alive(m) && !m->entry->faulted && PropPhysicsMotion(m, frame, linear, angular);
     };
+    g_host.prop_physics_contact = [](MmlMod *m, void *frame, const MmlVec3 *point, const MmlVec3 *normal) -> int {
+        return Alive(m) && !m->entry->faulted && PropPhysicsContact(m, frame, point, normal);
+    };
+    g_host.prop_spawn_casings = [](MmlMod *m, const MmlVec3 *positions, int count) -> int {
+        return Alive(m) && !m->entry->faulted ? PropSpawnCasings(m, positions, count) : 0;
+    };
+    g_host.projectile_human_hit = [](MmlMod *m, const MmlProjectileSegment *segment, void *person,
+                                    int shape, MmlHumanHit *hit) -> int {
+        return Alive(m) && !m->entry->faulted ? ProjectileHumanHit(m, segment, person, shape, hit) : -1;
+    };
     g_host.human_corpse_collision = [](MmlMod *m, void *person, int suppress) -> int {
         return Alive(m) && !m->entry->faulted && HumanCorpseCollision(m, person, suppress != 0);
     };
@@ -1875,6 +1907,39 @@ void ModsInit() {
     g_host.scale_beat = H_ScaleBeat;
     g_host.gfx_shared_fence = H_GfxSharedFence;
     g_host.gfx_show = H_GfxShow;
+    g_host.gfx_show_limited = [](MmlMod *m, int extra, MmlGfxShowFn fn, void *user) -> int {
+        return Alive(m) ? GfxShowSet(m, fn, user, extra) : 0;
+    };
+    g_host.scene_texture_prefetch = [](MmlMod *m, const MmlTexturePrefetchSettings *settings) -> int {
+        return Alive(m) && TexturePrefetchSet(m, settings);
+    };
+    g_host.scene_texture_prefetch_state = [](MmlMod *m, MmlTexturePrefetchState *out) -> int {
+        return Alive(m) && TexturePrefetchState(m, out);
+    };
+    g_host.scene_texture_audit = [](MmlMod *m, const MmlTextureAuditSettings *settings) -> int {
+        return Alive(m) && TextureAuditSet(m, settings);
+    };
+    g_host.scene_texture_audit_read = [](MmlMod *m, MmlTextureAuditEvent *out, uint32_t capacity, uint64_t *dropped) -> uint32_t {
+        return Alive(m) ? TextureAuditRead(m, out, capacity, dropped) : 0;
+    };
+    g_host.scene_texture_audit_features = [](MmlMod *m) -> uint32_t {
+        return Alive(m) ? MML_TEXTURE_AUDIT_CAMERA_RANGE | MML_TEXTURE_AUDIT_NATIVE_LOD : 0;
+    };
+    g_host.vehicle_contact_threshold = [](MmlMod *m, float threshold) -> int {
+        if (GetCurrentThreadId() != MainThread() || !Alive(m) || m->entry->faulted ||
+            !std::isfinite(threshold) || threshold < 0) return 0;
+        m->contactThreshold = threshold;
+        return 1;
+    };
+    g_host.ffb_mute = [](MmlMod *m, int enabled) -> int {
+        return Alive(m) && !m->entry->faulted && FfbMute(m, enabled != 0);
+    };
+    g_host.ffb_state = [](MmlMod *m, MmlFfbState *out) -> int {
+        return Alive(m) && FfbState(m, out);
+    };
+    g_host.ffb_device = [](MmlMod *m, int index, MmlFfbDevice *out) -> int {
+        return Alive(m) && FfbDevice(index, out);
+    };
     g_host.gfx_jitter = H_GfxJitter;
     g_host.gfx_upscale = H_GfxUpscale;
     LiveCleanAll();
@@ -1900,14 +1965,32 @@ void ModsShutdown() {
     SidecarShutdown();
 }
 
+bool VehicleSubscribers(MmlEventType type) {
+    return type == MML_EVENT_VEHICLE_PHYSICS_STEP ? !g_physicsSteps.empty() : !g_vehicleContacts.empty();
+}
+
+void DispatchVehicleSample(const MmlEvent &ev) {
+    const auto &subs = ev.type == MML_EVENT_VEHICLE_PHYSICS_STEP ? g_physicsSteps : g_vehicleContacts;
+    // A callback can append a subscription. Copy just the current slot before entering the mod.
+    const size_t count = subs.size();
+    for (size_t i = 0; i < count; ++i) {
+        const Sub s = subs[i];
+        if (!Alive(s.mod) || s.mod->entry->faulted || (ev.crash && ev.crash->speed < s.mod->contactThreshold)) continue;
+        ProfScope scope(s.mod, ProfEventSite(ev.type));
+        DWORD ex = SafeEvent(s.fn, &ev, s.user);
+        if (ex) Faulted(s.mod, "its vehicle telemetry callback", ex);
+    }
+}
+
 bool Subscribed(MmlEventType type) {
+    if (type == MML_EVENT_VEHICLE_PHYSICS_STEP || type == MML_EVENT_VEHICLE_CONTACT) return VehicleSubscribers(type);
     if (ScopeLensOwner() && (type == MML_EVENT_RENDER_BEGIN || type == MML_EVENT_RENDER_WORLD)) return true;
     for (const Sub &s : g_subs)
         if (s.type == type && Alive(s.mod) && !s.mod->entry->faulted) return true;
     return false;
 }
 
-void Dispatch(const MmlEvent &ev) {
+void Dispatch(const MmlEvent &ev, void (*afterDrawing)(void *), void *drawingState) {
     if (ev.type == MML_EVENT_HUMAN_HIT || ev.type == MML_EVENT_PEDESTRIAN_HIT) TransportObserveHumanHit();
     CarTraceEvent(ev);
     EventsFromDispatch(ev);   // (events.cpp: kept for agents)
@@ -1922,6 +2005,7 @@ void Dispatch(const MmlEvent &ev) {
             ProfScope ps(s.mod, ProfEventSite(ev.type));
             ex = SafeEvent(s.fn, &ev, s.user);
         }
+        if (afterDrawing) afterDrawing(drawingState);
         if (before.tick && Alive(s.mod)) CarTraceAfterMod(before, ModIdOf(s.mod));
         if (ex) Faulted(s.mod, ("its handler of event " + std::to_string(ev.type)).c_str(), ex);
     }
@@ -1930,7 +2014,9 @@ void Dispatch(const MmlEvent &ev) {
         MmlMod *owner = ScopeLensOwner();
         if (Alive(owner) && !owner->entry->faulted) {
             ProfScope ps(owner, "native scope lens");
-            if (const DWORD ex = SafeEvent(ScopeLensEvent, &ev, nullptr)) Faulted(owner, "native scope lens", ex);
+            const DWORD ex = SafeEvent(ScopeLensEvent, &ev, nullptr);
+            if (afterDrawing) afterDrawing(drawingState);
+            if (ex) Faulted(owner, "native scope lens", ex);
         }
     }
 }
@@ -1975,6 +2061,43 @@ bool ExecCommand(const std::string &method, const std::string &paramsJson, std::
     catch (const std::exception &ex) { *reply = std::string("params: ") + ex.what(); return false; }
     auto idParam = [&]() -> std::string { return params.is_object() ? params.value("id", "") : std::string(); };
     bool ok;
+    if (method == "input.drive_exchange") {
+        if (!params.is_object() || !params.contains("car") || !params["car"].is_string()) {
+            *reply = "input.drive_exchange requires the expected driven car";
+            return false;
+        }
+        std::string stateText;
+        if (!ExecCommand("car", "{}", &stateText)) { *reply = stateText; return false; }
+        json state = json::parse(stateText, nullptr, false);
+        if (!state.is_object() || state.value("which", "") != "driven" || state["car"] != params["car"]) {
+            *reply = "input.drive_exchange: the driven car changed";
+            return false;
+        }
+        const uint64_t now = GameMissionMilliseconds();
+        const uint64_t tick = GameMissionSteps();
+        json response{{"car", std::move(state)}, {"mission_ms", now}, {"mission_tick", tick}};
+        if (params.contains("steps")) {
+            if (!params.contains("observed_ms") || !params["observed_ms"].is_number_unsigned()) {
+                *reply = "input.drive_exchange: observed_ms is the previous observation's mission_ms";
+                return false;
+            }
+            uint64_t observed = params["observed_ms"].get<uint64_t>();
+            if (observed > now || now - observed > 160) {
+                *reply = "input.drive_exchange: stale or future observation";
+                return false;
+            }
+            // The frame pump serves this command before InputFrame and the next mission tick.
+            if (now != observed) {
+                std::string queued;
+                InputMethod("input.seq", paramsJson, &queued, &ok);
+                if (!ok) { *reply = queued; return false; }
+            }
+            response["queued"] = now != observed;
+            response["observation_age_ms"] = now - observed;
+        }
+        *reply = response.dump(-1, ' ', false, json::error_handler_t::replace);
+        return true;
+    }
     if (StartMethod(method, paramsJson, reply, &ok)) return ok;
     if (WindowMethod(method, paramsJson, reply, &ok)) return ok;
     if (InputMethod(method, paramsJson, reply, &ok)) return ok;

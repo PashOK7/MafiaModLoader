@@ -386,7 +386,11 @@ struct ProjectileCall {
     MmlProjectileHit hit{};
     bool impact;
     int answer{};
+    void *person{};
+    bool pedestrian{};
+    MmlHumanHit humanHit{};
 };
+ProjectileCall *g_projectileImpact;
 void InvokeProjectile(void *data) {
     auto &c = *static_cast<ProjectileCall *>(data);
     c.answer = c.impact ? c.provider.callbacks.impact(&c.segment, &c.hit, c.provider.user) :
@@ -427,7 +431,11 @@ bool ResolveProjectile(MmlMidContext *ctx, void *stack, const V3 &from, const V3
     }
     if (!winner || !ProviderCurrent(snapshot, *winner)) return false;
     ProjectileCall impact{*winner, segment, closest, true};
-    if (!ModCall(winner->owner, InvokeProjectile, &impact, "its projectile impact") || !impact.answer) return false;
+    auto *previous = g_projectileImpact;
+    g_projectileImpact = &impact;
+    const bool handled = ModCall(winner->owner, InvokeProjectile, &impact, "its projectile impact") && impact.answer;
+    g_projectileImpact = previous;
+    if (!handled) return false;
     if (game::at<uintptr_t>(engine, game::kGameShots) != begin ||
         game::at<uintptr_t>(engine, game::kGameShots + 4) != end) return false;
 
@@ -441,6 +449,18 @@ bool ResolveProjectile(MmlMidContext *ctx, void *stack, const V3 &from, const V3
     game::at<float>(stack, 0x14C) = Dot(way, way);
     ctx->eax = 0;
     g_last = {};
+    if (impact.person && (impact.pedestrian ? PedestrianKnown(impact.person) : HumanKnown(impact.person))) {
+        MmlEvent ev{};
+        ev.size = sizeof ev;
+        ev.type = impact.pedestrian ? MML_EVENT_PEDESTRIAN_HIT : MML_EVENT_HUMAN_HIT;
+        ev.actor = impact.person;
+        if (impact.pedestrian) {
+            MmlPedestrianState state{sizeof(MmlPedestrianState)};
+            if (PedestrianState(impact.person, &state)) ev.other = state.ped.model;
+        }
+        ev.hit = &impact.humanHit;
+        Dispatch(ev);
+    }
     return true;
 }
 
@@ -635,14 +655,14 @@ bool BridgeTakes(void *person) {
     return false;
 }
 
-bool HitsFilter(void *person, int ped, MmlHumanHit *hit) {
+bool HitsFilter(void *person, int ped, MmlHumanHit *hit, MmlMod *skip) {
     if ((g_filters.empty() && g_takes.empty()) || g_inFilter) return false;
     g_seen++;
     std::vector<Filter> filters = g_filters;   // (a filter may set or remove filters)
     g_inFilter++;
     bool taken = false;
     for (const Filter &f : filters) {
-        if (!ModAlive(f.mod)) continue;
+        if (f.mod == skip || !ModAlive(f.mod)) continue;
         FilterCall c{&f, person, ped, hit, MML_HIT_GAME};
         if (!ModCall(f.mod, CallFilter, &c, "its hit filter")) { g_faults++; continue; }
         if (c.r == MML_HIT_TAKEN) { taken = true; break; }
@@ -797,6 +817,38 @@ int ProjectileTrace(MmlMod *mod, const MmlProjectileProvider *provider, void *us
     else *existing = next;
     g_projectiles = std::move(providers);
     return 1;
+}
+
+int ProjectileHumanHit(MmlMod *mod, const MmlProjectileSegment *segment, void *person, int shape, MmlHumanHit *hit) {
+    if (GetCurrentThreadId() != MainThread() || !segment || !person || !hit) return -1;
+    auto *impact = g_projectileImpact;
+    if (!impact || impact->provider.owner != mod || &impact->segment != segment || impact->person) return -1;
+    const auto claim = std::find_if(g_shapes.begin(), g_shapes.end(), [&](const Shape &entry) {
+        return entry.mod == mod && entry.person == person && entry.parts.empty();
+    });
+    if (claim == g_shapes.end()) return -1;
+    const bool pedestrian = claim->pedestrian;
+    if (pedestrian) {
+        if (!PedestrianKnown(person) || PedestrianHealth(person) > 0) return -1;
+    } else {
+        uint8_t alive = 1;
+        if (!HumanKnown(person) ||
+            !MemRead(reinterpret_cast<uintptr_t>(person) + game::kActorAlive, &alive, 1) || alive) return -1;
+    }
+    const V3 direction{segment->direction.x, segment->direction.y, segment->direction.z};
+    const V3 from{segment->from.x, segment->from.y, segment->from.z};
+    impact->person = person;
+    impact->pedestrian = pedestrian;
+    auto &contact = impact->humanHit;
+    contact.dir = segment->direction;
+    contact.pos = ApiVec(from + direction * impact->hit.distance);
+    contact.damage = segment->damage;
+    contact.attacker = segment->shooter;
+    contact.shape = std::max(0, shape);
+    const bool filtered = HitsFilter(person, pedestrian, &contact, mod);
+    contact.taken = 1;
+    *hit = contact;
+    return filtered ? 0 : 1;
 }
 
 bool HitsMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok) {

@@ -26,7 +26,8 @@
         "controls": [
           {"key": "freecam", "label": "Free camera"},
           {"key": "freecam_hotkey", "label": "Free camera on and off", "kind": "key"},
-          {"key": "freecam_speed", "label": "Its speed", "min": 1, "max": 100, "step": 1, "unit": "m/s"},
+          {"key": "car_freecam_hotkey", "label": "Car-relative free camera", "kind": "key"},
+          {"key": "freecam_speed", "label": "Its speed", "min": 0, "max": 100, "step": 1, "unit": "m/s"},
           {"key": "mouse", "label": "Its mouse (times the game's)", "min": 0.25, "max": 4, "step": 0.25},
           {"key": "fov", "label": "Field of view (0: the game's)", "min": 0, "max": 130, "step": 5, "unit": "deg"},
           {"key": "hide_hud", "label": "The game's HUD hidden"},

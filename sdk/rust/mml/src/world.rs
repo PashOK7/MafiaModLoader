@@ -178,6 +178,22 @@ impl Host {
         host_fn!(self, prop_physics_motion)
             .is_some_and(|f| unsafe { f(self.module, frame.as_ptr(), linear, angular) } == 1)
     }
+    /// Report a solid impact from a prop that requested contacts.
+    pub fn prop_physics_contact(&self, frame: Frame, point: &crate::Vec3, normal: &crate::Vec3) -> bool {
+        host_fn!(self, prop_physics_contact)
+            .is_some_and(|f| unsafe { f(self.module, frame.as_ptr(), point, normal) } == 1)
+    }
+    /// Spawn a nonempty batch of model-backed brass casings at rest. Requires a debris provider.
+    pub fn prop_spawn_casings(&self, positions: &[crate::Vec3]) -> bool {
+        let Ok(count) = i32::try_from(positions.len()) else {
+            return false;
+        };
+        if count == 0 {
+            return false;
+        }
+        host_fn!(self, prop_spawn_casings)
+            .is_some_and(|f| unsafe { f(self.module, positions.as_ptr(), count) } == count)
+    }
     /// an impulse (kg m/s) at a point of the world (None: its centre)
     pub fn prop_push(&self, prop: Frame, impulse: [f32; 3], at: Option<[f32; 3]>) -> bool {
         let a = at.as_ref().map_or(ptr::null(), |a| a.as_ptr());

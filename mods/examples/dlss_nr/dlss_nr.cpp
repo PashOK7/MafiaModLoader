@@ -41,6 +41,9 @@
 #include "shaders/PsCopyScene.h"
 #include "shaders/PsBlend.h"
 #include "shaders/PsMvecIn.h"
+#ifdef MML_ANTIALIASING_COMBINED
+#include "../antialiasing/backends.h"
+#endif
 
 using nlohmann::json;
 
@@ -48,6 +51,9 @@ namespace {
 const MmlHost *H;
 MmlMod *M;
 MmlChannel *g_viewCh, *g_doneCh, *g_statusCh, *g_fgViewCh, *g_fgDoneCh;
+#ifdef MML_ANTIALIASING_COMBINED
+MmlChannel *g_selectedCh;
+#endif
 double g_freqMs;
 uint64_t g_frame;
 
@@ -81,15 +87,19 @@ struct Settings {
 
 float Number(const char *key, double def, float lo, float hi) { return std::clamp(float(H->config_number(M, key, def)), lo, hi); }
 
-void KeyToggle(void *);
 void UpdateShow();
 void UpdateUpscale();
-void ReadSettings() {
+int64_t g_lastPicture;
+void JitterRelease();
+#ifndef MML_ANTIALIASING_COMBINED
+void KeyToggle(void *);
+#endif
+void ApplySettings(bool on, uint32_t quality) {
     Settings s;
-    s.on = Number("on", 1, 0, 1) >= 0.5f;
+    s.on = on;
     s.hotkey = H->config_string(M, "hotkey", "F12");
     s.nr = Number("nr", 1, 0, 1) >= 0.5f;
-    s.upscale = uint32_t(std::lround(Number("upscale", dnr::kUpQuality, 0, dnr::kUpModes - 1)));
+    s.upscale = quality;
     s.pipeline = Number("pipeline", 1, 0, 1) >= 0.5f;
     s.intensity = Number("intensity", 1, 0, 1);
     s.tone = Number("tone", 0.3, 0, 1);
@@ -109,13 +119,24 @@ void ReadSettings() {
     s.fg = uint32_t(std::lround(Number("frame_gen", 0, 0, dnr::kFgMax)));
     s.fgStandIn = Number("fg_stand_in", 0, 0, 1) >= 0.5f;
     s.mvScale = Number("mv_scale", 1, -4, 4);
+    if (s.on != S.on || s.upscale != S.upscale || s.debug != S.debug) g_lastPicture = 0;
+    if (!s.on && S.on) JitterRelease();
     S = s;
     // Motion replay is a separate scene pass: an installed but switched-off DLSS must not keep requesting it.
     if (MML_HAS(H, gfx_motion)) H->gfx_motion(M, S.on ? 1 : 0);
+#ifndef MML_ANTIALIASING_COMBINED
     H->hotkey(M, S.hotkey.c_str(), KeyToggle, nullptr);   // (the same function again: the combination replaced)
+#endif
     UpdateShow();
     UpdateUpscale();
 }
+
+#ifndef MML_ANTIALIASING_COMBINED
+void ReadSettings() {
+    ApplySettings(Number("on", 1, 0, 1) >= 0.5f,
+                  uint32_t(std::lround(Number("upscale", dnr::kUpQuality, 0, dnr::kUpModes - 1))));
+}
+#endif
 
 const char *UpscaleName(uint32_t u) {
     static const char *const n[] = {"off", "DLAA", "Quality", "Balanced", "Performance", "Ultra Performance"};
@@ -124,7 +145,8 @@ const char *UpscaleName(uint32_t u) {
 
 // ---- what the 64-bit half said
 dnr::Status g_status{};
-uint64_t g_statusVersion;
+uint64_t g_statusVersion, g_clientStarted;
+void ResetTransport();
 uint32_t g_toldKey = UINT32_MAX;   // what was told on the HUD last (the stage, SR's availability, the modes)
 
 void Tell(const char *text, uint32_t argb = 0xFFFFFFFF) {
@@ -135,9 +157,13 @@ void ReadStatus() {
     uint64_t v = 0;
     dnr::Status s;
     if (H->channel_read(g_statusCh, &s, sizeof s, &v) == sizeof s && v != g_statusVersion) {
-        bool srChanged = strcmp(s.srMessage, g_status.srMessage) != 0;
         g_statusVersion = v;
+        if (s.backend < g_clientStarted) return;   // the loader starts the x64 half after this mod loads
+        if (s.backend != g_status.backend) ResetTransport();
+        bool srChanged = strcmp(s.srMessage, g_status.srMessage) != 0;
+        const bool fgChanged = s.fgAvailable != g_status.fgAvailable;
         g_status = s;
+        if (fgChanged) UpdateShow();
         H->log(M, s.stage == dnr::kReady || s.stage == dnr::kStarting ? MML_LOG_INFO : MML_LOG_WARN, "%s", s.message);
         if (srChanged && s.srMessage[0]) H->log(M, s.srAvailable ? MML_LOG_INFO : MML_LOG_WARN, "%s", s.srMessage);
     }
@@ -425,8 +451,10 @@ struct Shown { bool valid = false; uint32_t slot = 0; uint64_t frame = 0; } g_sh
 
 void ReadDone() {
     uint64_t dv = 0;
-    H->channel_read(g_doneCh, &g_done, sizeof g_done, &dv);
-    if (dv != g_doneVersion) g_doneVersion = dv, g_doneSeen = Qpc();
+    dnr::Done d;
+    if (H->channel_read(g_doneCh, &d, sizeof d, &dv) != sizeof d || dv == g_doneVersion) return;
+    g_doneVersion = dv;
+    if (d.backend == g_status.backend) g_done = d, g_doneSeen = Qpc();
 }
 
 // Until the half has answered the view sent last (it takes them one at a time): false when it did not in time (a
@@ -481,6 +509,7 @@ bool Composite(ID3D11DeviceContext *c, const MmlGfxFrame *f, const MmlGfxConstan
     ID3D11ShaderResourceView *none = nullptr;
     c->PSSetShaderResources(5, 1, &none);
     T.drawn++;
+    g_lastPicture = Qpc();
     g_shown = Shown{true, g_ring.lastSlot, g_done.frame};
     return true;
 }
@@ -488,6 +517,7 @@ bool Composite(ID3D11DeviceContext *c, const MmlGfxFrame *f, const MmlGfxConstan
 // A view that only asks (the textures at this size, the render size of this mode): nothing is signalled for it.
 void Ask(const MmlGfxFrame *f, uint32_t mode, uint32_t up) {
     dnr::View v{};
+    v.backend = g_status.backend;
     v.frame = ++g_frame;
     v.askQpc = Qpc();
     v.outW = f->width, v.outH = f->height;
@@ -497,9 +527,8 @@ void Ask(const MmlGfxFrame *f, uint32_t mode, uint32_t up) {
 }
 
 // The upscaler's place (gfx_upscale, a loader with it): the world drawn at DLSS's render size, DLSS's picture drawn
-// first among the passes (Upscale). It is held while DLSS is on, at the render size the 64-bit half wants for the
-// frame's size and mode (the frame's own size until it said); the debug views of the inputs show them as DLSS gets
-// them, at the render size.
+// first among the passes (Upscale). Hold it at native size until a picture arrives, and return to native size
+// if the backend stops answering. DLSS can still take inputs sampled from a native frame while it recovers.
 bool g_upHeld;
 unsigned g_upW = UINT_MAX, g_upH = UINT_MAX;
 int Upscale(const MmlGfxFrame *f, void *);
@@ -507,7 +536,9 @@ void UpdateUpscale() {
     if (!MML_HAS(H, gfx_upscale)) return;
     const bool want = S.on;
     unsigned w = 0, h = 0;
-    if (want && g_done.renderW && g_outSize[0] && g_done.forW == g_outSize[0] && g_done.forH == g_outSize[1] &&
+    const bool inputDebug = S.debug >= 1 && S.debug != 4 && S.debug != 7;
+    const bool producing = g_lastPicture && Ms(g_lastPicture, Qpc()) < 250;
+    if (want && (producing || inputDebug) && g_done.renderW && g_outSize[0] && g_done.forW == g_outSize[0] && g_done.forH == g_outSize[1] &&
         g_done.forUpscale == UpscaleUsable())
         w = g_done.renderW, h = g_done.renderH;
     if (want == g_upHeld && w == g_upW && h == g_upH) return;
@@ -534,7 +565,9 @@ void Pass(const MmlGfxFrame *f, void *) {
 }
 int Upscale(const MmlGfxFrame *f, void *) {
     g_jitUsed = false;
-    g_direct = MML_GFX_HAS(f, render_height) && f->render_width && f->render_height;
+    const bool sized = MML_GFX_HAS(f, render_height) && f->render_width && f->render_height;
+    g_direct = sized && (f->render_width != f->width || f->render_height != f->height ||
+                        (g_done.renderW == f->width && g_done.renderH == f->height));
     bool drew = PassFrame(f);
     g_direct = false;
     if (!g_jitUsed && g_jitHeld) JitterRelease();
@@ -543,6 +576,7 @@ int Upscale(const MmlGfxFrame *f, void *) {
 // DLSS over the frame: true when its picture was drawn into the target (the pipeline's, the frame before's)
 bool PassFrame(const MmlGfxFrame *f) {
     g_shown.valid = false;
+    if (g_outSize[0] != f->width || g_outSize[1] != f->height) g_lastPicture = 0;
     g_outSize[0] = f->width, g_outSize[1] = f->height;
     if (H->mission_state() == MML_MISSION_NONE) return false;
     ReadStatus();
@@ -597,7 +631,7 @@ bool PassFrame(const MmlGfxFrame *f) {
         // the inputs DLSS would get)
         const uint32_t up = UpscaleUsable();
         static int64_t lastAsk;
-        if (g_direct && g_status.stage != dnr::kStarting && g_status.stage != dnr::kNoVulkan && g_status.stage != dnr::kOtherGpu &&
+        if (g_upHeld && g_status.stage != dnr::kStarting && g_status.stage != dnr::kNoVulkan && g_status.stage != dnr::kOtherGpu &&
             (g_done.forW != f->width || g_done.forH != f->height || g_done.forUpscale != up) && Ms(lastAsk, Qpc()) > 250) {
             lastAsk = Qpc();
             Ask(f, S.nr && NrUsable() ? dnr::kModeNr : dnr::kModeCopy, up);
@@ -637,7 +671,7 @@ bool PassFrame(const MmlGfxFrame *f) {
     }
     Settle();
     // pipelined: the frame before's picture, now (its DLSS ran while the game drew this frame)
-    bool drew = S.pipeline && fences && Composite(c, f, k, doneF);
+    bool drew = S.pipeline && fences && !cut && Composite(c, f, k, doneF);
     // this frame's slot at the size the half wants for this frame's size and mode: else it is asked (the textures are
     // made) and the frame goes without
     const uint32_t s = uint32_t((g_frame + 1) % dnr::kSlots);
@@ -669,6 +703,7 @@ bool PassFrame(const MmlGfxFrame *f) {
         }
     // this frame's inputs into its slot, at the render size, once the slot's last work is over (on the GPU)
     dnr::View v{};
+    v.backend = g_status.backend;
     v.frame = g_frame + 1;
     v.outW = f->width, v.outH = f->height;
     v.renderW = rw, v.renderH = rh;
@@ -743,6 +778,20 @@ uint64_t g_fgDoneVersion;
 uint32_t g_fgReadyGen, g_fgDoneGen;
 uint64_t g_fgLastSent, g_fgLastPicture;
 
+void ResetTransport() {
+    g_ring = Ring{};
+    g_done = dnr::Done{};
+    g_doneVersion = 0;
+    g_doneSeen = Qpc();
+    g_fgDone = dnr::FgDone{};
+    g_fgDoneVersion = 0;
+    g_fgReadyGen = g_fgDoneGen = 0;
+    g_fgLastSent = g_fgLastPicture = 0;
+    g_lastPicture = 0;
+    g_resetNext = true;
+    g_toldKey = UINT32_MAX;
+}
+
 // Row-major 4x4 (Direct3D's row vectors): a * b, and the inverse (false: none).
 void Mul4(const float *a, const float *b, float *o) {
     float r[16];
@@ -774,8 +823,10 @@ bool Inv4(const float *m, float *o) {
 
 void ReadFgDone() {
     uint64_t dv = 0;
-    H->channel_read(g_fgDoneCh, &g_fgDone, sizeof g_fgDone, &dv);
+    dnr::FgDone d;
+    if (H->channel_read(g_fgDoneCh, &d, sizeof d, &dv) != sizeof d || dv == g_fgDoneVersion) return;
     g_fgDoneVersion = dv;
+    if (d.backend == g_status.backend) g_fgDone = d;
 }
 // Until the half has answered the view sent last (its work on fg_color queued: written again only after it).
 bool FgAnswered() {
@@ -789,11 +840,13 @@ bool FgAnswered() {
     }
     return g_fgDone.frame >= g_fgLastSent;
 }
-void FgAsk(uint32_t w, uint32_t h) {
+void FgAsk(uint32_t w, uint32_t h, uint32_t capacity) {
     dnr::FgView v{};
+    v.backend = g_status.backend;
     v.frame = ++g_fgFrame;
     v.askQpc = Qpc();
     v.outW = w, v.outH = h;
+    v.count = capacity;   // zero size releases the sidecar's frame-generation resources
     H->channel_write(g_fgViewCh, &v, sizeof v);
     g_fgLastSent = v.frame;
     F.asks++;
@@ -838,6 +891,12 @@ int StandIn(ID3D11DeviceContext *c, ID3D11Device *d, const MmlGfxFrame *f, const
     return before ? int(n) : 0;
 }
 
+uint32_t ShowCapacity() {
+    if (!S.on || !S.fg) return 0;
+    if (S.fgStandIn) return S.fg;
+    return g_status.fgAvailable ? std::min(S.fg, std::max(1u, g_status.fgMaxFrames)) : 0;
+}
+
 int Show(const MmlGfxShow *s, void *) {
     F.shows++;
     if (!S.on || !S.fg || H->mission_state() == MML_MISSION_NONE) return 0;
@@ -845,10 +904,11 @@ int Show(const MmlGfxShow *s, void *) {
     auto *c = static_cast<ID3D11DeviceContext *>(f->context);
     auto *d = static_cast<ID3D11Device *>(f->device);
     if (G.generation != f->generation || !G.prepare || !G.c4) return 0;   // (the pass makes them)
-    uint32_t n = std::min<uint32_t>(S.fg, s->max_extra);
+    const uint32_t capacity = ShowCapacity();
+    const uint32_t n = std::min(capacity, s->max_extra);
+    if (!n) return 0;
     if (S.fgStandIn) return StandIn(c, d, f, s, n);
     if (!g_status.fgAvailable || !g_shown.valid) return 0;
-    n = std::min(n, std::max(1u, g_status.fgMaxFrames));
     const SlotCam &cam = g_slotCam[g_shown.slot];
     if (cam.frame != g_shown.frame) return 0;
     int64_t t0 = Qpc();
@@ -868,7 +928,8 @@ int Show(const MmlGfxShow *s, void *) {
     if (g_fgDone.frame == g_fgLastSent && g_fgDone.signalled && doneF) G.c4->Wait(doneF, g_fgDone.frame);
     MmlSharedTexture col{}, out[dnr::kFgMax]{};
     col.size = sizeof col;
-    bool have = fences && g_fgDone.outW == f->width && g_fgDone.outH == f->height && H->gfx_shared_texture(M, dnr::kFgColor, &col) &&
+    bool have = fences && (!g_fgDone.capacity || g_fgDone.capacity == capacity) && g_fgDone.outW == f->width && g_fgDone.outH == f->height &&
+                H->gfx_shared_texture(M, dnr::kFgColor, &col) &&
                 col.width == f->width && col.height == f->height;
     for (uint32_t i = 0; have && i < n; i++) {
         char name[32];
@@ -876,7 +937,7 @@ int Show(const MmlGfxShow *s, void *) {
         out[i].size = sizeof out[i];
         have = H->gfx_shared_texture(M, name, &out[i]) && out[i].width == f->width && out[i].height == f->height && out[i].srv;
     }
-    if (!have) { FgAsk(f->width, f->height); return 0; }
+    if (!have) { FgAsk(f->width, f->height, capacity); return 0; }
     if (G.fgColor != col.texture || G.fgColorGen != col.generation) {
         SafeRelease(G.fgColorRtv);
         G.fgColor = static_cast<ID3D11Texture2D *>(col.texture), G.fgColorGen = col.generation;
@@ -887,6 +948,7 @@ int Show(const MmlGfxShow *s, void *) {
     FullScreen(c, f, G.copyScene);
     c->OMSetRenderTargets(0, nullptr, nullptr);
     dnr::FgView v{};
+    v.backend = g_status.backend;
     v.frame = ++g_fgFrame;
     v.picture = g_shown.frame;
     v.outW = f->width, v.outH = f->height;
@@ -942,21 +1004,37 @@ int Show(const MmlGfxShow *s, void *) {
 }
 
 // The showing taken only while frame generation is on: the bridge copies the back buffer for whoever has it, each frame.
-bool g_showHeld;
+uint32_t g_showHeld;
+bool g_nativeShow;
 void UpdateShow() {
-    bool want = S.fg > 0;
-    if (!MML_HAS(H, gfx_show) || want == g_showHeld) return;
-    if (!want) {
-        H->gfx_show(M, nullptr, nullptr);
-        g_showHeld = false;
-    } else if (H->gfx_show(M, Show, nullptr)) {
-        g_showHeld = true;
-    } else {
-        H->log(M, MML_LOG_WARN, "the showing is another mod's (gfx_show): no frame generation");
+    const uint32_t count = ShowCapacity();
+    const bool native = count && !S.fgStandIn;
+    if (!MML_HAS(H, gfx_show) || (count == g_showHeld && native == g_nativeShow)) return;
+    if (count != g_showHeld) {
+        MmlGfxShowFn fn = count ? Show : nullptr;
+        const int accepted = MML_HAS(H, gfx_show_limited) ? H->gfx_show_limited(M, int(count), fn, nullptr)
+                                                        : H->gfx_show(M, fn, nullptr);
+        if (!accepted) {
+            H->log(M, MML_LOG_WARN, "the showing is another mod's (gfx_show): no frame generation");
+            return;
+        }
+        g_showHeld = count;
     }
+    if (g_nativeShow && !native) {
+        FgAsk(0, 0, 0);
+        SafeRelease(G.fgColorRtv);
+        G.fgColor = nullptr, G.fgColorGen = 0;
+        g_fgLastPicture = 0;
+    }
+    if (!count || native) {
+        SafeRelease(G.prevShowSrv);
+        SafeRelease(G.prevShow);
+    }
+    g_nativeShow = native;
 }
 
 // ---- keys, events, commands
+#ifndef MML_ANTIALIASING_COMBINED
 void Switch(bool on) {
     H->config_set(M, "on", on ? "true" : "false");   // (kept: the Options page shows it, the next start keeps it)
     S.on = on;
@@ -965,17 +1043,25 @@ void Switch(bool on) {
     CheckBridge(true);
 }
 void KeyToggle(void *) { Switch(!S.on); }
+#endif
 
 void OnEvent(const MmlEvent *ev, void *) {
     switch (ev->type) {
+#ifndef MML_ANTIALIASING_COMBINED
     case MML_EVENT_CONFIG_CHANGED: ReadSettings(); break;
+#endif
     case MML_EVENT_MISSION_LOADED:
         g_resetNext = true;
+        g_lastPicture = 0;
         g_toldKey = UINT32_MAX;   // (told again in the new mission: the player sees why it is or is not there)
         g_bridgeTold = false;
         break;
     case MML_EVENT_RENDER_END: {
+#ifdef MML_ANTIALIASING_COMBINED
+        if (!S.on) break;
+#endif
         CheckBridge(false);
+        ReadStatus();
         ReadDone();
         UpdateUpscale();   // (the next frame's world at the render size the half wants now)
         int64_t now = Qpc();
@@ -1027,6 +1113,7 @@ int CmdState(const char *, MmlReply *r, void *) {
     return 0;
 }
 
+#ifndef MML_ANTIALIASING_COMBINED
 int CmdToggle(const char *args, MmlReply *r, void *) {
     json a = json::parse(args ? args : "{}", nullptr, false);
     bool on = a.is_object() && a.contains("on") && a["on"].is_boolean() ? a["on"].get<bool>() : !S.on;
@@ -1034,6 +1121,7 @@ int CmdToggle(const char *args, MmlReply *r, void *) {
     Reply(r, {{"on", S.on}, {"stage", StageName(g_status.stage)}, {"message", g_status.message}});
     return 0;
 }
+#endif
 
 int CmdReset(const char *, MmlReply *r, void *) {
     T = Stats{};
@@ -1042,25 +1130,33 @@ int CmdReset(const char *, MmlReply *r, void *) {
     Reply(r, {{"reset", true}});
     return 0;
 }
-} // namespace
-
-MML_EXPORT uint32_t mml_mod_api(void) { return MML_API_VERSION; }
-
-MML_EXPORT int mml_mod_load(const MmlHost *host, MmlMod *mod) {
+#ifdef MML_ANTIALIASING_COMBINED
+int passHandle;
+#endif
+int Load(const MmlHost *host, MmlMod *mod) {
     H = host;
     M = mod;
     if (!MML_HAS(H, channel_wait) || !MML_HAS(H, hud_console) || !MML_HAS(H, gfx_shared_fence)) return 1;   // (a loader older than this mod)
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
     g_freqMs = f.QuadPart / 1000.0;
-    g_viewCh = H->channel_open(mod, "view", sizeof(dnr::View));
-    g_doneCh = H->channel_open(mod, "done", sizeof(dnr::Done));
-    g_statusCh = H->channel_open(mod, "status", sizeof(dnr::Status));
-    g_fgViewCh = H->channel_open(mod, "fgview", sizeof(dnr::FgView));
-    g_fgDoneCh = H->channel_open(mod, "fgdone", sizeof(dnr::FgDone));
+    g_clientStarted = uint64_t(Qpc());
+    g_viewCh = H->channel_open(mod, dnr::kViewChannel, sizeof(dnr::View));
+    g_doneCh = H->channel_open(mod, dnr::kDoneChannel, sizeof(dnr::Done));
+    g_statusCh = H->channel_open(mod, dnr::kStatusChannel, sizeof(dnr::Status));
+    g_fgViewCh = H->channel_open(mod, dnr::kFgViewChannel, sizeof(dnr::FgView));
+    g_fgDoneCh = H->channel_open(mod, dnr::kFgDoneChannel, sizeof(dnr::FgDone));
     if (!g_viewCh || !g_doneCh || !g_statusCh || !g_fgViewCh || !g_fgDoneCh) return 1;
+    for (MmlEventType t : {MML_EVENT_MISSION_LOADED, MML_EVENT_RENDER_END, MML_EVENT_MISSION_CLOSE}) H->subscribe(mod, t, OnEvent, nullptr);
+#ifdef MML_ANTIALIASING_COMBINED
+    g_selectedCh = H->channel_open(mod, "dlss_selected", sizeof(uint32_t));
+    if (!g_selectedCh) return 1;
+    S.on = false;
+    H->command(mod, "dlss_state", "{} -> DLSS availability, selected quality and submitted frames", CmdState, nullptr);
+    H->command(mod, "dlss_reset", "{} -> reset DLSS statistics", CmdReset, nullptr);
+#else
     ReadSettings();
-    for (MmlEventType t : {MML_EVENT_CONFIG_CHANGED, MML_EVENT_MISSION_LOADED, MML_EVENT_RENDER_END, MML_EVENT_MISSION_CLOSE}) H->subscribe(mod, t, OnEvent, nullptr);
+    H->subscribe(mod, MML_EVENT_CONFIG_CHANGED, OnEvent, nullptr);
     // (first among the passes: its picture is the whole frame, so the other mods' effects are laid over it)
     if (H->gfx_pass(mod, 10, Pass, nullptr) <= 0) {
         H->log(mod, MML_LOG_ERROR, "the graphics bridge refused the pass: dlss_nr needs \"gfx\": true on at the game's start");
@@ -1069,7 +1165,38 @@ MML_EXPORT int mml_mod_load(const MmlHost *host, MmlMod *mod) {
     H->command(mod, "state", "{} -> on, stage (ready, unsupported, other_gpu, no_dll, old_driver...), message, sr, upscale, render, fg, drawn, late, gpu_ms", CmdState, nullptr);
     H->command(mod, "toggle", "{on} -> DLSS on or off (no on: switched); the hotkey does the same", CmdToggle, nullptr);
     H->command(mod, "reset", "{} -> the measures started again", CmdReset, nullptr);
+#endif
     return 0;
 }
+} // namespace
 
+#ifdef MML_ANTIALIASING_COMBINED
+int antialiasing::LoadDlss(const MmlHost *api, MmlMod *mod) { return Load(api, mod); }
+void antialiasing::ConfigureDlss(bool selected, unsigned quality) {
+    if (selected && !passHandle) {
+        passHandle = H->gfx_pass(M, 10, Pass, nullptr);
+        if (passHandle <= 0) {
+            H->log(M, MML_LOG_ERROR, "the graphics bridge refused the DLSS pass");
+            return;
+        }
+    }
+    if (S.on != selected) {
+        const uint32_t enabled = selected ? 1 : 0;
+        H->channel_write(g_selectedCh, &enabled, sizeof enabled);
+    }
+    if (S.on != selected || S.upscale != quality) g_resetNext = true;
+    ApplySettings(selected, quality);
+    if (!selected && passHandle) {
+        H->gfx_pass_remove(M, passHandle);
+        passHandle = 0;
+    }
+}
+void antialiasing::UnloadDlss() {
+    if (S.on) ConfigureDlss(false, S.upscale);
+    G.Free();
+}
+#else
+MML_EXPORT uint32_t mml_mod_api(void) { return MML_API_VERSION; }
+MML_EXPORT int mml_mod_load(const MmlHost *api, MmlMod *mod) { return Load(api, mod); }
 MML_EXPORT void mml_mod_unload(MmlMod *) { G.Free(); }
+#endif

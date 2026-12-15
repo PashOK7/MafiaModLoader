@@ -24,6 +24,7 @@
 struct IDirect3DBaseTexture9;   // (d3d9.h's: shadows.cpp's map)
 struct IDirect3DDevice9;
 struct IDirect3DTexture9;
+struct IUnknown;
 
 namespace host {
 
@@ -118,6 +119,8 @@ bool CrashMethod(const std::string &method, const std::string &paramsJson, std::
 // it is drawn; `step` and `real` the last frame's given and real steps (ms). state.time.
 void GameTimeScaleSet(double scale);
 double GameTimeScale(int *step, int *real);
+uint64_t GameMissionMilliseconds();
+uint64_t GameMissionSteps();
 std::string Where();           // what the game's main thread is doing (any thread)
 std::string ExitStack();       // who is ending the process: the calls on this thread's stack (DllMain's detach)
 // ---- a thread's calls read from its stack (stack.cpp: the sampler's and the crash report's one walk)
@@ -173,7 +176,7 @@ uintptr_t HookedByTrampoline(uintptr_t at);
 // ---- mods (mods.cpp)
 void ModsInit();                          // the host table, the first scan (on the game thread, first frame)
 void ModsShutdown();
-void Dispatch(const MmlEvent &ev);        // to every subscriber, game thread
+void Dispatch(const MmlEvent &ev, void (*afterDrawing)(void *) = nullptr, void *drawingState = nullptr);
 void RunPosted();                         // host.post callbacks, game thread
 // A command: "mod.reload" etc. (the host's) or a mod's; game thread. ok false: reply is an error message.
 bool ExecCommand(const std::string &method, const std::string &paramsJson, std::string *reply);
@@ -238,6 +241,10 @@ void InputInit();                         // after the game's hooks
 bool InputMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok);
 // Keys and actions for mods (mml.h key_*, action_*, hotkey): as the game got them at its last read.
 void InputFrame();                        // every frame (game thread): the hotkeys that went down are called
+int InputReplayFrameStep(int step);
+bool InputReplayBegin(int step);
+void InputReplayEnd();
+void InputReplayCancel(const char *reason);
 int KeyCodeOf(const char *name);          // a DirectInput code, -1: no such name
 // a key taken for a setting (panel.cpp): started, stopped, its result (0 waiting, 1 taken as a combo, -1 Esc)
 void KeyGrabStart();
@@ -355,6 +362,7 @@ std::vector<std::pair<std::string, std::string>> SidecarCommands();
 // the half makes it anew); with dup, handle is this process's own copy of its handle (the caller closes it).
 struct SidecarTex { void *handle; uint32_t w, h, format, generation; uint64_t stamp; };
 bool SidecarTexture(const std::string &mod, const std::string &name, SidecarTex *out, bool dup);
+uint64_t SidecarTextureRevision();
 struct SidecarFenceInfo { void *handle; uint32_t generation; uint64_t stamp; };   // a half's shared fence, as SidecarTex
 bool SidecarFence(const std::string &mod, const std::string &name, SidecarFenceInfo *out, bool dup);
 // the channels of the mods' 32-bit halves (mml.h channel_open; the memory sidecar/channel.h describes); any thread
@@ -365,7 +373,7 @@ uint64_t SidecarChannelWait(MmlChannel *ch, uint64_t after, uint32_t timeoutMs);
 void SidecarChannelsForget(MmlMod *mod);   // (the mod's unload) its channels closed
 int GfxSharedTexture(MmlMod *mod, const char *name, MmlSharedTexture *out);   // (gfx.cpp; inside a graphics pass)
 int GfxSharedFence(MmlMod *mod, const char *name, MmlSharedFence *out);       // (gfx.cpp; inside a graphics pass)
-int GfxShowSet(MmlMod *mod, MmlGfxShowFn fn, void *user);                     // (gfx.cpp) gfx_show
+int GfxShowSet(MmlMod *mod, MmlGfxShowFn fn, void *user, int extra = MML_GFX_SHOW_MAX);  // (gfx.cpp) gfx_show
 int GfxJitterSet(MmlMod *mod, int on, float x, float y);                       // (gfx.cpp) gfx_jitter
 // The game's Present (screenshot.cpp's hook): present() shows the back buffer; a mod's pictures (gfx_show) go first.
 HRESULT GfxShow(void *dev8, const std::function<HRESULT()> &present);
@@ -487,6 +495,8 @@ bool PropPlace(void *prop, const float *pos, const float *rot, float scale, std:
 int PropPhysicsProvider(MmlMod *mod, MmlPropPhysicsFn fn, void *user, uint32_t flags = 0);
 int PropPhysicsPose(MmlMod *mod, void *prop, const MmlVec3 *position, const float rotation[4]);
 int PropPhysicsMotion(MmlMod *mod, void *frame, const MmlVec3 *linear, const MmlVec3 *angular);
+int PropPhysicsContact(MmlMod *mod, void *frame, const MmlVec3 *point, const MmlVec3 *normal);
+int PropSpawnCasings(MmlMod *mod, const MmlVec3 *positions, int count);
 bool PropAttach(void *prop, void *parent, bool keepWorld, std::string *err);
 bool PropShow(void *prop, bool on, std::string *err);
 bool PropRemove(void *prop, std::string *err);
@@ -527,6 +537,7 @@ int ScenePieces(MmlMod *mod, MmlMeshPiece *out, int max);
 int ActorMeshes(void *actor, MmlMeshPiece *out, int max, uint32_t flags = 0); // -1: no model/invalid flags
 int FrameMeshes(void *root, MmlMeshPiece *out, int max, uint32_t flags);
 void MeshesFrame();                       // every frame of a loaded mission: the walk, the scans
+void MeshesTopologyChanged();              // recheck the cached scene after native geometry is replaced
 void MeshesMissionClose();
 void MeshesModGone(MmlMod *mod);
 bool MeshesMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok);
@@ -679,6 +690,14 @@ int PedestrianState(void *element, MmlPedestrianState *state);
 int PedestrianSyncFramePosition(void *element, const MmlVec3 *world);
 int CarDynamics(void *car, MmlCarDynamics *state);
 int CarWheelContact(void *car, int wheel, MmlWheelContact *out);
+int WheelGroundMaterial(void *wheel);
+bool EnsureVehicleTelemetry(std::string *error);
+bool VehicleSubscribers(MmlEventType type);
+void DispatchVehicleSample(const MmlEvent &event);
+bool VehicleContactAvailable();
+int FfbMute(MmlMod *mod, bool enabled);
+int FfbState(MmlMod *mod, MmlFfbState *out);
+int FfbDevice(int index, MmlFfbDevice *out);
 int CarAddVelocity(void *car, const MmlVec3 *linear, const MmlVec3 *angular);
 int CarWheelIndex(void *car, void *visual);
 int ActorsList(int kind, void **out, int capacity);
@@ -771,6 +790,7 @@ void DroppedItemsModGone(MmlMod *mod);
 int DroppedItems(MmlDroppedItem *out, int capacity);
 int DroppedItemState(uint32_t id, MmlDroppedItem *out);
 int DroppedItemControl(MmlMod *mod, uint32_t id, bool enabled);
+bool DroppedItemImpactGroup(MmlMod *mod, void *frame, int *group);
 int DroppedItemPose(MmlMod *mod, uint32_t id, const MmlVec3 *position, const float rotation[4]);
 int DroppedItemGrab(MmlMod *mod, uint32_t id, bool held, const MmlVec3 *velocity);
 int DroppedItemPickup(MmlMod *mod, uint32_t id);
@@ -787,13 +807,14 @@ bool HumanLastPose(void *human, float world[][16], unsigned maxAgeMs);   // the 
 // what strikes people, before the game (hits.cpp): the mods' hit filters, the game's Hit called, the pedestrians'
 // bullet Hit hooked; hits.state, human.hit
 void HitsInit();                          // (after AnimsInit) the pedestrian system's bullet Hit
-bool HitsFilter(void *person, int pedestrian, MmlHumanHit *hit);   // true: a mod took it (the game's Hit must not run)
+bool HitsFilter(void *person, int pedestrian, MmlHumanHit *hit, MmlMod *skip = nullptr);
 bool HitsInPedBullet(void *element, MmlHumanHit *hit);       // pedBulletHit filtered this element and runs (pedHit's filter
                                                                // passes it by); pos: the point the bullet struck
 int HitFilterSet(MmlMod *mod, MmlHitFilterFn fn, void *user);
 int HumanHitCall(void *person, const MmlHumanHit *hit, std::string *err);
 void HitsModGone(MmlMod *mod);
 int ProjectileTrace(MmlMod *mod, const MmlProjectileProvider *provider, void *user, std::string *error);
+int ProjectileHumanHit(MmlMod *mod, const MmlProjectileSegment *segment, void *person, int shape, MmlHumanHit *hit);
 bool EnsureDogHooks(std::string *error);
 int DogAiFilter(MmlMod *mod, MmlDogAiFn filter, void *user, std::string *error);
 void DogModGone(MmlMod *mod);
@@ -814,6 +835,7 @@ bool PedestrianKnown(void *element);
 void *PedestrianOfFrame(void *model);     // the element whose model frame it is, or null
 bool PedestrianRead(void *element, MmlPedestrian *out);
 int PedMotionProvider(MmlMod *mod, const MmlPedMotionProvider *provider, std::string *error);
+bool PedMotionEnsure(std::string *error);
 void PedMotionModGone(MmlMod *mod);
 float PedestrianHealth(void *element);
 bool PedestriansMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok);
@@ -868,6 +890,7 @@ int HumanGetUp(void *human, int blendMs, std::string *err, MmlMod *owner = nullp
 int HumanGetUpCancel(MmlMod *owner, void *human);   // cancel only this owner's handover, not the native animation
 int HumanVehicleContact(void *human, void *vehicle, const float velocity[3], const float point[3]);
 void AnimsTick(int ms);
+bool AnimsPedestrianGetUpSweep(void *element, void *model, int animation);
 void AnimsBeforeLoad();
 void AnimsBeforeRender();                 // (humans.cpp, RENDER_BEGIN) the get-ups' blends
 void AnimsModGone(MmlMod *mod);
@@ -1010,6 +1033,8 @@ bool FrameCameraEye(float eye[3]);        // the eye a mod's camera (or camera.s
 bool FrameCameraState(void *scene,MmlViewCamera *out); // current resolved main camera, before auxiliary views
 void CityFollowsCamera();                 // (render.cpp) CacheTick hooked: the city streamed around FrameCameraEye
 void RenderDistanceCamera(MmlViewCamera *camera);   // saved draw distance also governs a mod's main camera
+float RenderCameraEnvelope(const MmlViewCamera &camera);
+float RenderNativeLodQuality();  // zero when the farthest LOD is held or native quality is unavailable
 void RenderMissionClosed();                         // forget only the old scene's original camera range
 // Owner-scoped atmosphere service (atmosphere.cpp): weather/tint policy belongs to mods.
 bool AtmosphereSet(MmlMod *owner, const MmlAtmosphereSettings *settings, std::string *err);
@@ -1151,6 +1176,32 @@ bool SceneResidencySet(MmlMod *mod,const float lo[3],const float hi[3]);
 bool SceneResidencyCameraSet(MmlMod *mod,float radius);
 bool SceneResidencyState(MmlMod *mod,MmlSceneResidencyState *out);
 void SceneResidencyModGone(MmlMod *mod);
+struct TextureCityBlock { float x, z, radius; bool active; };
+struct TextureCityPlacement {
+    uint16_t type;
+    float position[3], rotation[4], scale[3], visual_scale[3];
+};
+const void *TextureCityBlocks(std::vector<TextureCityBlock> &blocks);
+bool TextureCitySources(unsigned index, std::vector<void *> &roots, std::vector<TextureCityPlacement> &models);
+void *TextureCityModelTemplate(uint16_t model);
+void TextureCityRoots(unsigned index, std::vector<void *> &roots);
+bool TexturePrefetchSet(MmlMod *mod, const MmlTexturePrefetchSettings *settings);
+bool TexturePrefetchState(MmlMod *mod, MmlTexturePrefetchState *out);
+bool TexturePrefetchWanted();
+bool TextureAuditWanted();
+bool TextureAuditSet(MmlMod *mod, const MmlTextureAuditSettings *settings);
+bool TextureStreamingStart();   // Returns false while the render device is being created.
+uint32_t TextureAuditRead(MmlMod *mod, MmlTextureAuditEvent *out, uint32_t capacity, uint64_t *dropped);
+void TexturePrefetchFrame(void *scene);
+void TexturePrefetchObserve(void *visual, IDirect3DBaseTexture9 *const *textures, unsigned count);
+unsigned MeshStaticTextures(void *visual, IUnknown **out, unsigned capacity);
+struct TextureVisualRange { float lo[3], hi[3], lod_distance; };
+bool MeshStaticTextureRange(void *visual, TextureVisualRange *out);
+bool MeshStaticTextureLocal(void *visual);
+bool ReadNativeVisualBounds(void *visual, float lo[3], float hi[3]);
+void TexturePrefetchReset();
+void TexturePrefetchModGone(MmlMod *mod);
+bool GeomTextureIndexEnable();
 void SceneResidencySceneChanged();
 void SceneCollectStage(bool on);
 bool SceneCollecting();
@@ -1168,6 +1219,7 @@ bool GeomMethod(const std::string &method, const std::string &paramsJson, std::s
 
 // ---- screenshots (screenshot.cpp): the back buffer at Present; screenshot, screenshot.state
 bool ScreenshotHookPresent(std::string *err);   // the device's Present hooked (once; err may be null)
+void ScreenshotBeforeReset();
 bool ScreenshotMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok);
 
 // ---- bridge (bridge.cpp)

@@ -1986,6 +1986,7 @@ HRESULT STDMETHODCALLTYPE hkReset8(void *dev, DWORD *pp) {
     ShadowsBeforeReset();
     SkinBeforeReset();
     VdataBeforeReset();
+    ScreenshotBeforeReset();
     BatchMissionClosed();
     GammaReset();
     HRESULT hr = oReset8(dev, pp);
@@ -2045,7 +2046,7 @@ void *WINAPI hkDirect3DCreate8(UINT sdk) {
 // the game's thread the waits between the pictures were the game's, its rate divided by the pictures + 1; through a
 // swap chain of the game's Direct3D 9 device from another thread its Presents held the game's device, the game 15 to
 // 20 % slower on DXVK and on 9Ex with its swap chain's vertical sync.)
-struct ShowFn { MmlMod *mod = nullptr; MmlGfxShowFn fn = nullptr; void *user = nullptr; } g_showFn;
+struct ShowFn { MmlMod *mod = nullptr; MmlGfxShowFn fn = nullptr; void *user = nullptr; int extra = 0; } g_showFn;
 IDirect3DTexture9 *g_show9;
 IDirect3DSurface9 *g_showSurf9;
 ID3D11Texture2D *g_show11, *g_extra11[MML_GFX_SHOW_MAX];
@@ -2053,6 +2054,7 @@ ID3D11ShaderResourceView *g_showSRV;
 ID3D11RenderTargetView *g_extraRTV[MML_GFX_SHOW_MAX];
 gfxvk::Link *g_showLink;
 UINT g_showW, g_showH;
+int g_showExtra;
 bool g_showTried;                  // made (or failed) at this size: a failure is not tried again every frame
 std::string g_showError;
 double g_showStart, g_showEnd;     // the last Present's start and end (ms)
@@ -2076,15 +2078,17 @@ void ReleaseShow() {
     SafeRelease(g_showSRV); SafeRelease(g_show11); SafeRelease(g_showSurf9); SafeRelease(g_show9);
     for (int i = 0; i < MML_GFX_SHOW_MAX; i++) { SafeRelease(g_extraRTV[i]); SafeRelease(g_extra11[i]); }
     g_showW = g_showH = 0;
+    g_showExtra = 0;
     g_showTried = false;
 }
 
 // The textures at the back buffer's size: the frame (Direct3D 9 writes, 11 reads: shared) and the mod's pictures
 // (Direct3D 11's own), A8R8G8B8 (B8G8R8A8_UNORM on Direct3D 11).
-bool EnsureShow(UINT w, UINT h) {
-    if (w == g_showW && h == g_showH && g_showTried) return g_showSRV != nullptr;
+bool EnsureShow(UINT w, UINT h, int extra) {
+    if (w == g_showW && h == g_showH && extra == g_showExtra && g_showTried) return g_showSRV != nullptr;
     ReleaseShow();
     g_showW = w, g_showH = h;
+    g_showExtra = extra;
     g_showTried = true;
     std::string why;
     bool ok = MakePair(w, h, D3DFMT_A8R8G8B8, &g_show9, &g_show11, &g_showLink, &why) &&
@@ -2092,7 +2096,7 @@ bool EnsureShow(UINT w, UINT h) {
     D3D11_TEXTURE2D_DESC td{};
     td.Width = w, td.Height = h, td.MipLevels = td.ArraySize = 1, td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     td.SampleDesc.Count = 1, td.Usage = D3D11_USAGE_DEFAULT, td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    for (int i = 0; ok && i < MML_GFX_SHOW_MAX; i++)
+    for (int i = 0; ok && i < extra; i++)
         ok = SUCCEEDED(g_dev11->CreateTexture2D(&td, nullptr, &g_extra11[i])) &&
              SUCCEEDED(g_dev11->CreateRenderTargetView(g_extra11[i], nullptr, &g_extraRTV[i]));
     if (!ok) {
@@ -2100,11 +2104,12 @@ bool EnsureShow(UINT w, UINT h) {
         HWARN("gfx: %s", g_showError.c_str());
         ReleaseShow();
         g_showW = w, g_showH = h;
+        g_showExtra = extra;
         g_showTried = true;
         return false;
     }
     g_showError.clear();
-    HLOG("gfx: the showing at %ux%u: the frame shared, %d pictures", w, h, MML_GFX_SHOW_MAX);
+    HLOG("gfx: the showing at %ux%u: the frame shared, %d pictures", w, h, extra);
     return true;
 }
 
@@ -2349,8 +2354,8 @@ bool EnsureShowThread(UINT w, UINT h) {
     td.Width = w, td.Height = h, td.MipLevels = td.ArraySize = 1, td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     td.SampleDesc.Count = 1, td.Usage = D3D11_USAGE_DEFAULT, td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     for (auto &s : g_slots)
-        for (auto *&p : s.pic)
-            if (FAILED(g_dev11->CreateTexture2D(&td, nullptr, &p))) return no("its slots' textures");
+        for (int i = 0; i <= g_showExtra; ++i)
+            if (FAILED(g_dev11->CreateTexture2D(&td, nullptr, &s.pic[i]))) return no("its slots' textures");
     SetRectEmpty(&g_showRect);
     PlaceShowWnd();
     g_presenter = CreateThread(nullptr, 0, Presenter, nullptr, 0, nullptr);
@@ -2389,11 +2394,12 @@ bool ShowFrame() {
     if (FAILED(g_dev9->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb) return false;
     D3DSURFACE_DESC d{};
     bb->GetDesc(&d);
-    const int fit = ShowFit(t0);
+    const int extra = g_showFn.extra;
+    const int fit = std::min(ShowFit(t0), extra);
     if (fit) g_fitNoneSince = 0;
     else if (g_presenter && !g_fitNoneSince) g_fitNoneSince = t0;
     const bool keep = g_presenter && g_fitNoneSince && t0 - g_fitNoneSince < 1000;
-    if ((!fit && !keep) || d.MultiSampleType != D3DMULTISAMPLE_NONE || !EnsureShow(d.Width, d.Height) || !EnsureShowThread(d.Width, d.Height)) {
+    if ((!fit && !keep) || d.MultiSampleType != D3DMULTISAMPLE_NONE || !EnsureShow(d.Width, d.Height, extra) || !EnsureShowThread(d.Width, d.Height)) {
         SafeRelease(bb);
         if (g_presenter) ShowThreadStop();
         return false;
@@ -2610,6 +2616,18 @@ void TimingLog(double now) {
 } // namespace
 
 void GfxFrameBegin() {
+    // Drop imports retired by the sidecar even when the mod will never ask for them again.
+    static uint64_t textureRevision;
+    const uint64_t revision = SidecarTextureRevision();
+    if (revision != textureRevision) {
+        textureRevision = revision;
+        g_sideTex.erase(std::remove_if(g_sideTex.begin(), g_sideTex.end(), [](SideTex &t) {
+            SidecarTex current{};
+            if (SidecarTexture(ModIdOf(t.mod), t.name, &current, false) && current.stamp == t.stamp) return false;
+            ReleaseSideTex(t);
+            return true;
+        }), g_sideTex.end());
+    }
     if (!g_dev9 || g_failed || g_stampsOff || g_stampNow) return;
     ReadStamps();
     Stamp &s = g_stamps[g_stampNext];
@@ -2686,8 +2704,8 @@ HRESULT GfxShow(void *dev8, const std::function<HRESULT()> &present) {
         g_quiet++;
         shown = ShowFrame();   // (the thread shows it, the pictures before it: the game goes on)
         g_quiet--;
-    } else if (g_presenter) {
-        ShowThreadStop();   // (the showing let go: the game's own Present again)
+    } else if (dev8 == g_d3d8 && (g_showTried || g_presenter)) {
+        ReleaseShow();   // the owner released the showing, including its shared surfaces
     }
     HRESULT hr = shown ? D3D_OK : timed();
     if (!shown) g_shownTotal++;
@@ -2698,13 +2716,14 @@ HRESULT GfxShow(void *dev8, const std::function<HRESULT()> &present) {
     return hr;
 }
 
-int GfxShowSet(MmlMod *mod, MmlGfxShowFn fn, void *user) {
+int GfxShowSet(MmlMod *mod, MmlGfxShowFn fn, void *user, int extra) {
     if (!fn) {
         if (g_showFn.mod == mod) g_showFn = ShowFn{};
         return 1;
     }
+    if (extra < 1 || extra > MML_GFX_SHOW_MAX) return 0;
     if (g_showFn.fn && g_showFn.mod != mod && ModAlive(g_showFn.mod)) return 0;
-    g_showFn = ShowFn{mod, fn, user};
+    g_showFn = ShowFn{mod, fn, user, extra};
     return 1;
 }
 
@@ -3318,6 +3337,7 @@ bool GfxMethod(const std::string &method, const std::string &params, std::string
                           {"refresh_hz", g_refreshMs > 0 ? r2(1000.0 / g_refreshMs) : 0.0}, {"fit", g_fit},
                           {"dropped", g_showDropped}, {"cut", g_showCut},
                           {"ms", r2(g_showMs)}, {"gap_ms", r2(g_gap)}, {"gap_error_ms", r2(g_gapErr)}, {"size", {g_showW, g_showH}},
+                          {"max_extra", g_showFn.extra}, {"allocated_extra", g_showSRV ? g_showExtra : 0},
                           {"thread", g_presenter ? std::string("on") : g_threadWhy},
                           {"thread_present", Fmt("0x%08X", static_cast<unsigned>(g_presenterHr))}, {"error", g_showError}}},
                 {"fullscreen", FullscreenState()}};

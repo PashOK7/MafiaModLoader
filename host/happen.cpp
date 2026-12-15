@@ -168,7 +168,7 @@ bool ReadCrash(void *car, const V3 *impulse, const V3 *pos, const uint32_t *prim
         const game::ExeBuild &x = game::Exe();
         float mass = game::at<float>(car, x.vehicle + x.vehMass);
         float j = std::sqrt(Dot(*impulse, *impulse));
-        if (!(mass > 0) || j / mass < threshold) return false;
+        if (!(mass > 0) || !std::isfinite(mass) || !std::isfinite(j / mass) || j / mass < threshold) return false;
         *c = MmlCarCrash{{pos->x, pos->y, pos->z}, {impulse->x, impulse->y, impulse->z}, j / mass, prim ? prim[0] : 0u};
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -181,8 +181,18 @@ char __fastcall hkCarCrash(void *car, const V3 *impulse, const V3 *a3, const V3 
     char r = oCarCrash(car, impulse, a3, pos, a5, a6, struck, prim, a9);
     MmlCarCrash c{};
     bool trace = CarTraceWantsContact(car);
-    if (!impulse || !pos || !ReadCrash(car, impulse, pos, prim, trace ? 0.25f : kCrashSpeed, &c)) return r;
-    if (trace) CarTraceContact(c, struck, _ReturnAddress());
+    const bool observe = VehicleSubscribers(MML_EVENT_VEHICLE_CONTACT) && GetCurrentThreadId() == MainThread()
+                         && car == game::PlayerCar();
+    const float minimum = observe ? 0.0f : (trace ? 0.25f : kCrashSpeed);
+    if (!impulse || !pos || !ReadCrash(car, impulse, pos, prim, minimum, &c)) return r;
+    if (trace && c.speed >= 0.25f) CarTraceContact(c, struck, _ReturnAddress());
+    if (observe) {
+        MmlEvent ev = Ev(MML_EVENT_VEHICLE_CONTACT);
+        ev.actor = car;
+        ev.other = struck;
+        ev.crash = &c;
+        DispatchVehicleSample(ev);
+    }
     if (c.speed >= kCrashSpeed) {
         MmlEvent ev = Ev(MML_EVENT_CAR_CRASH);
         ev.actor = car;
@@ -270,6 +280,8 @@ void ReportBulletRay(const void *primitive, const V3 *from, const V3 *delta, con
     ev.bullet = &b;
     Dispatch(ev);
 }
+
+bool VehicleContactAvailable() { return g_crashHooked; }
 
 void HappenInit() {
     if (g_hooked || !game::g_exe) return;

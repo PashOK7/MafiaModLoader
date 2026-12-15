@@ -1,0 +1,9 @@
+{
+  "id": "bolt_pair",
+  "name": "Bolt Paired Physics Lab",
+  "version": "0.1.0",
+  "type": "native",
+  "entry": "bolt_pair.dll",
+  "enabled": false,
+  "builds": ["1.2"]
+}

@@ -1,0 +1,44 @@
+{
+  "id": "antialiasing",
+  "name": "Upscaler",
+  "version": "0.3.1",
+  "type": "native",
+  "entry": "antialiasing.dll",
+  "entry64": "x64/antialiasing.dll",
+  "enabled": false,
+  "builds": ["1.2", "1.0"],
+  "gfx": true,
+  "settings": {
+    "title": "Upscaler",
+    "sections": [
+      {"title": "Upscaler", "controls": [
+        {"key": "method", "label": "Method", "options": [
+          {"value": 0, "label": "Off"},
+          {"value": 1, "label": "AMD FSR"},
+          {"value": 2, "label": "NVIDIA DLSS"}
+        ]},
+        {"key": "quality", "label": "Quality", "options": [
+          {"value": 0, "label": "Native resolution"},
+          {"value": 1, "label": "Native AA"},
+          {"value": 2, "label": "Quality"},
+          {"value": 3, "label": "Balanced"},
+          {"value": 4, "label": "Performance"},
+          {"value": 5, "label": "Ultra Performance"}
+        ]}
+      ]},
+      {"title": "AMD FSR", "controls": [
+        {"key": "sharpness", "label": "Sharpness", "min": 0, "max": 1, "step": 0.05}
+      ]},
+      {"title": "NVIDIA DLSS", "controls": [
+        {"key": "nr", "label": "Neural Rendering"},
+        {"key": "pipeline", "label": "Pipelined"},
+        {"key": "frame_gen", "label": "Frame Generation", "options": [
+          {"value": 0, "label": "Off"},
+          {"value": 1, "label": "2x"},
+          {"value": 2, "label": "3x"},
+          {"value": 3, "label": "4x"}
+        ]}
+      ]}
+    ]
+  }
+}

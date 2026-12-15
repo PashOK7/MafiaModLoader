@@ -532,6 +532,15 @@ def frames_tests(b):
 
 
 def methods_tests(b):
+    cargo = shutil.which('cargo')
+    if cargo:
+        race = subprocess.run([cargo, 'test', '--release', '--offline', '--manifest-path',
+                               os.path.join(ROOT, 'tools', 'race_rust', 'Cargo.toml'), '--target-dir',
+                               os.path.join(ROOT, 'build', 'race-rust'), '--lib', 'fleet::tests'],
+                              capture_output=True, text=True)
+        check('Rust fleet uses full throttle on a straight and responds to lateral drift',
+              race.returncode == 0 and 'straight_uses_engine_limit_and_drift_gets_a_control_response ... ok' in race.stdout,
+              race.stdout + race.stderr)
     gen = subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'gen_methods.py'), '--check'], capture_output=True, text=True)
     check('host/methods.inc is what docs/PROTOCOL.md gives (tools/gen_methods.py --check)', gen.returncode == 0, gen.stdout)
     gen = subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'gen_script_commands.py'), '--check'], capture_output=True, text=True)

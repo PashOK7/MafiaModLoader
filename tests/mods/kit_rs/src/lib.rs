@@ -126,6 +126,41 @@ fn load(host: Host) -> Result<(), String> {
         });
         Ok(ok && host.action_slot("Aim X").is_some_and(|action| host.camera_action_capture(action, true)))
     });
+    #[derive(Deserialize)]
+    struct DriveTest {
+        start: Option<bool>,
+        mute: Option<bool>,
+    }
+    let observing = Cell::new(false);
+    let solves = Rc::new(Cell::new(0u64));
+    let impacts = Rc::new(Cell::new(0u64));
+    host.command_json("drive", "observe the player's vehicle and test FFB ownership", move |p: DriveTest| {
+        if p.start == Some(true) && !observing.get() {
+            let steps = solves.clone();
+            let hits = impacts.clone();
+            if !host.vehicle_contact_threshold(0.0)
+                || !host.subscribe(EventType::VEHICLE_PHYSICS_STEP, move |event| {
+                    if let Some(s) = event.telemetry() {
+                        if s.dt == event.dt() && s.mass > 0.0 && s.wheel_count == 4 &&
+                            s.wheels[..4].iter().all(|w| w.radius > 0.0 && w.contact.suspension_force.is_finite()) {
+                            steps.set(steps.get() + 1);
+                        }
+                    }
+                })
+                || !host.subscribe(EventType::VEHICLE_CONTACT, move |event| {
+                    if event.crash().is_some_and(|c| c.speed > 0.0) {
+                        hits.set(hits.get() + 1);
+                    }
+                }) {
+                return Err("vehicle events unavailable".to_owned());
+            }
+            observing.set(true);
+        }
+        let accepted = p.mute.map(|enabled| host.ffb_mute(enabled));
+        let ffb = host.ffb_state().ok_or("no stock feedback manager")?;
+        Ok(serde_json::json!({"accepted": accepted, "owned": ffb.owned, "muted": ffb.muted,
+                              "steps": solves.get(), "contacts": impacts.get()}))
+    });
     let car_phases = Rc::new(Cell::new([0u32; 6]));
     #[derive(Deserialize)]
     struct CarTest { mode: String }

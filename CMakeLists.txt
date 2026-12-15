@@ -111,7 +111,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
         host/main.cpp host/paths.cpp host/log.cpp host/memory.cpp host/crash.cpp host/stack.cpp host/hooks.cpp host/mods.cpp host/game_hooks.cpp
         host/bridge.cpp host/tap.cpp host/start.cpp host/input.cpp host/joyplug.cpp host/fixes.cpp host/asi_compat.cpp host/screenshot.cpp host/draw.cpp host/config.cpp host/menus.cpp host/menus10.cpp host/script.cpp host/orders.cpp host/world.cpp host/lifecycle.cpp host/files.cpp host/render.cpp host/atmosphere.cpp host/gfx.cpp host/gfx_vk.cpp host/gamma.cpp host/fullscreen.cpp host/gather.cpp host/motion.cpp host/view.cpp host/geom.cpp host/prof.cpp host/d3dstats.cpp host/d3dmirror.cpp host/vbrename.cpp host/settings.cpp host/batch.cpp host/events.cpp host/native.cpp host/humans.cpp host/watch.cpp host/happen.cpp host/collide.cpp host/state.cpp host/lights.cpp host/effects.cpp host/props.cpp host/sound.cpp host/control.cpp host/interact.cpp host/hud.cpp host/saves.cpp host/anims.cpp host/hits.cpp host/pedestrians.cpp host/framelife.cpp host/worlddraw.cpp host/scale.cpp host/items.cpp host/stats.cpp host/models.cpp host/meshes.cpp host/shaders.cpp host/skin.cpp host/vdata.cpp host/shadows.cpp host/panel.cpp host/fpu.cpp host/gamecam.cpp host/sidecar.cpp host/video.cpp host/video_hw.cpp)
     target_sources(MafiaModLoader PRIVATE host/animals.cpp host/car_interaction.cpp host/frame_control.cpp host/transport.cpp host/car_trace.cpp host/ogg.cpp host/dropped_items.cpp)
-    target_sources(MafiaModLoader PRIVATE host/scope_lens.cpp)
+    target_sources(MafiaModLoader PRIVATE host/scope_lens.cpp host/texture_prefetch.cpp)
     # ($<0:> keeps Visual Studio from adding a per-configuration folder)
     set_target_properties(MafiaModLoader PROPERTIES SUFFIX ".asi" RUNTIME_OUTPUT_DIRECTORY ${MML_OUT}/$<0:>)
     target_include_directories(MafiaModLoader PRIVATE third_party/json host ${CMAKE_BINARY_DIR}/gen)
@@ -121,7 +121,8 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
     configure_file(host/gen/shaders_hlsli.inc.in ${CMAKE_BINARY_DIR}/gen/shaders_hlsli.inc @ONLY)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/sdk/include/mml/shaders/game.hlsli
                  ${CMAKE_SOURCE_DIR}/sdk/include/mml/shaders/skin.hlsli)
-    target_link_libraries(MafiaModLoader PRIVATE minhook mikktspace mml_sdk ws2_32 psapi user32 ole32)
+    target_sources(MafiaModLoader PRIVATE host/vehicle_telemetry.cpp)
+    target_link_libraries(MafiaModLoader PRIVATE minhook mikktspace mml_sdk ws2_32 psapi user32 ole32 dxguid)
     # frame pointers kept (/Oy-): the sampler (prof.cpp) walks the loader's frames by EBP as it walks the system's
     target_compile_options(MafiaModLoader PRIVATE /Oy-)
 
@@ -308,6 +309,8 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
     mml_add_mod(world_marker ${CMAKE_SOURCE_DIR}/mods/examples/world_marker mods/examples/world_marker/world_marker.cpp)
     mml_add_mod(depth_pulse ${CMAKE_SOURCE_DIR}/mods/examples/depth_pulse mods/examples/depth_pulse/depth_pulse.cpp
         SHADERS depth_pulse.hlsl:PsPulse:ps_5_0)
+    mml_add_mod(mirror_flip ${CMAKE_SOURCE_DIR}/mods/mirror_flip mods/mirror_flip/mirror_flip.cpp
+        SHADERS mirror_flip.hlsl:PsMirror:ps_5_0)
     mml_add_mod(sniper_lens ${CMAKE_SOURCE_DIR}/mods/examples/sniper_lens mods/examples/sniper_lens/sniper_lens.cpp)
     mml_add_mod(hud_panel ${CMAKE_SOURCE_DIR}/mods/examples/hud_panel mods/examples/hud_panel/hud_panel.cpp
         SHADERS hud_panel.hlsl:PsPanel:ps_5_0)
@@ -362,6 +365,19 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
                 dlss_nr.hlsl:PsMvecIn:ps_5_0)
     target_include_directories(mod_dlss_nr PRIVATE third_party/json)
     target_link_libraries(mod_dlss_nr PRIVATE d3d11)
+    mml_add_mod(fsr ${CMAKE_SOURCE_DIR}/mods/examples/fsr mods/examples/fsr/fsr.cpp
+        SHADERS fsr.hlsl:FsrPrepare:ps_5_0 fsr.hlsl:FsrComposite:ps_5_0)
+    mml_add_mod(antialiasing ${CMAKE_SOURCE_DIR}/mods/examples/antialiasing
+        mods/examples/antialiasing/antialiasing.cpp
+        mods/examples/fsr/fsr.cpp mods/examples/dlss_nr/dlss_nr.cpp
+        SHADERS ../fsr/fsr.hlsl:FsrPrepare:ps_5_0 ../fsr/fsr.hlsl:FsrComposite:ps_5_0
+                ../dlss_nr/dlss_nr.hlsl:PsPrepare:ps_5_0 ../dlss_nr/dlss_nr.hlsl:PsComposite:ps_5_0
+                ../dlss_nr/dlss_nr.hlsl:PsDebug:ps_5_0 ../dlss_nr/dlss_nr.hlsl:PsCopyIn:ps_5_0
+                ../dlss_nr/dlss_nr.hlsl:PsCopyScene:ps_5_0 ../dlss_nr/dlss_nr.hlsl:PsBlend:ps_5_0
+                ../dlss_nr/dlss_nr.hlsl:PsMvecIn:ps_5_0)
+    target_compile_definitions(mod_antialiasing PRIVATE MML_ANTIALIASING_COMBINED)
+    target_include_directories(mod_antialiasing PRIVATE third_party/json)
+    target_link_libraries(mod_antialiasing PRIVATE d3d11)
     mml_add_mod(puppet ${CMAKE_SOURCE_DIR}/mods/examples/puppet mods/examples/puppet/puppet.cpp)
     mml_add_mod(tally ${CMAKE_SOURCE_DIR}/mods/examples/tally mods/examples/tally/tally.cpp)
     mml_add_mod(orbit_cam ${CMAKE_SOURCE_DIR}/mods/examples/orbit_cam mods/examples/orbit_cam/orbit_cam.cpp)
@@ -394,6 +410,19 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
         mods/fusion_fix/camera.cpp mods/fusion_fix/restored.cpp mods/fusion_fix/ijoy.cpp)
     mml_add_mod(camera_capture ${CMAKE_SOURCE_DIR}/mods/examples/camera_capture mods/examples/camera_capture/camera_capture.cpp)
     target_include_directories(mod_camera_capture PRIVATE third_party/json)
+    if(MML_RUST)
+        mml_add_mod(race_ghost ${CMAKE_SOURCE_DIR}/mods/examples/race_ghost mods/examples/race_ghost/race_ghost.cpp)
+        target_include_directories(mod_race_ghost PRIVATE third_party/json)
+        set(manual_lap_rs ${CMAKE_SOURCE_DIR}/tools/race_rust/src/manual_lap.rs)
+        set(manual_lap_lib ${CMAKE_BINARY_DIR}/manual_lap.lib)
+        add_custom_command(OUTPUT ${manual_lap_lib}
+            COMMAND ${MML_RUSTC} --edition=2024 --target i686-pc-windows-msvc --crate-type staticlib
+                -C opt-level=2 -C panic=abort -o ${manual_lap_lib} ${manual_lap_rs}
+            DEPENDS ${manual_lap_rs} VERBATIM)
+        add_custom_target(rust_manual_lap DEPENDS ${manual_lap_lib})
+        add_dependencies(mod_race_ghost rust_manual_lap)
+        target_link_libraries(mod_race_ghost PRIVATE ${manual_lap_lib})
+    endif()
     # (tools/new_mod.py adds a mod's line above this one)
 
     # The mods this build defines: <out>/mml/build_mods.txt, one id a line (written only when it changes), which deploy
@@ -597,6 +626,17 @@ else()
         target_include_directories(mod64_${id} PRIVATE sdk/include)
     endfunction()
     mml_mod64(hello_side mods/examples/hello_side/hello_side64.cpp)
+    set(fsr_sdk ${CMAKE_SOURCE_DIR}/third_party/_deps/fsr)
+    set(fsr_available OFF)
+    if(EXISTS "${fsr_sdk}/Kits/FidelityFX/upscalers/include/ffx_upscale.h")
+        set(fsr_available ON)
+        mml_mod64(fsr mods/examples/fsr/fsr64.cpp)
+        target_include_directories(mod64_fsr PRIVATE "${fsr_sdk}/Kits/FidelityFX/api/include"
+            "${fsr_sdk}/Kits/FidelityFX/upscalers/include")
+        target_link_libraries(mod64_fsr PRIVATE d3d12)
+    else()
+        message(STATUS "FSR sidecar disabled (python tools/deps.py fsr)")
+    endif()
     mml_mod64(side_picture mods/examples/side_picture/side_picture64.cpp)
     target_link_libraries(mod64_side_picture PRIVATE d3d12)
     mml_mod64(river_water mods/examples/river_water/river_water64.cpp)
@@ -786,6 +826,23 @@ else()
         mml_mod64(dlss_nr mods/examples/dlss_nr/dlss_nr64.cpp)
         target_include_directories(mod64_dlss_nr PRIVATE ${ngx_dir}/include third_party/_deps/vulkan third_party/json)
         target_link_libraries(mod64_dlss_nr PRIVATE ${ngx_dir}/lib/nvsdk_ngx_s.lib version)
+    endif()
+    if(fsr_available OR MML_NGX)
+        mml_mod64(antialiasing mods/examples/antialiasing/antialiasing64.cpp)
+        target_compile_definitions(mod64_antialiasing PRIVATE MML_ANTIALIASING_COMBINED)
+        if(fsr_available)
+            target_sources(mod64_antialiasing PRIVATE mods/examples/fsr/fsr64.cpp)
+            target_compile_definitions(mod64_antialiasing PRIVATE MML_ANTIALIASING_FSR)
+            target_include_directories(mod64_antialiasing PRIVATE "${fsr_sdk}/Kits/FidelityFX/api/include"
+                "${fsr_sdk}/Kits/FidelityFX/upscalers/include")
+            target_link_libraries(mod64_antialiasing PRIVATE d3d12)
+        endif()
+        if(MML_NGX)
+            target_sources(mod64_antialiasing PRIVATE mods/examples/dlss_nr/dlss_nr64.cpp)
+            target_compile_definitions(mod64_antialiasing PRIVATE MML_ANTIALIASING_DLSS)
+            target_include_directories(mod64_antialiasing PRIVATE ${ngx_dir}/include third_party/_deps/vulkan third_party/json)
+            target_link_libraries(mod64_antialiasing PRIVATE ${ngx_dir}/lib/nvsdk_ngx_s.lib version)
+        endif()
     endif()
     # the offline tests' 64-bit half (tests/run_tests.py copies it and the sidecar into the stand-in game's folder)
     add_library(testmod64_side_test SHARED tests/mods/side_test/side_test64.cpp)

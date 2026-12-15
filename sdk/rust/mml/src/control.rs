@@ -10,6 +10,8 @@ pub use sys::MmlCarInteraction as CarInteraction;
 pub use sys::MmlRoadSeat as RoadSeat;
 pub use sys::MmlCarDynamics as CarDynamics;
 pub use sys::MmlWheelContact as WheelContact;
+pub use sys::{MmlVehicleTelemetry as VehicleTelemetry, MmlWheelTelemetry as WheelTelemetry,
+              MmlFfbState as FfbState, MmlFfbDevice as FfbDevice};
 pub use sys::MmlRailwayMotionState as RailwayMotionState;
 pub use sys::MmlTransportOccupant as TransportOccupant;
 pub use sys::MmlTransportShot as TransportShot;
@@ -56,6 +58,26 @@ unsafe extern "C-unwind" fn on_car_interaction<F: Fn(&CarInteraction) -> bool>(
 }
 
 impl Host {
+    /// Per-client minimum impulse / mass in m/s for VEHICLE_CONTACT.
+    pub fn vehicle_contact_threshold(&self, minimum: f32) -> bool {
+        host_fn!(self, vehicle_contact_threshold).is_some_and(|f| unsafe { f(self.module, minimum) != 0 })
+    }
+    /// Claim or release the stock vehicle effect mute on the game thread.
+    pub fn ffb_mute(&self, enabled: bool) -> bool {
+        host_fn!(self, ffb_mute).is_some_and(|f| unsafe { f(self.module, enabled as i32) != 0 })
+    }
+    pub fn ffb_state(&self) -> Option<FfbState> {
+        let f = host_fn!(self, ffb_state)?;
+        let mut state: FfbState = unsafe { core::mem::zeroed() };
+        state.size = core::mem::size_of::<FfbState>() as u32;
+        (unsafe { f(self.module, &mut state) } != 0).then_some(state)
+    }
+    pub fn ffb_device(&self, index: i32) -> Option<FfbDevice> {
+        let f = host_fn!(self, ffb_device)?;
+        let mut device: FfbDevice = unsafe { core::mem::zeroed() };
+        device.size = core::mem::size_of::<FfbDevice>() as u32;
+        (unsafe { f(self.module, index, &mut device) } != 0).then_some(device)
+    }
     /// Filter native player car interactions. True consumes the action, except for exit notification.
     pub fn car_interaction_hook<F: Fn(&CarInteraction) -> bool + 'static>(&self, f: F) -> bool {
         let Some(hook) = host_fn!(self, car_interaction_hook) else { return false; };

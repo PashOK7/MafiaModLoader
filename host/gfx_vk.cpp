@@ -336,6 +336,15 @@ bool ShareFence(ID3D11Device5 *d5, ID3D11Fence **f, VkSemaphore *s, std::string 
 }
 } // namespace
 
+uintptr_t TextureIdentity(IDirect3DBaseTexture9 *texture) {
+    ID3D9VkInteropTexture *interop = nullptr;
+    if (FAILED(texture->QueryInterface(__uuidof(ID3D9VkInteropTexture), reinterpret_cast<void **>(&interop))) || !interop)
+        return reinterpret_cast<uintptr_t>(texture);
+    const auto identity = reinterpret_cast<uintptr_t>(interop);
+    interop->Release();
+    return identity;
+}
+
 struct Link {
     ID3D9VkInteropTexture *tex9 = nullptr;
     VkImage image9 = VK_NULL_HANDLE;   // DXVK's

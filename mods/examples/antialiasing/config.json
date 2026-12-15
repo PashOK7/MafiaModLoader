@@ -1,0 +1,9 @@
+{
+  "method": 1,
+  "quality": 2,
+  "switch_key": "F12",
+  "sharpness": 0.2,
+  "nr": false,
+  "pipeline": true,
+  "frame_gen": 0
+}

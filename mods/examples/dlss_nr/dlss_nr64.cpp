@@ -50,6 +50,9 @@ namespace {
 const MmlSideHost *H;
 MmlSideMod *M;
 MmlSideChannel *g_viewCh, *g_doneCh, *g_statusCh, *g_fgViewCh, *g_fgDoneCh;
+#ifdef MML_ANTIALIASING_COMBINED
+MmlSideChannel *g_selectedCh;
+#endif
 double g_freqMs;
 
 // The mod's own identity for NGX (an application with no id from NVIDIA: a project of a custom engine).
@@ -286,8 +289,14 @@ Shared g_tex[dnr::kSlots][dnr::kPerSlot];
 SharedFence g_ready, g_done;
 Shared g_fgColor, g_fgOut[dnr::kFgMax];
 SharedFence g_fgReady, g_fgDone;
-uint32_t g_fgTexW, g_fgTexH;   // the size fg_color and fg_out are at
-std::atomic<uint32_t> g_fgWantW{0}, g_fgWantH{0};
+uint32_t g_fgTexW, g_fgTexH, g_fgTexCount;
+struct FgTargets { uint32_t width = 0, height = 0, count = 0; };
+std::mutex g_fgWantMx;
+FgTargets g_fgWant;
+FgTargets WantedFgTargets() {
+    std::lock_guard<std::mutex> lk(g_fgWantMx);
+    return g_fgWant;
+}
 uint32_t g_texOutW, g_texOutH, g_texRW, g_texRH;   // the size the textures are at (the frame's, the render's)
 struct Want { uint32_t outW, outH, rw, rh; };
 std::mutex g_wantMx;
@@ -694,6 +703,7 @@ void Copy(VkCommandBuffer c, Image &from, Image &to) {
 uint32_t g_wantRW, g_wantRH, g_wantFor[3];   // the render size answered last, and the frame size and upscale it is for
 void Answer(const dnr::View &v, bool ok, bool signalled, uint32_t outGen, float workMs) {
     dnr::Done d{};
+    d.backend = v.backend;
     d.frame = v.frame;
     d.askQpc = v.askQpc;
     LARGE_INTEGER t;
@@ -1042,12 +1052,14 @@ void Render(const dnr::View &v) {
 // ---- frame generation (its own thread: the showing waits for it; the queue, NGX and the images under g_texMx)
 void FgAnswer(const dnr::FgView &v, bool ok, bool signalled, float workMs) {
     dnr::FgDone d{};
+    d.backend = v.backend;
     d.frame = v.frame;
     d.ok = ok;
     d.signalled = signalled;
     d.count = v.count;
     for (uint32_t i = 0; i < dnr::kFgMax; i++) d.outGen[i] = g_fgOut[i].gen;
-    d.outW = g_fgWantW, d.outH = g_fgWantH;
+    const FgTargets want = WantedFgTargets();
+    d.outW = want.width, d.outH = want.height, d.capacity = want.count;
     d.workMs = workMs;
     d.gpuMs = g_fgGpuMs;
     if (!ok) snprintf(d.error, sizeof d.error, "%s", LastError().c_str());
@@ -1114,15 +1126,22 @@ void M4(float (&o)[4][4], const float *m) { memcpy(o, m, sizeof o); }
 void FgRender(const dnr::FgView &v) {
     double t0 = Now();
     std::unique_lock<std::mutex> lk(g_texMx);
-    if (v.outW && v.outH && (g_fgWantW != v.outW || g_fgWantH != v.outH)) g_fgWantW = v.outW, g_fgWantH = v.outH;
-    if (!v.prepared) return FgAnswer(v, false, false, 0);   // (an ask: the textures at this size)
+    if (!v.prepared) {
+        {
+            std::lock_guard<std::mutex> wantLock(g_fgWantMx);
+            // Older clients left count at zero on allocation requests.
+            g_fgWant = v.outW && v.outH ? FgTargets{v.outW, v.outH, v.count ? std::min(v.count, dnr::kFgMax) : dnr::kFgMax} : FgTargets{};
+        }
+        return FgAnswer(v, false, false, 0);
+    }
+    if (!g_fgTexCount) return FgAnswer(v, false, false, 0);
     if (!ImportFence(g_fgReady) || !ImportFence(g_fgDone)) {
         Error("frame generation's fences could not be imported");
         g_broken = true;
         return FgAnswer(v, false, false, 0);
     }
     const uint32_t s = v.slot % dnr::kSlots, n = std::clamp<uint32_t>(v.count, 1, dnr::kFgMax);
-    bool ok = g_fgAvailable && g_fgTexW == v.outW && g_fgTexH == v.outH && g_fgColor.gen == v.colorGen && g_tex[s][dnr::kDepthIn].gen == v.inGen &&
+    bool ok = g_fgAvailable && n <= g_fgTexCount && g_fgTexW == v.outW && g_fgTexH == v.outH && g_fgColor.gen == v.colorGen && g_tex[s][dnr::kDepthIn].gen == v.inGen &&
               g_texRW == v.renderW && g_texRH == v.renderH;
     for (uint32_t i = 0; ok && i < n; i++) ok = g_fgOut[i].gen == v.outGen[i];
     // the shared images: the back buffer and the pictures (made for this), the shown frame's depth and motion (its slot's)
@@ -1136,11 +1155,12 @@ void FgRender(const dnr::FgView &v) {
     ok = ok && imp(g_fgColor, v.outW, v.outH, dnr::kFgFormat) && imp(g_tex[s][dnr::kDepthIn], v.renderW, v.renderH, dnr::kTexFormats[dnr::kDepthIn]) &&
          imp(g_tex[s][dnr::kMvecIn], v.renderW, v.renderH, dnr::kTexFormats[dnr::kMvecIn]);
     for (uint32_t i = 0; ok && i < n; i++) ok = imp(g_fgOut[i], v.outW, v.outH, dnr::kFgFormat);
-    if (ok && (FL.color.width != v.outW || FL.color.height != v.outH || FL.depth.width != v.renderW || FL.depth.height != v.renderH)) {
+    if (ok && (FL.color.width != v.outW || FL.color.height != v.outH || FL.depth.width != v.renderW || FL.depth.height != v.renderH ||
+               !FL.color.view || !FL.depth.view || !FL.mvec.view || !FL.out[g_fgTexCount - 1].view)) {
         vk.vkDeviceWaitIdle(g_dev);
         ok = MakeLocal(FL.color, v.outW, v.outH, VK_FORMAT_R8G8B8A8_UNORM) && MakeLocal(FL.depth, v.renderW, v.renderH, VK_FORMAT_R32_SFLOAT) &&
              MakeLocal(FL.mvec, v.renderW, v.renderH, VK_FORMAT_R16G16B16A16_SFLOAT);
-        for (uint32_t i = 0; ok && i < dnr::kFgMax; i++) ok = MakeLocal(FL.out[i], v.outW, v.outH, VK_FORMAT_R8G8B8A8_UNORM);
+        for (uint32_t i = 0; ok && i < g_fgTexCount; i++) ok = MakeLocal(FL.out[i], v.outW, v.outH, VK_FORMAT_R8G8B8A8_UNORM);
     }
     ok = ok && FgFeature(v.outW, v.outH) && FreeFg();
     if (!ok) {
@@ -1229,7 +1249,8 @@ void FgWork() {
     uint64_t vv = 0;
     if (H->channel_read(g_fgViewCh, &v, sizeof v, &vv) == sizeof v && vv != g_fgSeen) {
         g_fgSeen = vv;
-        FgRender(v);
+        const bool release = !v.prepared && !v.outW && !v.outH;
+        if (v.backend == g_status.backend && (!g_broken || release)) FgRender(v);
     }
 }
 int GuardedFgWork() {
@@ -1244,7 +1265,6 @@ void FgWorker() {
     while (!g_stop) {
         H->channel_wait(g_fgViewCh, g_fgSeen, 20);   // (the showing's ask wakes it at once)
         if (g_stop) break;
-        if (g_broken) { Sleep(10); continue; }
         if (int code = GuardedFgWork()) {
             g_broken = true;
             char b[160];
@@ -1257,6 +1277,11 @@ void FgWorker() {
 
 void Work() {
     if (!g_ready_) {
+#ifdef MML_ANTIALIASING_COMBINED
+        uint32_t selected = 0;
+        H->channel_read(g_selectedCh, &selected, sizeof selected, nullptr);
+        if (!selected) return;
+#endif
         uint32_t luid[2] = {};
         if (g_tried || !H->adapter_luid(luid)) return;   // (the game's adapter is known once its graphics bridge runs)
         g_tried = true;
@@ -1267,7 +1292,7 @@ void Work() {
     uint64_t vv = 0;
     if (H->channel_read(g_viewCh, &v, sizeof v, &vv) == sizeof v && vv != g_viewSeen) {
         g_viewSeen = vv;
-        Render(v);
+        if (v.backend == g_status.backend) Render(v);
     }
 }
 
@@ -1342,38 +1367,63 @@ void MakeTextures() {
 }
 
 // Frame generation's textures at the back buffer's size the showing asked for, and its fences.
-void MakeFgTextures() {
-    uint32_t w = g_fgWantW, h = g_fgWantH;
-    if (!w || !h || !H->texture_d3d12_device()) return;
+void FgTextureName(char *name, size_t size, uint32_t index) {
+    if (index == 0) snprintf(name, size, "%s", dnr::kFgColor);
+    else snprintf(name, size, "%s%u", dnr::kFgOut, index - 1);
+}
+
+void MakeFgTextures(const FgTargets &want) {
+    const uint32_t w = want.width, h = want.height, count = want.count;
+    if (count && !H->texture_d3d12_device()) return;
     std::lock_guard<std::mutex> lk(g_texMx);
+    if (g_dev) vk.vkDeviceWaitIdle(g_dev);
+    for (Image *image : {&FL.color, &FL.depth, &FL.mvec, &FL.out[0], &FL.out[1], &FL.out[2]}) Free(*image);
+    for (uint32_t i = 0; i <= dnr::kFgMax; ++i) {
+        Shared &s = i == 0 ? g_fgColor : g_fgOut[i - 1];
+        Free(s.img);
+        if (s.handle) {
+            char name[32];
+            FgTextureName(name, sizeof name, i);
+            H->texture_remove(M, name);
+        }
+        s = Shared{};
+    }
+    g_fgTexW = g_fgTexH = g_fgTexCount = 0;
+    if (!count) {
+        if (g_fgFeature) NVSDK_NGX_VULKAN_ReleaseFeature(g_fgFeature), g_fgFeature = nullptr;
+        g_fgW = g_fgH = 0;
+        return;
+    }
     MakeFence(g_fgReady, dnr::kFenceFgReady);
     MakeFence(g_fgDone, dnr::kFenceFgDone);
-    if (w == g_fgTexW && h == g_fgTexH) return;
-    if (g_dev) vk.vkDeviceWaitIdle(g_dev);
-    for (Shared *s : {&g_fgColor, &g_fgOut[0], &g_fgOut[1], &g_fgOut[2]}) Free(s->img), s->importedGen = 0, s->handle = nullptr;
-    g_fgTexW = g_fgTexH = 0;
-    for (uint32_t i = 0; i <= dnr::kFgMax; i++) {
+    if (!g_fgReady.handle || !g_fgDone.handle) return;
+    for (uint32_t i = 0; i <= count; i++) {
         char name[32];
-        if (i == 0) snprintf(name, sizeof name, "%s", dnr::kFgColor);
-        else snprintf(name, sizeof name, "%s%u", dnr::kFgOut, i - 1);
+        FgTextureName(name, sizeof name, i);
         MmlSideTexture t{};
         t.size = sizeof t;
         if (!H->texture_create(M, name, w, h, dnr::kFgFormat, &t)) {
             Error(std::string("texture_create ") + name + " failed");
+            for (uint32_t j = 0; j < i; ++j) {
+                FgTextureName(name, sizeof name, j);
+                H->texture_remove(M, name);
+                (j == 0 ? g_fgColor : g_fgOut[j - 1]) = Shared{};
+            }
             return;
         }
         Shared &s = i == 0 ? g_fgColor : g_fgOut[i - 1];
         s.handle = t.shared_handle;
         s.gen = t.generation;
     }
-    g_fgTexW = w, g_fgTexH = h;
-    H->log(M, 1, "frame generation's textures at %ux%u", w, h);
+    g_fgTexW = w, g_fgTexH = h, g_fgTexCount = count;
+    H->log(M, 1, "frame generation's textures at %ux%u, %u outputs", w, h, count);
 }
 
 void OnFrame(MmlSideMod *, const char *, const char *, void *) {
-    if (g_ready_ && (g_fgWantW != g_fgTexW || g_fgWantH != g_fgTexH || (g_fgWantW && (!g_fgReady.handle || !g_fgDone.handle))))
-        MakeFgTextures();
     if (g_ready_) {
+        const FgTargets fg = WantedFgTargets();
+        if (fg.width != g_fgTexW || fg.height != g_fgTexH || fg.count != g_fgTexCount)
+            MakeFgTextures(fg);
         Want w;
         {
             std::lock_guard<std::mutex> wk(g_wantMx);
@@ -1419,7 +1469,7 @@ int Side(MmlSideMod *, const char *, MmlSideReply *r, void *) {
                         {"textures", {{"frame", {g_texOutW, g_texOutH}}, {"inputs", {g_texRW, g_texRH}}}},
                         {"fences", {{"ready", g_ready.gen}, {"done", g_done.gen}}},
                         {"fg", {{"available", s.fgAvailable != 0}, {"max_frames", s.fgMaxFrames}, {"dll", s.fgDll},
-                                {"feature", {g_fgW, g_fgH}}, {"textures", {g_fgTexW, g_fgTexH}}, {"evaluations", g_fgEvals.load()},
+                                {"feature", {g_fgW, g_fgH}}, {"textures", {g_fgTexW, g_fgTexH}}, {"outputs", g_fgTexCount}, {"evaluations", g_fgEvals.load()},
                                 {"failures", g_fgFailures.load()}, {"work_ms", r3(g_fgWorkMs.load())}, {"gpu_ms", r3(g_fgGpuMs.load())}}},
                         {"nr_feature", {g_nrW, g_nrH}}, {"work_ms", r3(g_workMs.load())}, {"gpu_ms", r3(g_gpuMs.load())},
                         {"gpu_nr_ms", r3(g_gpuNrMs.load())}, {"gpu_sr_ms", r3(g_gpuSrMs.load())}, {"error", LastError()}};
@@ -1483,30 +1533,46 @@ void Shutdown() {
     if (g_inst) vk.vkDestroyInstance(g_inst, nullptr), g_inst = VK_NULL_HANDLE;
     if (g_vkDll) FreeLibrary(g_vkDll), g_vkDll = nullptr;
 }
-} // namespace
-
-MML_EXPORT uint32_t mml_side_api(void) { return MML_SIDE_API_VERSION; }
-
-MML_EXPORT int mml_side_load(const MmlSideHost *host, MmlSideMod *mod) {
+int Load(const MmlSideHost *host, MmlSideMod *mod) {
     H = host;
     M = mod;
     if (!MML_SIDE_HAS(host, channel_wait) || !MML_SIDE_HAS(host, fence_create)) return 1;   // (a sidecar older than this half)
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
     g_freqMs = f.QuadPart / 1000.0;
-    g_viewCh = H->channel_open(mod, "view", sizeof(dnr::View));
-    g_doneCh = H->channel_open(mod, "done", sizeof(dnr::Done));
-    g_statusCh = H->channel_open(mod, "status", sizeof(dnr::Status));
-    g_fgViewCh = H->channel_open(mod, "fgview", sizeof(dnr::FgView));
-    g_fgDoneCh = H->channel_open(mod, "fgdone", sizeof(dnr::FgDone));
+    g_viewCh = H->channel_open(mod, dnr::kViewChannel, sizeof(dnr::View));
+    g_doneCh = H->channel_open(mod, dnr::kDoneChannel, sizeof(dnr::Done));
+    g_statusCh = H->channel_open(mod, dnr::kStatusChannel, sizeof(dnr::Status));
+    g_fgViewCh = H->channel_open(mod, dnr::kFgViewChannel, sizeof(dnr::FgView));
+    g_fgDoneCh = H->channel_open(mod, dnr::kFgDoneChannel, sizeof(dnr::FgDone));
     if (!g_viewCh || !g_doneCh || !g_statusCh || !g_fgViewCh || !g_fgDoneCh) return 1;
+#ifdef MML_ANTIALIASING_COMBINED
+    g_selectedCh = H->channel_open(mod, "dlss_selected", sizeof(uint32_t));
+    if (!g_selectedCh) return 1;
+#endif
+    LARGE_INTEGER started;
+    QueryPerformanceCounter(&started);
+    g_status.backend = uint64_t(started.QuadPart);
     PutStatus(dnr::kStarting, "starting: waiting for the game's first frame");
     g_stop = false;
     g_worker = std::thread(Worker);
     g_fgWorker = std::thread(FgWorker);
     H->subscribe(mod, "FRAME", OnFrame, nullptr);
+#ifdef MML_ANTIALIASING_COMBINED
+    H->command(mod, "dlss_side", "{} -> NGX status, evaluations and timings", Side, nullptr);
+#else
     H->command(mod, "side", "{} -> what NGX said (stage, message, gpu, driver, dll, available, sr...), evaluations, work_ms, gpu_ms", Side, nullptr);
+#endif
     return 0;
 }
+} // namespace
 
+#ifdef MML_ANTIALIASING_COMBINED
+#include "../antialiasing/backends.h"
+int antialiasing::LoadDlssSide(const MmlSideHost *api, MmlSideMod *mod) { return Load(api, mod); }
+void antialiasing::UnloadDlssSide() { Shutdown(); }
+#else
+MML_EXPORT uint32_t mml_side_api(void) { return MML_SIDE_API_VERSION; }
+MML_EXPORT int mml_side_load(const MmlSideHost *api, MmlSideMod *mod) { return Load(api, mod); }
 MML_EXPORT void mml_side_unload(MmlSideMod *) { Shutdown(); }
+#endif

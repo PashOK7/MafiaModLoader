@@ -313,3 +313,44 @@ def test_pedestrian_getup_root_motion_continuity(g):
         time.sleep(0.025)
     g.check('native fall/get-up has no horizontal teleport', jump < 0.35, {'largest_step_m':jump})
     g.check('get-up stays by the physical body through native track progression', travel < 1.4, {'largest_travel_m':travel})
+
+
+def test_pedestrian_getup_ignores_car_on_traversed_path(g):
+    """Run with native pedestrians enabled. The car blocks the old sweep only."""
+    from mml_game import Skip, ToolError
+
+    peds = [p for p in g.call('pedestrians.list')['pedestrians']
+            if p['alive'] and p['spawned'] and p['health'] > 55]
+    if not peds:
+        raise Skip('this case needs freeride pedestrians=1')
+    enabled = {m['id'] for m in g.call('mods.list') if m['loaded']}
+    for mod in ('kit', 'ragdoll'):
+        if mod not in enabled:
+            g.call('mod.load', id=mod)
+            g.later('mod.unload', id=mod)
+    samples = []
+    for pedestrian in peds[:18]:
+        actor = pedestrian['element']
+        g.call('human.hit', pedestrian=actor, type=5, dir=[4, 0, 1], damage=25, attacker='car')
+        g.sleep(1550)
+        body = next((b for b in g.call('ragdoll.state')['ragdolls'] if b['actor'] == actor), None)
+        if not body or not body['knockdown']:
+            continue
+        scale = g.call('state.time')['scale']
+        try:
+            g.call('state.time', scale=0)
+            g.call('ragdoll.drop', pedestrian=actor)
+            result = g.call('kit.pedestrian_getup_obstacle', pedestrian=actor, placement='behind')
+        except ToolError as error:
+            if not str(error).startswith(('requires a living traffic pedestrian', 'requires a pedestrian in a native get-up')):
+                raise
+            samples.append(str(error))
+            continue
+        finally:
+            g.call('state.time', scale=scale)
+        samples.append(result)
+        if result.get('hit_car'):
+            g.check('car on the old path cannot rewind a native get-up',
+                    0 < result['advance'] < .12 and result['step'] < .12 and result['model_error'] < .005, result)
+            return
+    g.check('placed a car on the already traversed get-up path', False, samples)

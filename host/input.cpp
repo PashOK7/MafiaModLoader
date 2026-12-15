@@ -34,11 +34,14 @@
 #include "host.h"
 #include "joyplug.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include "json.hpp"
 #include "mml/game/game_build.h"
+#include "mml/game/game.h"
+#include "mml/game/contact_stream.h"
 
 using json = nlohmann::json;
 
@@ -66,6 +69,33 @@ std::vector<Hold> g_holds;
 std::vector<int> g_clearSlots;   // action slots to write 0 once (let go)
 bool g_actionsOk, g_keysOk, g_mouseOk;
 
+constexpr int kReplaySlots = 256, kReplayTicks = 4096;
+struct ReplaySegment {
+    int ticks, ms;
+    std::array<float, kReplaySlots> held{}, pressed{};
+};
+struct Replay {
+    std::vector<ReplaySegment> segments;
+    size_t segment = 0;
+    int tick = 0, completed = 0, total = 0, slots = 0;
+    bool running = false, offered = false, applied = false;
+    uintptr_t held = 0, pressed = 0;
+    std::array<float, kReplaySlots> savedHeld{}, savedPressed{};
+    const char *error = nullptr;
+    HANDLE contactMapping = nullptr;
+    game::ContactStream *contactStream = nullptr;
+    int steerLeft = -1, steerRight = -1, accelerate = -1, steeringUsed = 0, steeringMissed = 0;
+};
+Replay g_replay;
+
+void CloseReplayContact() {
+    if (!g_replay.contactStream) return;
+    UnmapViewOfFile(g_replay.contactStream);
+    CloseHandle(g_replay.contactMapping);
+    g_replay.contactStream = nullptr;
+    g_replay.contactMapping = nullptr;
+}
+
 using UpdateFn = void(__fastcall *)(uintptr_t controls, void *edx, int flag);   // thiscall, ret 4
 UpdateFn g_update;
 using KeyboardFn = int(__stdcall *)(void *igraph);
@@ -75,6 +105,10 @@ uint32_t Rd(uintptr_t a) {
     uint32_t v = 0;
     MemRead(a, &v, 4);
     return v;
+}
+
+bool ReplayMenuOpen() {
+    return game::g_exe && game::Exe().menuTop && Rd(game::Exe().menuTop) != 0;
 }
 
 // One update of a hold: false while it still waits for its start.
@@ -462,6 +496,108 @@ int SlotOf(const json &a, std::string *name) {
     return -1;
 }
 
+bool ReplayActions(const json &actions, std::array<float, kReplaySlots> &values, int slots) {
+    if (!actions.is_object() || actions.size() > static_cast<size_t>(slots)) return false;
+    std::array<bool, kReplaySlots> defined{};
+    for (auto it = actions.begin(); it != actions.end(); ++it) {
+        std::string name;
+        int slot = SlotOf(it.key(), &name);
+        if (slot < 0 || slot >= slots || defined[slot] || !it.value().is_number()) return false;
+        double value = it.value().get<double>();
+        if (!(value >= 0 && value <= 1)) return false;
+        values[slot] = static_cast<float>(value);
+        defined[slot] = true;
+    }
+    return true;
+}
+
+bool ReplayRequest(const json &p, std::string *reply) {
+    if (p.contains("cancel")) {
+        if (p.size() != 1 || p["cancel"] != true) {
+            *reply = "input.replay: use {cancel: true}";
+            return false;
+        }
+        InputReplayCancel("cancelled");
+    } else if (p.contains("segments")) {
+        if (g_replay.running || g_replay.applied || GameTimeScale(nullptr, nullptr) != 0) {
+            *reply = "input.replay: pause with state.time scale 0 before starting";
+            return false;
+        }
+        if (!g_actionsOk || !g_holds.empty()) {
+            *reply = "input.replay: the native action hook and released input holds are required";
+            return false;
+        }
+        Replay next;
+        next.slots = SlotCount();
+        const auto &segments = p["segments"];
+        const bool contact = p.contains("contact_steering");
+        const bool pedal = p.contains("contact_accelerator");
+        if (p.size() != 1 + contact + pedal || (contact && p["contact_steering"] != true) ||
+            (pedal && (!contact || p["contact_accelerator"] != true)) ||
+            next.slots <= 0 || next.slots > kReplaySlots ||
+            !segments.is_array() || segments.empty() || segments.size() > 256) {
+            *reply = "input.replay: expected 1..256 segments and a known action layout";
+            return false;
+        }
+        for (const auto &row : segments) {
+            if (!row.is_object() || !row.contains("ticks") || !row["ticks"].is_number_integer() ||
+                !row.contains("ms") || !row["ms"].is_number_integer() ||
+                row["ticks"] < 1 || row["ticks"] > kReplayTicks - next.total ||
+                row["ms"] < 1 || row["ms"] > 50 ||
+                row.size() != 2 + row.contains("held") + row.contains("pressed")) {
+                *reply = "input.replay: each segment needs ticks and ms (1..50), with up to 4096 total ticks";
+                return false;
+            }
+            ReplaySegment segment{row["ticks"].get<int>(), row["ms"].get<int>()};
+            if ((row.contains("held") && !ReplayActions(row["held"], segment.held, next.slots)) ||
+                (row.contains("pressed") && !ReplayActions(row["pressed"], segment.pressed, next.slots))) {
+                *reply = "input.replay: held and pressed map distinct action names to values in [0, 1]";
+                return false;
+            }
+            next.total += segment.ticks;
+            next.segments.push_back(std::move(segment));
+        }
+        if (contact) {
+            std::string action;
+            next.steerLeft = SlotOf("Steer Left", &action);
+            next.steerRight = SlotOf("Steer Right", &action);
+            if (pedal) {
+                next.accelerate = SlotOf("Accelerate", &action);
+                if (next.accelerate < 0 || next.accelerate + 1 >= next.slots) {
+                    *reply = "input.replay: contact_accelerator requires the native accelerator action";
+                    return false;
+                }
+            }
+            char name[64];
+            snprintf(name, sizeof name, "Local\\MmlContact-%lu", GetCurrentProcessId());
+            next.contactMapping = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, name);
+            if (next.contactMapping)
+                next.contactStream = static_cast<game::ContactStream *>(MapViewOfFile(
+                    next.contactMapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(game::ContactStream)));
+            if (!next.contactStream || next.contactStream->version != game::kContactStreamVersion ||
+                !next.contactStream->active || next.steerLeft < 0 || next.steerRight < 0 ||
+                next.steerLeft + 1 >= next.slots || next.steerRight + 1 >= next.slots) {
+                if (next.contactStream) UnmapViewOfFile(next.contactStream);
+                if (next.contactMapping) CloseHandle(next.contactMapping);
+                *reply = "input.replay: contact_steering requires the player's active contact stream";
+                return false;
+            }
+        }
+        next.running = true;
+        g_replay = std::move(next);
+    } else if (!p.empty()) {
+        *reply = "input.replay: request status, segments, or cancel";
+        return false;
+    }
+    const char *state = g_replay.running ? "running" : g_replay.error ? "aborted" :
+                        g_replay.total ? "completed" : "idle";
+    *reply = json{{"state", state}, {"ticks", g_replay.completed}, {"total", g_replay.total},
+                  {"paused", g_replay.running && ReplayMenuOpen()},
+                  {"steering_used", g_replay.steeringUsed}, {"steering_missed", g_replay.steeringMissed},
+                  {"error", g_replay.error ? json(g_replay.error) : json()}}.dump(-1, ' ', false, json::error_handler_t::replace);
+    return true;
+}
+
 // A hold from a request ({action|key, ms|frames, value, after_ms|after_frames}); false and why when it is wrong.
 bool MakeHold(const json &p, DWORD now, Hold *h, std::string *err) {
     try {
@@ -612,6 +748,114 @@ void InputInit() {
 }
 
 // ---- keys and actions for mods (mml.h)
+void InputReplayCancel(const char *reason) {
+    if (!g_replay.running) return;
+    g_replay.running = g_replay.offered = false;
+    g_replay.error = reason;
+    CloseReplayContact();
+}
+
+int InputReplayFrameStep(int step) {
+    if (!g_replay.running) return step;
+    if (ReplayMenuOpen()) {
+        // Esc can open a menu after a step was offered and before the
+        // mission tick. Offer the same step again when the menu closes.
+        g_replay.offered = false;
+        return 0;
+    }
+    if (g_replay.offered) {
+        InputReplayCancel("frame did not reach the mission tick");
+        return 0;
+    }
+    g_replay.offered = true;
+    return g_replay.segments[g_replay.segment].ms;
+}
+
+bool InputReplayBegin(int step) {
+    if (!g_replay.running) return true;
+    if (ReplayMenuOpen()) {
+        g_replay.offered = false;
+        return false;
+    }
+    const ReplaySegment &segment = g_replay.segments[g_replay.segment];
+    if (!g_replay.offered || g_replay.applied || step != segment.ms || SlotCount() != g_replay.slots) {
+        InputReplayCancel("unexpected mission tick or action layout");
+        return false;
+    }
+    uintptr_t controls = game::Exe().controls;
+    g_replay.held = Rd(controls + game::Exe().controlsHeld);
+    g_replay.pressed = Rd(controls + game::Exe().controlsPressed);
+    size_t bytes = g_replay.slots * sizeof(float);
+    if (!MemRead(g_replay.held, g_replay.savedHeld.data(), bytes) ||
+        !MemRead(g_replay.pressed, g_replay.savedPressed.data(), bytes)) {
+        InputReplayCancel("could not read native action slots");
+        return false;
+    }
+    const std::array<float, kReplaySlots> released{};
+    const auto &pressed = g_replay.tick == 0 ? segment.pressed : released;
+    const auto *held = &segment.held;
+    std::array<float, kReplaySlots> adjusted;
+    if (auto *contact = g_replay.contactStream) {
+        contact->pending_applied = 0;
+        long revision = InterlockedCompareExchange(&contact->input_sequence, 0, 0);
+        int32_t wanted = contact->for_state;
+        float steering = contact->steering;
+        float accelerator = contact->accelerator;
+        const uintptr_t mission = Rd(game::Exe().missionPtr);
+        const uintptr_t player = Rd(Rd(mission + game::kMissionGame) + game::kGamePlayer);
+        if (contact->active && revision > 0 && !(revision & 1) &&
+            revision == InterlockedCompareExchange(&contact->input_sequence, 0, 0) &&
+            wanted == contact->state_sequence && steering >= -1 && steering <= 1 &&
+            (g_replay.accelerate < 0 || (accelerator >= 0 && accelerator <= 1)) &&
+            contact->state.car == Rd(player + game::kHumanVehicle)) {
+            adjusted = segment.held;
+            adjusted[g_replay.steerLeft] = std::max(0.0f, -steering);
+            adjusted[g_replay.steerRight] = std::max(0.0f, steering);
+            adjusted[g_replay.steerLeft + 1] = adjusted[g_replay.steerRight + 1] = 0.0f;
+            if (g_replay.accelerate >= 0) {
+                adjusted[g_replay.accelerate] = accelerator;
+                adjusted[g_replay.accelerate + 1] = 0.0f;
+            }
+            held = &adjusted;
+            contact->pending_applied = 1;
+            ++g_replay.steeringUsed;
+        } else {
+            ++g_replay.steeringMissed;
+        }
+        contact->pending_steering = (*held)[g_replay.steerRight] - (*held)[g_replay.steerLeft];
+        if (g_replay.accelerate >= 0) contact->pending_accelerator = (*held)[g_replay.accelerate];
+    }
+    g_replay.applied = true;
+    if (!MemWrite(g_replay.held, held->data(), bytes) ||
+        !MemWrite(g_replay.pressed, pressed.data(), bytes)) {
+        InputReplayCancel("could not write native action slots");
+        InputReplayEnd();
+        return false;
+    }
+    return true;
+}
+
+void InputReplayEnd() {
+    if (!g_replay.applied) return;
+    g_replay.applied = g_replay.offered = false;
+    uintptr_t controls = game::Exe().controls;
+    size_t bytes = g_replay.slots * sizeof(float);
+    bool restoredHeld = Rd(controls + game::Exe().controlsHeld) == g_replay.held &&
+                        MemWrite(g_replay.held, g_replay.savedHeld.data(), bytes);
+    bool restoredPressed = Rd(controls + game::Exe().controlsPressed) == g_replay.pressed &&
+                           MemWrite(g_replay.pressed, g_replay.savedPressed.data(), bytes);
+    if (!restoredHeld || !restoredPressed) InputReplayCancel("native action layout changed during tick");
+    if (!g_replay.running) return;
+    ++g_replay.completed;
+    if (++g_replay.tick == g_replay.segments[g_replay.segment].ticks) {
+        g_replay.tick = 0;
+        if (++g_replay.segment == g_replay.segments.size()) {
+            g_replay.running = false;
+            CloseReplayContact();
+        }
+    }
+}
+
 void InputFrame() {
     if (VirtualKeys()) {
         uint8_t state[256] = {};
@@ -921,6 +1165,9 @@ bool InputMethod(const std::string &method, const std::string &paramsJson, std::
         }
         g_holds.insert(g_holds.end(), holds.begin(), holds.end());
         *reply = json{{"keys", holds.size()}, {"ms", text.size() * every}}.dump(-1, ' ', false, json::error_handler_t::replace);
+    } else if (method == "input.replay") {
+        *ok = ReplayRequest(p, reply);
+        return true;
     } else if (method == "input.seq") {
         if (!p.contains("steps") || !p["steps"].is_array() || p["steps"].empty() || p["steps"].size() > 256) {
             *reply = "steps: 1..256 of {action|key|turn, ms|frames, value, after_ms|after_frames}";

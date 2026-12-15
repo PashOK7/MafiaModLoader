@@ -384,6 +384,19 @@ impl Host {
         if ok { slot("projectile_trace", ptr::null_mut()); }
         ok
     }
+
+    /// Resolve a corpse's registered procedural hit from the winning impact callback.
+    /// `Some(None)` means another hit filter took the shot.
+    pub fn projectile_human_hit(&self, segment: &ProjectileSegment, person: Actor,
+                                shape: c_int) -> Option<Option<HumanHit>> {
+        let report = host_fn!(self, projectile_human_hit)?;
+        let mut hit = HumanHit::default();
+        match unsafe { report(self.module, segment, person.as_ptr(), shape, &mut hit) } {
+            1 => Some(Some(hit)),
+            0 => Some(None),
+            _ => None,
+        }
+    }
 }
 
 unsafe extern "C-unwind" fn on_hit<F: Fn(Actor, bool, &mut HumanHit) -> bool>(

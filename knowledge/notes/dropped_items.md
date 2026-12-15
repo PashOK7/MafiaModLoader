@@ -38,3 +38,13 @@ The model's native local bounds are at frame `+0xB0`. `C_PhThing` uses linear an
 at `+0x220/+0x22C` in 1.2 and at `+0x1E0/+0x1EC` in 1.0. The host requests the native state-1
 handoff before an external simulation writes the pickup pose. This keeps only one simulation
 active for the item while retaining the engine's save and pickup paths.
+
+`C_human::DropOutItems` sets the rigid impact group on the flying actor before GameInit.
+`C_PhThing::Update` (1.2 `0x45A7A0`, 1.0 `0x4BF260`) uses that group at actor offset
+`0x348` / `0x308` and the target's collision material to select a sound ID at
+`materials[material] + 0x130 + 4 * group`. The actor's native sound frame is at
+`0x338` / `0x2F8`. The stock lookup calls `C_sound_table::ConstructSound` at
+`0x55F820` / `0x61D5F0`, with the table at `0x646F50` / `0x6F9720`.
+The loader captures the group before retirement and uses the same lookup on
+solver impacts. Saved pickups have no flying actor and recover the original
+group from the native inventory ID.

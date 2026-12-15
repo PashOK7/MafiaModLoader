@@ -1,0 +1,282 @@
+--- a/src/d3d9/d3d9_common_texture.cpp
++++ b/src/d3d9/d3d9_common_texture.cpp
+@@ -823,11 +823,57 @@
+     AuditTransfer(true, dirtyBytes, submitted);
+   }
+ 
++  HRESULT D3D9CommonTexture::ReleaseTrialImage() {
++    if (!m_device->TextureTrialEnabled() || m_type != D3DRTYPE_TEXTURE
++     || !IsManaged() || m_desc.Usage || !m_image || m_image->info().shared
++     || m_trialNeedsRestore || IsAnySubresourceLocked())
++      return D3DERR_INVALIDCALL;
++
++    for (UINT level = 0; level < CountSubresources(); level++) {
++      if (NeedsReadback(level))
++        return D3DERR_INVALIDCALL;
++    }
++
++    if (!m_device->DrainTextureTrial(this))
++      return D3DERR_INVALIDCALL;
++
++    m_sampleView = {};
++    m_image = nullptr;
++    m_trialNeedsRestore = true;
++    SetAllNeedUpload();
++    AddDirtyBox(nullptr, 0);
++    return D3D_OK;
++  }
++
++  bool D3D9CommonTexture::RecreateTrialImage() {
++    if (m_image)
++      return true;
++
++    try {
++      m_image = CreatePrimaryImage(m_type, nullptr);
++      if (!m_image)
++        return false;
++      CreateSampleView(m_sampleLod);
++      m_device->InitializeTrialImage(m_image);
++      return true;
++    } catch (const DxvkError& error) {
++      Logger::err(error.message());
++      m_sampleView = {};
++      m_image = nullptr;
++      return false;
++    }
++  }
+ 
+   void D3D9CommonTexture::PreLoadSubresource(UINT Subresource) {
+     if (IsManaged()) {
+       auto lock = m_device->LockDevice();
+ 
++      if (unlikely(m_trialNeedsRestore)) {
++        if (m_device->UploadManagedTexture(this))
++          m_device->MarkTextureUploaded(this);
++        return;
++      }
++
+       if (NeedsUpload(Subresource) && SUCCEEDED(m_device->FlushImage(this, Subresource))) {
+         SetNeedsUpload(Subresource, false);
+ 
+@@ -839,6 +885,9 @@
+ 
+ 
+   void D3D9CommonTexture::CreateSampleView(UINT Lod) {
++    m_sampleLod = Lod;
++    if (unlikely(m_trialNeedsRestore && !m_image))
++      return;
+     // This will be a no-op for SYSTEMMEM types given we
+     // don't expose the cap to allow texturing with them.
+     if (unlikely(m_mapMode == D3D9_COMMON_TEXTURE_MAP_MODE_SYSTEMMEM))
+--- a/src/d3d9/d3d9_common_texture.h
++++ b/src/d3d9/d3d9_common_texture.h
+@@ -402,6 +402,10 @@
+ 
+     void PreLoadAll();
+     void PreLoadSubresource(UINT Subresource);
++    HRESULT ReleaseTrialImage();
++    bool RecreateTrialImage();
++    bool TrialNeedsRestore() const { return m_trialNeedsRestore; }
++    void FinishTrialRestore() { m_trialNeedsRestore = false; }
+ 
+     void AddDirtyBox(CONST D3DBOX* pDirtyBox, uint32_t layer) {
+       if (pDirtyBox) {
+@@ -493,6 +497,7 @@
+     void CreateBuffer(bool Initialize, uint32_t Size);
+ 
+     ID3D9VkInteropTexture* GetVkInterop() { return &m_d3d9Interop; }
++    IMmlD3D9TextureTrial* GetTrialInterop() { return &m_d3d9Interop; }
+ 
+     uint64_t AuditSample(uint64_t frame, bool perFrame);
+     VkDeviceSize AuditDirtyBytes() const;
+@@ -531,6 +536,8 @@
+     bool                          m_transitionedToHazardLayout = false;
+ 
+     D3D9ColorView                 m_sampleView;
++    UINT                          m_sampleLod = 0;
++    bool                          m_trialNeedsRestore = false;
+ 
+     D3D9SubresourceBitset         m_locked = { };
+ 
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -86,6 +86,7 @@
+     , m_stagingBuffer      ( dxvkDevice, StagingBufferSize )
+     , m_textureAuditFrames ( env::getEnvVar("MML_DXVK_TEXTURE_FRAMES") == "1" )
+     , m_textureAudit       ( m_textureAuditFrames || env::getEnvVar("MML_DXVK_TEXTURE_AUDIT") == "1" )
++    , m_textureTrial       ( env::getEnvVar("MML_DXVK_TEXTURE_TRIAL") == "1" )
+     , m_memoryTrace        ( env::getEnvVar("MML_DXVK_MEMORY_TRACE") == "1" )
+     , m_stagingBufferFence ( new sync::Fence() )
+     , m_multithread        ( BehaviorFlags & D3DCREATE_MULTITHREADED )
+@@ -4730,6 +4731,10 @@
+ 
+     auto oldTexture = GetCommonTexture(m_state.textures[StateSampler]);
+     auto newTexture = GetCommonTexture(pTexture);
++    if (unlikely(newTexture && newTexture->TrialNeedsRestore())) {
++      if (!UploadManagedTexture(newTexture))
++        return D3DERR_OUTOFVIDEOMEMORY;
++    }
+ 
+     // We need to check our ops and disable respective stages.
+     // Given we have transition from a null resource to
+@@ -6660,7 +6665,41 @@
+   }
+ 
+ 
++  bool D3D9DeviceEx::DrainTextureTrial(D3D9CommonTexture* texture) {
++    if (ShouldRecord())
++      return false;
++    for (uint32_t slot : bit::BitMask(m_textureSlotTracking.bound)) {
++      if (GetCommonTexture(m_state.textures[slot]) == texture)
++        return false;
++    }
++
++    // Drop stale views of unbound textures on the CS thread before draining.
++    const uint32_t stale = m_textureSlotTracking.textureDirty & ~m_textureSlotTracking.bound;
++    if (stale)
++      UndirtyTextures(stale);
++    ExecuteFlush(false);
++    SynchronizeCsThread(DxvkCsThread::SynchronizeAll);
++    m_dxvkDevice->waitForIdle();
++    return true;
++  }
++
++  void D3D9DeviceEx::InitializeTrialImage(const Rc<DxvkImage>& image) {
++    EmitCs([image] (DxvkContext* context) {
++      context->initImage(image, VK_IMAGE_LAYOUT_UNDEFINED);
++    });
++  }
++
++  uint64_t D3D9DeviceEx::GetTrialMemoryUsed() {
++    const auto heaps = m_dxvkDevice->adapter()->getMemoryHeapInfo();
++    uint64_t bytes = 0;
++    for (uint32_t i = 0; i < heaps.heapCount; i++)
++      bytes += m_dxvkDevice->getMemoryStats(i).memoryUsed;
++    return bytes;
++  }
++
+   bool D3D9DeviceEx::UploadManagedTexture(D3D9CommonTexture* pResource) {
++    if (unlikely(pResource->TrialNeedsRestore()) && !pResource->RecreateTrialImage())
++      return false;
+     for (uint32_t subresource = 0; subresource < pResource->CountSubresources(); subresource++) {
+       if (!pResource->NeedsUpload(subresource))
+         continue;
+@@ -6672,6 +6711,7 @@
+     }
+ 
+     pResource->ClearDirtyBoxes();
++    pResource->FinishTrialRestore();
+     return true;
+   }
+ 
+--- a/src/d3d9/d3d9_device.h
++++ b/src/d3d9/d3d9_device.h
+@@ -945,6 +945,10 @@
+     bool UploadManagedTexture(D3D9CommonTexture* pResource);
+ 
+     bool TextureAuditEnabled() const { return m_textureAudit; }
++    bool TextureTrialEnabled() const { return m_textureTrial; }
++    bool DrainTextureTrial(D3D9CommonTexture* texture);
++    void InitializeTrialImage(const Rc<DxvkImage>& image);
++    uint64_t GetTrialMemoryUsed();
+ 
+     void TraceMemory(const char* site, bool force = false);
+ 
+@@ -1618,6 +1622,7 @@
+     DxvkStagingBuffer               m_stagingBuffer;
+     const bool                      m_textureAuditFrames;
+     const bool                      m_textureAudit;
++    const bool                      m_textureTrial;
+     uint64_t                        m_textureAuditFrame = 0;
+     std::vector<uint64_t>           m_frameTextures;
+     const bool                      m_memoryTrace;
+--- a/src/d3d9/d3d9_interfaces.h
++++ b/src/d3d9/d3d9_interfaces.h
+@@ -97,6 +97,13 @@
+           VkImage*              pHandle,
+           VkImageLayout*        pLayout,
+           VkImageCreateInfo*    pInfo) = 0;
++};
++
++// Explicit test only. The caller owns an isolated managed texture.
++MIDL_INTERFACE("b70b91fc-1b8c-4980-9da2-b184fcb5205b")
++IMmlD3D9TextureTrial : public IUnknown {
++  virtual HRESULT STDMETHODCALLTYPE ReleaseImage() = 0;
++  virtual HRESULT STDMETHODCALLTYPE GetImageState(UINT64* imageBytes, UINT64* usedBytes, BOOL* needsRestore) = 0;
+ };
+ 
+ 
+@@ -298,6 +305,7 @@
+ __CRT_UUID_DECL(ID3D9VkInteropInterface,   0x3461a81b,0xce41,0x485b,0xb6,0xb5,0xfc,0xf0,0x8b,0xa6,0xa6,0xbd);
+ __CRT_UUID_DECL(ID3D9VkInteropInterface1,  0xd6589ed4,0x7a37,0x4096,0xba,0xc2,0x22,0x3b,0x25,0xae,0x31,0xd2);
+ __CRT_UUID_DECL(ID3D9VkInteropTexture,     0xd56344f5,0x8d35,0x46fd,0x80,0x6d,0x94,0xc3,0x51,0xb4,0x72,0xc1);
++__CRT_UUID_DECL(IMmlD3D9TextureTrial,     0xb70b91fc,0x1b8c,0x4980,0x9d,0xa2,0xb1,0x84,0xfc,0xb5,0x20,0x5b);
+ __CRT_UUID_DECL(ID3D9VkInteropDevice,      0x2eaa4b89,0x0107,0x4bdb,0x87,0xf7,0x0f,0x54,0x1c,0x49,0x3c,0xe0);
+ __CRT_UUID_DECL(ID3D9VkExtSwapchain,       0x13776e93,0x4aa9,0x430a,0xa4,0xec,0xfe,0x9e,0x28,0x11,0x81,0xd5);
+ __CRT_UUID_DECL(ID3D9VkExtInterface,       0x65b55086,0xe3e3,0x4c3e,0xb3,0xa0,0x86,0x81,0x5c,0xce,0x2c,0x4c);
+--- a/src/d3d9/d3d9_interop.cpp
++++ b/src/d3d9/d3d9_interop.cpp
+@@ -101,6 +101,26 @@
+           REFIID                riid,
+           void**                ppvObject) {
+     return m_interface->QueryInterface(riid, ppvObject);
++  }
++
++  HRESULT STDMETHODCALLTYPE D3D9VkInteropTexture::ReleaseImage() {
++    auto lock = m_texture->Device()->LockDevice();
++    return m_texture->ReleaseTrialImage();
++  }
++
++  HRESULT STDMETHODCALLTYPE D3D9VkInteropTexture::GetImageState(
++          UINT64*               imageBytes,
++          UINT64*               usedBytes,
++          BOOL*                 needsRestore) {
++    if (!imageBytes || !usedBytes || !needsRestore)
++      return E_POINTER;
++
++    auto lock = m_texture->Device()->LockDevice();
++    const auto& image = m_texture->GetImage();
++    *imageBytes = image ? image->getMemoryInfo().size : 0;
++    *usedBytes = m_texture->Device()->GetTrialMemoryUsed();
++    *needsRestore = m_texture->TrialNeedsRestore();
++    return D3D_OK;
+   }
+ 
+   HRESULT STDMETHODCALLTYPE D3D9VkInteropTexture::GetVulkanImageInfo(
+--- a/src/d3d9/d3d9_interop.h
++++ b/src/d3d9/d3d9_interop.h
+@@ -51,7 +51,7 @@
+ 
+   };
+ 
+-  class D3D9VkInteropTexture final : public ID3D9VkInteropTexture {
++  class D3D9VkInteropTexture final : public ID3D9VkInteropTexture, public IMmlD3D9TextureTrial {
+ 
+   public:
+ 
+@@ -73,6 +73,9 @@
+             VkImage*              pHandle,
+             VkImageLayout*        pLayout,
+             VkImageCreateInfo*    pInfo);
++
++    HRESULT STDMETHODCALLTYPE ReleaseImage() final;
++    HRESULT STDMETHODCALLTYPE GetImageState(UINT64* imageBytes, UINT64* usedBytes, BOOL* needsRestore) final;
+ 
+     D3D9CommonTexture* GetCommonTexture() { return m_texture; }
+ 
+--- a/src/d3d9/d3d9_texture.cpp
++++ b/src/d3d9/d3d9_texture.cpp
+@@ -35,6 +35,13 @@
+ 
+     if (riid == __uuidof(ID3D9VkInteropTexture)) {
+       *ppvObject = ref(m_texture.GetVkInterop());
++      return S_OK;
++    }
++
++    if (riid == __uuidof(IMmlD3D9TextureTrial)) {
++      if (!m_texture.Device()->TextureTrialEnabled())
++        return E_NOINTERFACE;
++      *ppvObject = ref(m_texture.GetTrialInterop());
+       return S_OK;
+     }
+ 

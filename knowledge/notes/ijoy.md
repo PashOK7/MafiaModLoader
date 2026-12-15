@@ -86,3 +86,27 @@ on a Windows pool worker. The game thread consumes the latest current snapshot b
 running its controls. An explicit rescan still returns synchronously, and game-owned
 IJoy objects are only read, created and reacquired on the game thread.
 [Timing and replay](../../docs/JOURNAL.md#2026-12-06--frame-time-with-ragdoll-unloaded).
+
+## Vehicle feedback manager
+
+| Native location | 1.2 | 1.0 |
+|---|---|---|
+| Vehicle update gates | 0x4201D4 | 0x467294 |
+| Five consecutive effect IDs | 0x6322B8 | 0x64B73C |
+| Manager | 0x647B28 | 0x6F91E0 |
+| Start, Stop (thiscall, one ID) | 0x444D20, 0x445080 | 0x5AED80, 0x5AF0E0 |
+| Five Stop calls begin | 0x420C85 | 0x4679A3 |
+| Effect ID field | +0x30 | +0x2C |
+| Car enable and direct steering bytes | +0x215C, +0x518 | +0x209C, +0x594 |
+
+Use the manager's idle and active pointer ranges at +4 and +0x14 to identify
+created and running slots. IDs belong to the current manager. Read them
+again after device or car changes. The stock update checks the spring ID,
+driver seat and steering state. The startup path examines steering bindings
+1 and 38. Match each IJoy record to the game's joystick vector for its index.
+The base's linked-list order alone does not establish a binding.
+
+The SDK suppression owner intercepts only Start for those IDs on that manager
+and uses its Stop for active slots. It never writes the ID array, controller
+bindings or input flags. DirectInput enumeration reports driver capabilities.
+Actual output, device loss and resumption still need a connected wheel.

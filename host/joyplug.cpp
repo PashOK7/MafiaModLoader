@@ -38,6 +38,7 @@
 #include <vector>
 #include "json.hpp"
 #include "mml/game/game_build.h"
+#include "mml/game/game.h"
 
 using json = nlohmann::json;
 
@@ -83,6 +84,7 @@ struct Dev {
     GUID guid{};
     std::string name, product;
     uintptr_t record = 0, joy = 0;   // the base's (opened ones only)
+    int index = -1;
 };
 
 // ---- DirectInput's attached game controllers, enumerated as IJoy does (DIDEVTYPE_JOYSTICK, attached only)
@@ -129,7 +131,11 @@ std::vector<Dev> Opened() {
         d.name = AcpToUtf8(name);
         d.product = AcpToUtf8(product);
         for (uint32_t j = begin; begin && j < end; j += 4)
-            if (Rd(Rd(j) + kJoyRecord) == rec) d.joy = Rd(j);
+            if (Rd(Rd(j) + kJoyRecord) == rec) {
+                d.joy = Rd(j);
+                d.index = static_cast<int>((j - begin) / 4);
+                break;
+            }
         out.push_back(d);
     }
     return out;
@@ -304,23 +310,112 @@ DWORD WINAPI PollThread(LPVOID) {
     }
 }
 
+using StartEffectFn = char(__fastcall *)(uintptr_t, void *, int);
+using StopEffectFn = void(__thiscall *)(uintptr_t, int);
+StartEffectFn originalStart;
+MmlMod *muteOwner;
+uint32_t blockedStarts;
+
+int EffectSlot(int id) {
+    if (id < 0) return -1;
+    const auto *ids = reinterpret_cast<const int *>(game::Exe().ffbEffects);
+    for (int i = 0; i < 5; ++i)
+        if (ids[i] == id) return i;
+    return -1;
+}
+
+char __fastcall StartEffect(uintptr_t manager, void *edx, int id) {
+    if (muteOwner && manager == game::Exe().ffbManager && EffectSlot(id) >= 0) {
+        ++blockedStarts;
+        return 0;
+    }
+    return originalStart(manager, edx, id);
+}
+
+uint32_t EffectMask(uintptr_t list) {
+    const auto &e = game::Exe();
+    const uintptr_t first = Rd(list), end = Rd(list + 4);
+    if (!first || end < first || end - first > 4096) return 0;
+    uint32_t mask = 0;
+    for (uintptr_t it = first; it < end; it += 4) {
+        const uintptr_t effect = Rd(it);
+        if (!effect) continue;
+        const int slot = EffectSlot(static_cast<int>(Rd(effect + e.ffbEffectId)));
+        if (slot >= 0) mask |= 1u << slot;
+    }
+    return mask;
+}
+
+int BoundJoystick(unsigned slot) {
+    const auto &e = game::Exe();
+    const uintptr_t first = Rd(e.controls + e.controlsBind), end = Rd(e.controls + e.controlsBind + 4);
+    if (!first || end < first || slot >= (end - first) / 12) return -1;
+    const uintptr_t binding = first + slot * 12;
+    return (Rd(binding + 4) & 0xFFFF) == 3 ? static_cast<int>(Rd(binding + 8)) : -1;
+}
+
+BOOL CALLBACK CollectEffect(const DIEFFECTINFOA *info, void *context) {
+    const GUID *const types[] = {&GUID_ConstantForce, &GUID_RampForce, &GUID_Square, &GUID_Sine, &GUID_Triangle,
+                                 &GUID_SawtoothUp, &GUID_SawtoothDown, &GUID_Spring, &GUID_Damper,
+                                 &GUID_Inertia, &GUID_Friction};
+    for (unsigned i = 0; i < ARRAYSIZE(types); ++i)
+        if (IsEqualGUID(info->guid, *types[i])) *static_cast<uint32_t *>(context) |= 1u << i;
+    return DIENUM_CONTINUE;
+}
+
+bool DeviceCaps(uintptr_t joy, MmlFfbDevice *out) {
+    auto *device = reinterpret_cast<IDirectInputDevice7A *>(Rd(joy + kJoyDevice));
+    if (!device) return false;
+    __try {
+        DIDEVCAPS caps{};
+        caps.dwSize = sizeof caps;
+        out->capabilities_result = device->GetCapabilities(&caps);
+        out->capable = SUCCEEDED(out->capabilities_result) && (caps.dwFlags & DIDC_FORCEFEEDBACK);
+        out->enumeration_result = out->capable ? device->EnumEffects(CollectEffect, &out->effects, DIEFT_ALL) : S_FALSE;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
 json State() {
     std::vector<Dev> att;
     std::string err;
     bool ok = Attached(&att, &err);
     json opened = json::array(), attached = json::array();
-    int i = 0;
     for (const Dev &d : Opened()) {
         uint8_t acq = 0;
         if (d.joy) MemRead(d.joy + kJoyAcquired, &acq, 1);
-        opened.push_back({{"index", i++}, {"name", d.name}, {"product", d.product}, {"guid", GuidText(d.guid)},
+        opened.push_back({{"index", d.index}, {"name", d.name}, {"product", d.product}, {"guid", GuidText(d.guid)},
                           {"ijoy", d.joy != 0}, {"acquires", acq != 0}});
+        MmlFfbDevice device{sizeof device};
+        if (d.joy && DeviceCaps(d.joy, &device)) {
+            opened.back()["ffb"] = {{"capable", device.capable != 0}, {"effects", device.effects},
+                                    {"caps_hr", device.capabilities_result}, {"enum_hr", device.enumeration_result}};
+        }
     }
     for (const Dev &d : att) attached.push_back({{"name", d.name}, {"product", d.product}, {"guid", GuidText(d.guid)}});
     json out = {{"hotplug", g_on}, {"watch", g_watch}, {"events", g_events.load()}, {"checks", g_checks},
                 {"reopens", g_reopens}, {"opened", opened}, {"attached", ok ? attached : json()}, {"last", g_last}};
     if (!g_watchWhy.empty()) out["watch_why"] = g_watchWhy;
     if (!ok) out["attached_error"] = err;
+    MmlFfbState state{sizeof state};
+    if (FfbState(nullptr, &state)) {
+        json reasons = json::array();
+        if (state.muted) reasons.push_back("muted_by_mod");
+        if (!state.has_car) reasons.push_back("no_vehicle");
+        else {
+            if (!state.driver_present) reasons.push_back("empty_driver_seat");
+            if (!state.vehicle_enabled) reasons.push_back("vehicle_disabled");
+            if (!state.direct_steering) reasons.push_back("direct_steering_off");
+        }
+        if (!(state.created & 2)) reasons.push_back("spring_unavailable");
+        if (state.steering_device[0] < 0 && state.steering_device[1] < 0) reasons.push_back("no_bound_joystick");
+        out["ffb"] = {{"muted", state.muted != 0}, {"owner", muteOwner ? ModIdOf(muteOwner) : ""},
+                      {"inactive_reasons", reasons},
+                      {"created", state.created}, {"active", state.active}, {"blocked_starts", state.blocked_starts},
+                      {"bindings", {state.steering_device[0], state.steering_device[1]}}, {"car", state.has_car != 0},
+                      {"driver", state.driver_present != 0}, {"vehicle_enabled", state.vehicle_enabled != 0},
+                      {"direct_steering", state.direct_steering != 0}};
+    }
     return out;
 }
 
@@ -351,6 +446,76 @@ void Watch() {
 }
 
 } // namespace
+
+int FfbMute(MmlMod *mod, bool enabled) {
+    if (GetCurrentThreadId() != MainThread() || !mod) return 0;
+    if (!enabled) {
+        if (muteOwner == mod) muteOwner = nullptr;
+        return 1;
+    }
+    if (muteOwner) return muteOwner == mod;
+    if (!Known()) return 0;
+    const auto &e = game::Exe();
+    if (!e.ffbStart || !e.ffbStop || !e.ffbEffects || !e.ffbManager) return 0;
+    if (!originalStart) {
+        std::string error;
+        if (!HookAdd(nullptr, e.ffbStart, reinterpret_cast<void *>(&StartEffect),
+                     reinterpret_cast<void **>(&originalStart), &error)) {
+            HWARN("vehicle FFB: %s", error.c_str());
+            return 0;
+        }
+    }
+    const uint32_t active = EffectMask(e.ffbManager + 0x14);
+    muteOwner = mod;
+    for (int i = 0; i < 5; ++i) {
+        if (active & (1u << i))
+            reinterpret_cast<StopEffectFn>(e.ffbStop)(e.ffbManager, static_cast<int>(Rd(e.ffbEffects + i * 4)));
+    }
+    if (EffectMask(e.ffbManager + 0x14)) {
+        muteOwner = nullptr;
+        return 0;
+    }
+    return 1;
+}
+
+int FfbState(MmlMod *mod, MmlFfbState *out) {
+    if (GetCurrentThreadId() != MainThread() || !Known() || !out || out->size < sizeof *out) return 0;
+    const auto &e = game::Exe();
+    if (!e.ffbEffects || !e.ffbManager) return 0;
+    MmlFfbState state{sizeof state};
+    state.muted = muteOwner != nullptr;
+    state.owned = mod && muteOwner == mod;
+    state.active = EffectMask(e.ffbManager + 0x14);
+    state.created = state.active | EffectMask(e.ffbManager + 4);
+    state.blocked_starts = blockedStarts;
+    state.steering_device[0] = BoundJoystick(1);
+    state.steering_device[1] = BoundJoystick(38);
+    if (void *car = game::PlayerCar()) {
+        state.has_car = 1;
+        const auto seats = game::at<uintptr_t>(car, e.carSeatSlots);
+        const auto end = game::at<uintptr_t>(car, e.carSeatSlots + 4);
+        state.driver_present = seats && end >= seats + 0xA0 && Rd(seats + 0x10);
+        state.vehicle_enabled = game::at<uint8_t>(car, e.carFfbEnabled) != 0;
+        state.direct_steering = game::at<uint8_t>(car, e.carDirectSteering) != 0;
+    }
+    *out = state;
+    return 1;
+}
+
+int FfbDevice(int index, MmlFfbDevice *out) {
+    if (GetCurrentThreadId() != MainThread() || !Known() || !out || out->size < sizeof *out || index < 0) return 0;
+    for (const Dev &d : Opened()) {
+        if (d.index != index || !d.joy) continue;
+        MmlFfbDevice result{sizeof result};
+        if (!DeviceCaps(d.joy, &result)) return 0;
+        result.acquire_requested = (Rd(d.joy + kJoyAcquired) & 0xFF) != 0;
+        snprintf(result.guid, sizeof result.guid, "%s", GuidText(d.guid).c_str());
+        snprintf(result.product, sizeof result.product, "%s", d.product.c_str());
+        *out = result;
+        return 1;
+    }
+    return 0;
+}
 
 void JoyBeforeControls() {
     static bool started;   // (the game thread's; a plain bool, no initializer to run)

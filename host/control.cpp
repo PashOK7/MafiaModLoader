@@ -512,6 +512,28 @@ int CarDynamics(void *car, MmlCarDynamics *state) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
+// Restored wheels can retain a valid grip row and load with an invalid
+// surface cache (0 "Neplatny" or -1). Use the row selected by Move then.
+int WheelGroundMaterial(void *wheel) {
+    if (!wheel || !game::g_exe) return -1;
+    __try {
+        const auto flags = game::at<uint32_t>(wheel, game::kWheelFlags);
+        if (!(flags & game::kWheelOnGround) || (flags & MML_TIRE_DETACHED)) return -1;
+        const int material = game::at<int>(wheel, 0xB4);
+        if (material > 0 && material <= 255) return material;
+        const int type = game::at<int>(wheel, 0xAC), row = game::at<int>(wheel, 0xB0);
+        if (type <= 0 || row < 0 || !E().tyreTypes) return -1;
+        const auto *types = reinterpret_cast<const uintptr_t *>(E().tyreTypes);
+        if (!types[0] || types[1] < types[0] || static_cast<unsigned>(type) >= (types[1] - types[0]) / 40)
+            return -1;
+        const auto *rows = *reinterpret_cast<const uintptr_t *const *>(types[0] + 40u * type + 0x24);
+        if (!rows || !rows[1] || rows[2] < rows[1] || static_cast<unsigned>(row) >= (rows[2] - rows[1]) / 92)
+            return -1;
+        const unsigned id = *reinterpret_cast<const unsigned *>(rows[1] + 92u * row);
+        return id > 0 && id <= 255 ? static_cast<int>(id) : -1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
 int CarWheelContact(void *car, int wheel, MmlWheelContact *out) {
     if (GetCurrentThreadId() != MainThread() || !game::g_exe || !car || wheel < 0 || !out) return 0;
     __try {
@@ -530,8 +552,7 @@ int CarWheelContact(void *car, int wheel, MmlWheelContact *out) {
         if ((flags & game::kWheelOnGround) && !(sample.flags & MML_WHEEL_DETACHED)) {
             // S_wheel fields shared by both retail solvers (knowledge/notes/vehicle_physics.md).
             sample.flags |= MML_WHEEL_GROUNDED;
-            const auto material = game::at<uint32_t>(native, 0xB4);
-            if (material <= 255) sample.material = static_cast<int>(material);
+            sample.material = WheelGroundMaterial(native);
             sample.point = game::at<MmlVec3>(native, 0x28);
             sample.normal = game::at<MmlVec3>(native, 0x40);
             sample.velocity = game::at<MmlVec3>(native, 0x4C);

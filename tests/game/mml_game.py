@@ -76,10 +76,11 @@ def dist(a, b):
 
 
 class Game:
-    """One lab's game, every tool call aimed at it (`game`: its build)."""
+    """One lab's game, with a build for native layouts and a target for tool calls."""
 
-    def __init__(self, build, profile=None):
+    def __init__(self, build, profile=None, *, target=None):
         self.build = build
+        self.target = build if target is None else target
         self.profile = profile
         self.c = Client()
         self.fails = []
@@ -91,7 +92,7 @@ class Game:
     # ---- the tools
     def tool(self, name, **args):
         args = {k: v for k, v in args.items() if v is not None}
-        args['game'] = self.build
+        args['game'] = self.target
         ok, text = self.c.tool(name, args)
         if not ok:
             raise ToolError(text)

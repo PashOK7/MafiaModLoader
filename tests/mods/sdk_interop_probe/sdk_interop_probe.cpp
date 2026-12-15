@@ -106,6 +106,119 @@ int Wheels(const char *args, MmlReply *reply, void *) {
     }
     return Reply(reply, {{"ok",true},{"velocity",Vec(body.velocity)},{"wheels",wheels}});
 }
+struct DriveProbe {
+    unsigned steps, inTick, maxSteps, contacts, invalid, airborne, grounded, bypassed, legacy;
+    float peakForce, maxDt, peakImpact;
+    const char *failure;
+    float badDt;
+    unsigned badStep, badWheel;
+    MmlWheelTelemetry bad;
+    void *car;
+    MmlVehicleTelemetry last;
+};
+DriveProbe drive{};
+bool stepsOn, contactsOn, ticksOn, crashOn;
+
+void ObserveDrive(const MmlEvent *ev, void *) {
+    if (ev->type == MML_EVENT_MISSION_TICK) {
+        drive.maxSteps = std::max(drive.maxSteps, drive.inTick);
+        drive.inTick = 0;
+        return;
+    }
+    if (ev->type == MML_EVENT_CAR_CRASH) {
+        if (ev->actor == drive.car) ++drive.legacy;
+        return;
+    }
+    if (ev->type == MML_EVENT_VEHICLE_CONTACT) {
+        ++drive.contacts;
+        drive.peakImpact = std::max(drive.peakImpact, ev->crash->speed);
+        return;
+    }
+    const auto &s = *ev->telemetry;
+    auto invalid = [&](const char *why, unsigned index = MML_TELEMETRY_WHEELS) {
+        if (drive.invalid++) return;
+        drive.failure = why;
+        drive.badDt = s.dt;
+        drive.badStep = drive.steps;
+        drive.badWheel = index;
+        if (index < MML_TELEMETRY_WHEELS) drive.bad = s.wheels[index];
+    };
+    if (!ev->actor || s.sequence <= drive.last.sequence || s.dt != ev->dt || !(s.dt > 0) || !(s.mass > 0) ||
+        !s.wheel_count || s.wheel_count > MML_TELEMETRY_WHEELS || !s.timestamp_qpc ||
+        s.timestamp_qpc < drive.last.timestamp_qpc) {
+        invalid("header");
+        return;
+    }
+    drive.last = s;
+    drive.car = ev->actor;
+    drive.maxDt = std::max(drive.maxDt, s.dt);
+    ++drive.steps;
+    ++drive.inTick;
+    for (unsigned i = 0; i < s.wheel_count; ++i) {
+        const auto &wheel = s.wheels[i];
+        const auto &c = wheel.contact;
+        const auto f = c.tire_force;
+        const float force = std::sqrt(f.x*f.x + f.y*f.y + f.z*f.z);
+        if (!(c.flags & MML_WHEEL_GROUNDED)) {
+            ++drive.airborne;
+            if (force != 0 || c.material != -1 || c.suspension_force || c.slip_sine ||
+                wheel.longitudinal_limit || wheel.lateral_limit || wheel.slip_valid) invalid("unsupported", i);
+            continue;
+        }
+        ++drive.grounded;
+        if ((wheel.input_flags & MML_TIRE_HANDBRAKE) && s.handbrake_force >= 0.001f) {
+            ++drive.bypassed;
+            if (wheel.slip_valid || c.slip_sine) invalid("handbrake", i);
+        } else if (!wheel.slip_valid || !std::isfinite(c.slip_sine)) invalid("slip", i);
+        const float normalForce = f.x*c.normal.x + f.y*c.normal.y + f.z*c.normal.z;
+        if (!std::isfinite(force) || !(wheel.input_flags & MML_TIRE_GROUNDED) || c.material <= 0)
+            invalid("grounded", i);
+        if (std::abs(normalForce) > 0.01f * force + 1.f) invalid("normal", i);
+        drive.peakForce = std::max(drive.peakForce, force);
+    }
+}
+
+int Telemetry(const char *args, MmlReply *reply, void *) {
+    if (!MML_HAS(H, ffb_device)) return 1;
+    const auto p = json::parse(args);
+    if (p.value("start", false)) {
+        if (!stepsOn) stepsOn = H->subscribe(M, MML_EVENT_VEHICLE_PHYSICS_STEP, ObserveDrive, nullptr);
+        if (!contactsOn) contactsOn = H->subscribe(M, MML_EVENT_VEHICLE_CONTACT, ObserveDrive, nullptr);
+        if (!ticksOn) ticksOn = H->subscribe(M, MML_EVENT_MISSION_TICK, ObserveDrive, nullptr);
+        if (!crashOn) crashOn = H->subscribe(M, MML_EVENT_CAR_CRASH, ObserveDrive, nullptr);
+    }
+    if (p.value("reset", false)) drive = {};
+    if (p.contains("mute") && !H->ffb_mute(M, p.at("mute").get<bool>())) return 1;
+    if (p.contains("threshold") && !H->vehicle_contact_threshold(M, p.at("threshold").get<float>())) return 1;
+    MmlFfbState ffb{sizeof ffb};
+    MmlFfbDevice device{sizeof device};
+    if (!H->ffb_state(M, &ffb)) return 1;
+    const bool rejects = !H->vehicle_contact_threshold(M, -1) &&
+        !H->vehicle_contact_threshold(M, std::numeric_limits<float>::quiet_NaN()) && !H->ffb_device(M, -1, &device);
+    json wheels = json::array();
+    for (unsigned i = 0; i < drive.last.wheel_count; ++i) {
+        const auto &w = drive.last.wheels[i];
+        wheels.push_back({{"mount",Vec(w.mount)}, {"flags",w.flags}, {"radius",w.radius},
+                          {"material",w.contact.material}, {"load",w.contact.suspension_force}});
+    }
+    json failure;
+    if (drive.failure) {
+        const auto &w = drive.bad;
+        failure = {{"why",drive.failure},{"step",drive.badStep},{"dt",drive.badDt},{"wheel",drive.badWheel},
+                   {"flags",w.input_flags},{"material",w.contact.material},{"normal",Vec(w.contact.normal)},
+                   {"force",Vec(w.contact.tire_force)},{"velocity",Vec(w.contact.velocity)},
+                   {"rolling",Vec(w.contact.rolling)},{"load",w.contact.suspension_force},{"slip",w.contact.slip_sine}};
+    }
+    return Reply(reply, {{"subscribed",stepsOn && contactsOn && ticksOn && crashOn}, {"rejects",rejects},
+        {"failure",failure},
+        {"steps",drive.steps}, {"max_steps",drive.maxSteps}, {"max_dt",drive.maxDt}, {"invalid",drive.invalid},
+        {"peak_force",drive.peakForce}, {"grounded",drive.grounded}, {"airborne",drive.airborne},
+        {"contacts",drive.contacts}, {"impact",drive.peakImpact}, {"wheels",wheels},
+        {"bypassed",drive.bypassed}, {"legacy",drive.legacy},
+        {"mass",drive.last.mass}, {"gear",drive.last.effective_gear}, {"ratio",drive.last.ratio},
+        {"owned",ffb.owned}, {"muted",ffb.muted}, {"driver",ffb.driver_present}});
+}
+
 int Grip(const char *args, MmlReply *reply, void *) {
     const auto p = json::parse(args);
     MmlRagdollGrip sample{};
@@ -202,6 +315,7 @@ MML_EXPORT int mml_mod_load(const MmlHost *h, MmlMod *m) {
     H->command(M,"camera","Test native input from a selected camera provider",Camera,nullptr);
     H->command(M,"stereo","Observe both scene views in one submission",Stereo,nullptr);
     H->command(M,"wheels","Read SDK wheel contacts",Wheels,nullptr);
+    H->command(M,"telemetry","Observe native substeps, contacts and FFB arbitration",Telemetry,nullptr);
     H->command(M,"grip","Call the ragdoll grip service",Grip,nullptr);
     H->command(M,"fault","Exercise the cleanup of a faulted grip client",Fault,nullptr);
     H->command(M,"dropped_item","Drive a dropped item through the public controller API",DroppedItem,nullptr);

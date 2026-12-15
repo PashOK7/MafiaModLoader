@@ -12,6 +12,16 @@ def test_lying_spine_limits(g):
         g.sleep(250)
         g.call('ragdoll.start',actor=actor)
         g.sleep(1200)
+        # A cold street can leave the body held in its animation pose.
+        # A held body can overlap the ground with zero velocity. Use the
+        # reported sleep state, which excludes bodies waiting for scenery.
+        for _ in range(22):
+            body = next(b for b in g.call('ragdoll.state')['ragdolls'] if b['actor'] == actor)
+            if body['sleeping']:
+                break
+            g.sleep(250)
+        else:
+            raise AssertionError(f'lying variant {variant} did not settle on the ground: {body}')
         report=g.call('ragdoll.inspect',actor=actor)
         pts=json.loads(report.splitlines()[0])['init']
         g.check('ragdoll really captured an already lying native pose',
@@ -55,3 +65,25 @@ def test_model_rest_anatomy(g):
             for side in ('r','l'):
                 alignment=dot(bones[side+'_arm']['y_axis'],bones[side+'_elbow']['y_axis'])
                 g.check(model+variant+': '+side+' elbow bending axis is aligned, not flipped',alignment>.85,alignment)
+
+
+def test_officer_forearm_contacts(g):
+    """A crossed death pose must leave nonadjacent forearm contacts enabled."""
+    mod = next((mod for mod in g.call('mods.list') if mod['id'] == 'ragdoll'), None)
+    if not mod or not mod['loaded']:
+        g.call('mod.load', id='ragdoll')
+        g.later('mod.unload', id='ragdoll')
+    for index, variant in enumerate(('A', 'B')):
+        officer = g.spawn_human('pol11', [-1981, -4.7, 25 + index * 6])
+        g.call('human.anim', actor=officer, play='smrt pad end ' + variant)
+        g.sleep(250)
+        g.call('human.hit', actor=officer, type=0, dir=[0, 0, 0], damage=1000)
+        g.sleep(400)
+        report = g.call('ragdoll.inspect', actor=officer)
+        exclusions = report.partition('self-contact exclusions:')[2].partition('  joints:')[0]
+        trunk = {'pelvis', 'abdomen', 'chestlow', 'chest'}
+        forearms = {'l_forearm', 'r_forearm'}
+        blocked = [line.strip() for line in exclusions.splitlines()
+                   if ' / ' in line and (parts := set(line.strip().split(' / '))) & trunk and parts & forearms]
+        g.check(f'officer {variant}: neither forearm loses contact with the torso on adoption',
+                'self-contact exclusions:' in report and not blocked, blocked)

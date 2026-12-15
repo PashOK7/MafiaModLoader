@@ -71,13 +71,20 @@ ConsoleGamma (its darker "Xbox 360" curve: the game's own look stays)
 and SMAA (DLSS smooths the edges itself).
 
 This archive includes DXVK's d3d9.dll (the game's Direct3D 9 on Vulkan)
-and dxvk.conf (textures filtered anisotropically, 16x: sharp at a
-grazing angle): with it the game and DLSS hand each frame over on the
-graphics card and the game never waits for it. Keep both. If you have
-DXVK already, keep yours (2.1 or newer) or take this one; dxgi.dll and
-d3d11.dll of DXVK may stay too.
+and dxvk.conf (16x anisotropic filtering). DXVK lets the game and DLSS
+hand frames over on the graphics card. Use the included d3d9.dll to get
+the allocation recovery for the crash seen in You Lucky Bastard.
+Existing DXVK dxgi.dll and d3d11.dll files can stay in place.
 ReShade 6.8 on top of DXVK (Vulkan) with its effects runs with the mod
 (tested on an RTX 3070, the mod's frame path without DLSS 5 itself).
+
+Options > Mods > Rendering (loader) > DXVK memory has a Texture disk
+cache switch, off by default. Restart the game to apply it. The DXVK
+included here can store CPU copies of managed 2D textures in temporary
+files under mml\texture-cache. This reduces system memory commit for
+large texture packs. The files take disk space while the game runs, and
+loading may take longer. The game releases the files on exit. The
+option is independent of the selected upscaler and Frame Generation.
 
 With a texture pack, DXVK or ReShade, and at high resolutions, apply the
 "4GB patch" (Large Address Aware) to Game.exe: the game is 32-bit and

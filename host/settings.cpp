@@ -7,7 +7,8 @@
 // the loader does with none: the buffers renamed (vbrename.cpp), the batches off (batch.cpp: opt-in until they have
 // been driven through the missions), the whole city off (render.cpp: the game's own streaming and distances).
 //
-// A change is applied at the next frame (SettingsFrame) through the methods agents use, render.set and vb.set, and
+// DXVK memory features are selected at startup. Other changes apply at the next frame (SettingsFrame)
+// through the methods agents use, render.set and vb.set, and
 // only what changed: a render.set or vb.set an agent sends meanwhile stays until the setting itself changes. Before
 // LS3D's driver is made (the intro videos), what is to be applied waits.
 #include "host.h"
@@ -40,17 +41,23 @@ constexpr const char *kBlock = R"json({
       {"key": "render.batch", "label": "Batched drawing"},
       {"key": "render.batch_objects", "label": "Objects bypass LS3D"},
       {"key": "render.buffer_renaming", "label": "Buffer renaming"}
+    ]},
+    {"title": "DXVK memory", "controls": [
+      {"key": "render.texture_disk_cache", "label": "Texture disk cache (restart)"},
+      {"key": "render.texture_streaming", "label": "Texture streaming (restart)"}
     ]}
   ]
 })json";
 // (render.batch_objects matters only while render.batch is on: batch.cpp's objects whole in batches not given to
 // LS3D's m_AddFGroups)
 constexpr const char *kDefaults = R"({"render": {"batch": false, "batch_objects": true, "buffer_renaming": true, "whole_city": false,
-  "distance_mode": 0, "distance": 1000, "occlusion": true, "fog_mode": 0, "fog_start": 100, "fog_span": 900}})";
+  "distance_mode": 0, "distance": 1000, "occlusion": true, "fog_mode": 0, "fog_start": 100, "fog_span": 900,
+  "texture_disk_cache": false, "texture_streaming": false}})";
 
 json g_applied;        // the values in effect (at the start: the loader's own, kDefaults)
 bool g_pending;        // a change to apply
 bool g_waitLogged;
+bool g_streamingPending;
 
 json Wanted() {
     std::string j = ConfigValueJson(kLoaderSettings, "render");
@@ -89,10 +96,26 @@ void SettingsInit() {
         if (!r.contains("distance_mode") && Flag(r, "whole_city", false))
             ConfigSetLive(kLoaderSettings, "render.distance_mode", "2");
     }
-    g_applied["whole_city"] = Flag(Wanted(), "whole_city", false);
+    const json want = Wanted();
+    g_applied["whole_city"] = Flag(want, "whole_city", false);
+    const bool diskCache = Flag(want, "texture_disk_cache", false);
+    const std::string cacheDir = MmlDir() + "texture-cache";
+    if (!SetEnvironmentVariableW(L"MML_DXVK_TEXTURE_CACHE_DIR", diskCache ? Wide(cacheDir).c_str() : nullptr)) {
+        Log(MML_LOG_WARN, "host", "settings: could not set the DXVK texture cache path (error %lu)", GetLastError());
+    } else if (diskCache) {
+        HLOG("settings: requested the DXVK texture disk cache in %s", cacheDir.c_str());
+    }
+    if (Flag(want, "texture_streaming", false)) {
+        const bool retirement = SetEnvironmentVariableW(L"MML_DXVK_TEXTURE_TRIAL", L"1") != 0;
+        const bool textureIds = SetEnvironmentVariableW(L"MML_DXVK_TEXTURE_AUDIT", L"1") != 0;
+        g_streamingPending = retirement && textureIds;
+        if (!g_streamingPending)
+            Log(MML_LOG_WARN, "host", "settings: could not configure DXVK texture streaming");
+    }
 }
 
 void SettingsFrame() {
+    if (g_streamingPending && TextureStreamingStart()) g_streamingPending = false;
     if (!g_pending) return;
     const json want = Wanted();
     const bool rename = Flag(want, "buffer_renaming", g_applied["buffer_renaming"].get<bool>());

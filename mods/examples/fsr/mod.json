@@ -1,0 +1,28 @@
+{
+  "id": "fsr",
+  "name": "AMD FidelityFX Super Resolution",
+  "version": "0.2.0",
+  "type": "native",
+  "entry": "fsr.dll",
+  "entry64": "x64/fsr.dll",
+  "enabled": false,
+  "builds": ["1.2", "1.0"],
+  "gfx": true,
+  "load_order": 110,
+  "settings": {
+    "title": "FSR",
+    "sections": [
+      {"title": "Super Resolution", "controls": [
+        {"key": "preset", "label": "Upscaling", "options": [
+          {"value": 0, "label": "Off"},
+          {"value": 1, "label": "Native AA"},
+          {"value": 2, "label": "Quality"},
+          {"value": 3, "label": "Balanced"},
+          {"value": 4, "label": "Performance"},
+          {"value": 5, "label": "Ultra Performance"}
+        ]},
+        {"key": "sharpness", "label": "Sharpness", "min": 0, "max": 1, "step": 0.05}
+      ]}
+    ]
+  }
+}

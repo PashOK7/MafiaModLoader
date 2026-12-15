@@ -67,9 +67,62 @@ alone does not configure the `mafia` server in Codex.
   files; put the lab back in the mode the user uses when you are done.
 - **The game may be driven by agents, from inside**: launch and close it (`game_launch`, `game_close`, by its exact
   pid), query and change its state through the bridge. Never send the user's real mouse or keyboard input.
+- **Driving measurements show live telemetry in the game window.** The owner watches the game directly.
+  On every live Fair Play test, show the owner's 80.090697 s ghost. Keep it hidden during the run-up
+  and start it on the timing line when the tested car crosses that line. Verify the shared start tick
+  and four animated wheels in the receipt. Use the verified manual reference described in `docs/RACE_STEERING.md`.
+  Record a video only when the owner requests one. Run GPU search and capture at separate times.
+  For a requested video, show one MP4 of the winning run with the compared runs playing on the same
+  clock as ghosts. Use `bolt_fleet.py --ghost` for full-route historical witnesses.
+  Record the fleet at native 1920×1080. Use `--future-path` to show four wheel trajectories ahead of the winner
+  and the surveyed asphalt edges. For first-drive cold plans, use `--planned-request` with the calibrated scene
+  so that the lines and telemetry are drawn in the game before capture. Color the wheel paths by control priority, handbrake, brake, clutch, throttle,
+  then grey when no pedal is pressed.
+  Reuse `tests/game/record_asphalt_sector.py` for the
+  countryside sector and write to `build/sector-measurement.mp4`. Verify the new file before replacing the old
+  one. Use the full surveyed route for the main fleet video and keep shorter diagnostic clips separate.
+  Show steering direction and measured front-wheel angle alongside the steering command in driving telemetry.
+  For a fleet video, use the game's standard behind-car chase camera on the verified winning car.
+  Use that same car for all displayed telemetry. Show every control the driver can use in the test,
+  including throttle, service brake, steering, clutch pedal, applied handbrake force, and commanded and engaged
+  gear. Put engine RPM beside speed. Display an available control even when it stays inactive.
+  Use bars for pedal levels and applied handbrake force. Include and verify the followed car's audio.
+  Use the native secondary slots for new Bolt sports searches and validation. Preserve the captured input mode
+  when replaying an existing measurement, and record it in the receipt and the offline scene.
+  Confirm the followed car wins the recorded drive before
+  replacing the current video. Keep intermediate frames temporary and link the single video in the handoff.
 - **Never commit game files, extracted assets, dumps or decompiles.** `re/` and `*.dmp` are ignored.
 - **Correct over quick**: use the engine's own functions and hook points, verify every address in the disassembly,
   say plainly what is a compromise.
+- **Rust is required for telemetry and racing computation.** Extend `tools/race_rust` for new or reworked
+  trajectory search, physics rollouts, live feedback, and per-frame processing when the engine ABI permits it.
+  Python may orchestrate and report. C++ may bridge verified native hooks and game calls. Keep existing
+  compatibility paths scoped to their original modes. Do not ship or promote a slower fallback for a Rust mode.
+  A new hot path requires observable native correctness and a timing comparison on the same workload.
+  If the Rust route is blocked, report the exact blocker before substituting another implementation.
+- **Racing improvements apply across cars and routes.** Derive search decisions from surveyed geometry,
+  calibrated vehicle behavior and measured state. Keep car names, gate numbers, stations and lap times in
+  experiments and receipts. Validate racing and autopilot changes on all three asphalt fixtures: Countryside,
+  Forest and Fair Play. Run each live before calling shared behavior qualified, and report each result or
+  blocker separately. Reuse the registered route labs. Keep the Forest 32-second pre-bridge split informational.
+- **Never tune the autopilot for a single corner, route or car.** A local failure may reproduce a defect or
+  serve as a regression for a shared mechanism. Production fixes must derive their decisions from geometry,
+  physics and measured state for any applicable car and route. Do not select fixes by fixture identity, gate
+  number, world coordinates, station ranges or per-fixture tuning values. Keep the physical corridor, releases,
+  scored gates, baseline, metrics and acceptance criteria fixed when comparing algorithms. Require full-route
+  results on all asphalt fixtures and evidence from more than one car before qualifying shared racing behavior.
+- **Recompute the Fair Play standing run-up.** Do not warm-start search from an existing run-up or resume
+  the simulated approach from a checkpoint. Evaluate each trial from its measured release. Re-enable reuse
+  only after a fresh run-up from a general optimizer improvement crosses the timing line faster than
+  the owner's from a matched release in the native game, with a clean, usable continuation through
+  the first section. Rank run-ups by crossing speed. Run-up elapsed time is diagnostic only.
+  Use the owner's driving data as a comparison.
+- **Replan the continuation when reducing or moving braking.** Never run a brake-removal, brake-reduction
+  or later-braking probe with the old downstream line or action sequence. This includes probes that
+  remove braking indirectly by raising a target speed or forcing throttle. Generate the new approach,
+  apexes, exit line and control sequence together through the affected linked corners. Compare from
+  the same measured entry state, through the exit and over the full route before promoting a winner.
+  A loss caused by chasing the old line cannot justify retaining a brake or establish that it saves time.
 - **Renderer features are SDK services**: put shared mechanisms and owner-scoped lifecycle in the host/SDK,
   artistic presets and settings in small mods. Do not couple host code to an example's id or config. For fog,
   weather and water/atmosphere integration read `docs/ATMOSPHERE_SDK.md` first; extend the shared contract and

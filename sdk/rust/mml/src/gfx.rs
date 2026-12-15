@@ -393,6 +393,12 @@ impl Host {
         let user = keep(f);
         unsafe { f!(self, gfx_show)(self.module, as_c!(on_show::<F>, *const sys::MmlGfxShow, *mut c_void; c_int), user) != 0 }
     }
+    /// Like gfx_show, with the presenter buffers sized for max_extra pictures.
+    pub fn gfx_show_limited<F: Fn(&GfxShow) -> i32 + 'static>(&self, max_extra: i32, f: F) -> bool {
+        let Some(show) = host_fn!(self, gfx_show_limited) else { return false };
+        let user = keep(f);
+        unsafe { show(self.module, max_extra, as_c!(on_show::<F>, *const sys::MmlGfxShow, *mut c_void; c_int), user) != 0 }
+    }
     pub fn gfx_show_off(&self) {
         unsafe { f!(self, gfx_show)(self.module, None, ptr::null_mut()) };
     }
@@ -520,6 +526,53 @@ impl Host {
         let get=host_fn!(self,scene_residency_state)?;
         let mut state=sys::MmlSceneResidencyState { size:core::mem::size_of::<sys::MmlSceneResidencyState>() as u32,..Default::default() };
         if unsafe { get(self.module,&mut state) }==0 { None } else { Some(state) }
+    }
+    /// Index active city blocks and request bounded uploads. Pass None to release the service.
+    /// The optional center selects a world position. Otherwise the service follows the main camera.
+    pub fn scene_texture_prefetch(&self, region: Option<(f32, u32, Option<[f32; 3]>)>) -> bool {
+        let Some(set) = host_fn!(self, scene_texture_prefetch) else { return false };
+        let settings = region.map(|(radius, bytes_per_frame, center)| sys::MmlTexturePrefetchSettings {
+            size: core::mem::size_of::<sys::MmlTexturePrefetchSettings>() as u32,
+            flags: if center.is_some() { sys::MML_TEXTURE_PREFETCH_CENTER } else { 0 },
+            bytes_per_frame,
+            radius,
+            center: center.unwrap_or_default(),
+        });
+        unsafe { set(self.module, settings.as_ref().map_or(ptr::null(), |value| value)) != 0 }
+    }
+    /// Early upload requests and completions for this owner.
+    pub fn scene_texture_prefetch_state(&self) -> Option<sys::MmlTexturePrefetchState> {
+        let get = host_fn!(self, scene_texture_prefetch_state)?;
+        let mut state = sys::MmlTexturePrefetchState {
+            size: core::mem::size_of::<sys::MmlTexturePrefetchState>() as u32,
+            ..Default::default()
+        };
+        (unsafe { get(self.module, &mut state) } != 0).then_some(state)
+    }
+    /// Simulate regional retirement and bounded uploads without accessing the GPU.
+    /// None ends the audit. The regular prefetch service and the audit are exclusive.
+    pub fn scene_texture_audit(&self, options: Option<(f32, u32, u32, u32)>) -> bool {
+        self.scene_texture_audit_with_flags(options, 0)
+    }
+    /// Simulate retirement with optional native visibility limits. Check the available feature flags.
+    pub fn scene_texture_audit_with_flags(&self, options: Option<(f32, u32, u32, u32)>, flags: u32) -> bool {
+        if options.is_some() && self.scene_texture_audit_features() & flags != flags { return false; }
+        let Some(set) = host_fn!(self, scene_texture_audit) else { return false };
+        let request = options.map(|(radius, bytes_per_batch, retention_ms, upload_ms)| sys::MmlTextureAuditSettings {
+            size: core::mem::size_of::<sys::MmlTextureAuditSettings>() as u32,
+            bytes_per_batch, retention_ms, upload_ms, radius, flags,
+        });
+        unsafe { set(self.module, request.as_ref().map_or(ptr::null(), |value| value)) != 0 }
+    }
+    pub fn scene_texture_audit_features(&self) -> u32 {
+        host_fn!(self, scene_texture_audit_features).map_or(0, |get| unsafe { get(self.module) })
+    }
+    /// Drain audit transitions in QPC order and return the number of records and cumulative overflow.
+    pub fn scene_texture_audit_read(&self, out: &mut [sys::MmlTextureAuditEvent]) -> Option<(usize, u64)> {
+        let read = host_fn!(self, scene_texture_audit_read)?;
+        let mut dropped = 0;
+        let count = unsafe { read(self.module, out.as_mut_ptr(), out.len().try_into().ok()?, &mut dropped) };
+        Some((count as usize, dropped))
     }
     /// Supported collection flags. Older hosts with the extended collector support billboards.
     pub fn scene_draw_collect_features(&self) -> u32 {

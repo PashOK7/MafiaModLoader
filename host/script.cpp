@@ -543,6 +543,20 @@ void ScriptMissionClose() {
 
 void ScriptDebugInit() {
     if (!Known()) return;
+    // MSE installs its own decoder hooks when Ultimate ASI Loader loads it.
+    // Its trampoline copies the displaced bytes verbatim, so an earlier
+    // relative jump from our hook would resolve to the wrong address.
+    const auto mseFile = [](const std::string &path) {
+        const DWORD attributes = PathAttributes(path);
+        return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+    };
+    if (GetModuleHandleW(L"MSE.asi") ||
+        mseFile(GameDir() + "MSE.asi") ||
+        mseFile(GameDir() + "scripts\\MSE.asi") ||
+        mseFile(GameDir() + "plugins\\MSE.asi")) {
+        HLOG("script: MSE.asi owns the native script decoder hooks; loader debug_text is disabled");
+        return;
+    }
     const auto &e = E();
     const unsigned char decode12[] = {0xB8, 0x00, 0x38, 0x00, 0x00};
     const unsigned char decode10[] = {0xB8, 0x04, 0x37, 0x00, 0x00};

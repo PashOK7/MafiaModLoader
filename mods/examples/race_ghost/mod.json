@@ -1,0 +1,9 @@
+{
+  "id": "race_ghost",
+  "name": "Race Ghost",
+  "version": "0.1.0",
+  "type": "native",
+  "entry": "race_ghost.dll",
+  "enabled": false,
+  "builds": ["1.2", "1.0"]
+}

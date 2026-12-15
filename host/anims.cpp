@@ -555,6 +555,10 @@ int HumanGetUp(void *human, int blendMs, std::string *err, MmlMod *owner, const 
         for (int i = 0; fr && i < 24; i++, fr = game::at<void *>(fr, game::kFrameParent)) if (fr == carFrame) { seated = true; return; }
     };
     if (!ped && (Guarded(rs) || seated)) { *err = "seated in a car (the game holds him in his seat: nothing to get up from)"; return 0; }
+    if (ped) {
+        std::string motionError;
+        if (!PedMotionEnsure(&motionError)) HWARN("pedestrian get-up sweep: %s", motionError.c_str());
+    }
     float w[MML_BONE_COUNT][16] = {};
     if (pose) {
         if (count != MML_BONE_COUNT) { *err = "pose must have MML_BONE_COUNT entries"; return 0; }
@@ -614,6 +618,13 @@ void AnimsBeforeRender() {
     for (size_t i = 0; i < g_blends.size();)
         if (BlendStep(g_blends[i])) i++;
         else g_blends.erase(g_blends.begin() + i);
+}
+
+bool AnimsPedestrianGetUpSweep(void *element, void *model, int animation) {
+    if (animation != kGetUpBack && animation != kGetUpFront) return false;
+    return std::any_of(g_blends.begin(), g_blends.end(), [&](const Blend &b) {
+        return b.ped && b.human == element && b.model == model && animation == (b.back ? kGetUpBack : kGetUpFront);
+    });
 }
 
 void AnimsTick(int ms) {

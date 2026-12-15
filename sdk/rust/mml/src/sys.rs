@@ -53,6 +53,29 @@ pub const MML_HUMAN_STATE_STAND: u32 = 1;
 pub const MML_HUMAN_STATE_MOVE: u32 = 2;
 pub const MML_HUMAN_STATE_AIR: u32 = 3;
 pub const MML_HUMAN_STATE_RUN_JUMP: u32 = 11;
+pub const MML_TIRE_STEERED: u32 = 1;
+pub const MML_TIRE_DRIVEN: u32 = 2;
+pub const MML_TIRE_HANDBRAKE: u32 = 4;
+pub const MML_TIRE_GROUNDED: u32 = 8;
+pub const MML_TIRE_SQUEAL: u32 = 16;
+pub const MML_TIRE_LOCKED: u32 = 32;
+pub const MML_TIRE_BOTTOMED: u32 = 64;
+pub const MML_TIRE_SPIN: u32 = 128;
+pub const MML_TIRE_SLIDE: u32 = 256;
+pub const MML_TIRE_DETACHED: u32 = 1073741824;
+pub const MML_TIRE_PUNCTURED: u32 = 2147483648;
+pub const MML_TELEMETRY_WHEELS: u32 = 32;
+pub const MML_FFB_CONSTANT: u32 = 1;
+pub const MML_FFB_RAMP: u32 = 2;
+pub const MML_FFB_SQUARE: u32 = 4;
+pub const MML_FFB_SINE: u32 = 8;
+pub const MML_FFB_TRIANGLE: u32 = 16;
+pub const MML_FFB_SAW_UP: u32 = 32;
+pub const MML_FFB_SAW_DOWN: u32 = 64;
+pub const MML_FFB_SPRING: u32 = 128;
+pub const MML_FFB_DAMPER: u32 = 256;
+pub const MML_FFB_INERTIA: u32 = 512;
+pub const MML_FFB_FRICTION: u32 = 1024;
 pub const MML_DROP_FLYING: u32 = 1;
 pub const MML_DROP_PICKUP: u32 = 2;
 pub const MML_DROP_RESTORED: u32 = 3;
@@ -83,6 +106,16 @@ pub const MML_SCENE_MISSING_PREPARE: u32 = 2;
 pub const MML_SCENE_MISSING_DEFORMATION: u32 = 3;
 pub const MML_SCENE_COLLECT_BILLBOARDS: u32 = 1;
 pub const MML_SCENE_COLLECT_XZ_DISK: u32 = 2;
+pub const MML_TEXTURE_PREFETCH_CENTER: u32 = 1;
+pub const MML_TEXTURE_AUDIT_CAMERA_RANGE: u32 = 1;
+pub const MML_TEXTURE_AUDIT_NATIVE_LOD: u32 = 2;
+pub const MML_TEXTURE_AUDIT_RELEASE: u32 = 1;
+pub const MML_TEXTURE_AUDIT_QUEUE: u32 = 2;
+pub const MML_TEXTURE_AUDIT_READY: u32 = 3;
+pub const MML_TEXTURE_AUDIT_FORGET: u32 = 4;
+pub const MML_TEXTURE_AUDIT_RESET: u32 = 5;
+pub const MML_TEXTURE_AUDIT_OBSERVED: u32 = 6;
+pub const MML_TEXTURE_AUDIT_UNMAPPED: u32 = 7;
 pub const MML_WORLD_STATIC: u32 = 1;
 pub const MML_WORLD_MOVING: u32 = 2;
 pub const MML_WORLD_ALL: u32 = 3;
@@ -90,6 +123,9 @@ pub const MML_WORLD_NO_PEOPLE: u32 = 256;
 pub const MML_WORLD_NO_CARS: u32 = 512;
 pub const MML_PROP_ANIM_LOOP: u32 = 1;
 pub const MML_PROP_PHYSICS_NATIVE: u32 = 1;
+pub const MML_PROP_PHYSICS_DEBRIS: u32 = 2;
+pub const MML_PROP_PHYSICS_CONTACTS: u32 = 4;
+pub const MML_PROP_PHYSICS_WALK: u32 = 8;
 pub const MML_SHADE_OBJECT: u32 = 1;
 pub const MML_SHADE_LIGHTMAPPED: u32 = 2;
 pub const MML_SHADE_BILLBOARD: u32 = 4;
@@ -312,7 +348,13 @@ impl MmlEventType {
     pub const SCRIPT_DEBUG_TEXT: MmlEventType = MmlEventType(41);
 }
 impl MmlEventType {
-    pub const COUNT_: MmlEventType = MmlEventType(42);
+    pub const VEHICLE_PHYSICS_STEP: MmlEventType = MmlEventType(42);
+}
+impl MmlEventType {
+    pub const VEHICLE_CONTACT: MmlEventType = MmlEventType(43);
+}
+impl MmlEventType {
+    pub const COUNT_: MmlEventType = MmlEventType(44);
 }
 #[repr(transparent)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
@@ -1394,6 +1436,9 @@ impl MmlWheelContactFlags {
     pub const MML_WHEEL_TOUCHED: MmlWheelContactFlags = MmlWheelContactFlags(2);
 }
 impl MmlWheelContactFlags {
+    pub const MML_WHEEL_BOTTOMED: MmlWheelContactFlags = MmlWheelContactFlags(2);
+}
+impl MmlWheelContactFlags {
     pub const MML_WHEEL_DETACHED: MmlWheelContactFlags = MmlWheelContactFlags(4);
 }
 #[repr(transparent)]
@@ -1438,6 +1483,220 @@ const _: () = {
     ["Offset of field: MmlWheelContact::slip_sine"]
         [::core::mem::offset_of!(MmlWheelContact, slip_sine) - 76usize];
 };
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MmlWheelTelemetry {
+    pub input_flags: u32,
+    pub flags: u32,
+    pub mount: MmlVec3,
+    pub hub: MmlVec3,
+    pub radius: f32,
+    pub length: f32,
+    pub rest_length: f32,
+    pub stiffness: f32,
+    pub damping: [f32; 2usize],
+    pub longitudinal_limit: f32,
+    pub lateral_limit: f32,
+    pub slip_valid: u32,
+    pub contact: MmlWheelContact,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlWheelTelemetry"][::core::mem::size_of::<MmlWheelTelemetry>() - 148usize];
+    ["Alignment of MmlWheelTelemetry"][::core::mem::align_of::<MmlWheelTelemetry>() - 4usize];
+    ["Offset of field: MmlWheelTelemetry::input_flags"]
+        [::core::mem::offset_of!(MmlWheelTelemetry, input_flags) - 0usize];
+    ["Offset of field: MmlWheelTelemetry::flags"]
+        [::core::mem::offset_of!(MmlWheelTelemetry, flags) - 4usize];
+    ["Offset of field: MmlWheelTelemetry::mount"]
+        [::core::mem::offset_of!(MmlWheelTelemetry, mount) - 8usize];
+    ["Offset of field: MmlWheelTelemetry::hub"]
+        [::core::mem::offset_of!(MmlWheelTelemetry, hub) - 20usize];
+    ["Offset of field: MmlWheelTelemetry::radius"]
+        [::core::mem::offset_of!(MmlWheelTelemetry, radius) - 32usize];
+    ["Offset of field: MmlWheelTelemetry::length"]
+        [::core::mem::offset_of!(MmlWheelTelemetry, length) - 36usize];
+    ["Offset of field: MmlWheelTelemetry::rest_length"]
+        [::core::mem::offset_of!(MmlWheelTelemetry, rest_length) - 40usize];
+    ["Offset of field: MmlWheelTelemetry::stiffness"]
+        [::core::mem::offset_of!(MmlWheelTelemetry, stiffness) - 44usize];
+    ["Offset of field: MmlWheelTelemetry::damping"]
+        [::core::mem::offset_of!(MmlWheelTelemetry, damping) - 48usize];
+    ["Offset of field: MmlWheelTelemetry::longitudinal_limit"]
+        [::core::mem::offset_of!(MmlWheelTelemetry, longitudinal_limit) - 56usize];
+    ["Offset of field: MmlWheelTelemetry::lateral_limit"]
+        [::core::mem::offset_of!(MmlWheelTelemetry, lateral_limit) - 60usize];
+    ["Offset of field: MmlWheelTelemetry::slip_valid"]
+        [::core::mem::offset_of!(MmlWheelTelemetry, slip_valid) - 64usize];
+    ["Offset of field: MmlWheelTelemetry::contact"]
+        [::core::mem::offset_of!(MmlWheelTelemetry, contact) - 68usize];
+};
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MmlVehicleTelemetry {
+    pub size: u32,
+    pub wheel_count: u32,
+    pub sequence: u64,
+    pub timestamp_qpc: u64,
+    pub dt: f32,
+    pub centre: MmlVec3,
+    pub velocity: MmlVec3,
+    pub angular_velocity: MmlVec3,
+    pub forward: MmlVec3,
+    pub right: MmlVec3,
+    pub up: MmlVec3,
+    pub velocity_after: MmlVec3,
+    pub mass: f32,
+    pub speed: f32,
+    pub steer: f32,
+    pub steer_limit: f32,
+    pub rps: f32,
+    pub clutch: f32,
+    pub ratio: f32,
+    pub brake: f32,
+    pub handbrake_force: f32,
+    pub steer_wanted: f32,
+    pub engine_on: ::core::ffi::c_int,
+    pub gear: ::core::ffi::c_int,
+    pub effective_gear: ::core::ffi::c_int,
+    pub wheels: [MmlWheelTelemetry; 32usize],
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlVehicleTelemetry"][::core::mem::size_of::<MmlVehicleTelemetry>() - 4904usize];
+    ["Alignment of MmlVehicleTelemetry"][::core::mem::align_of::<MmlVehicleTelemetry>() - 8usize];
+    ["Offset of field: MmlVehicleTelemetry::size"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, size) - 0usize];
+    ["Offset of field: MmlVehicleTelemetry::wheel_count"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, wheel_count) - 4usize];
+    ["Offset of field: MmlVehicleTelemetry::sequence"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, sequence) - 8usize];
+    ["Offset of field: MmlVehicleTelemetry::timestamp_qpc"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, timestamp_qpc) - 16usize];
+    ["Offset of field: MmlVehicleTelemetry::dt"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, dt) - 24usize];
+    ["Offset of field: MmlVehicleTelemetry::centre"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, centre) - 28usize];
+    ["Offset of field: MmlVehicleTelemetry::velocity"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, velocity) - 40usize];
+    ["Offset of field: MmlVehicleTelemetry::angular_velocity"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, angular_velocity) - 52usize];
+    ["Offset of field: MmlVehicleTelemetry::forward"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, forward) - 64usize];
+    ["Offset of field: MmlVehicleTelemetry::right"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, right) - 76usize];
+    ["Offset of field: MmlVehicleTelemetry::up"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, up) - 88usize];
+    ["Offset of field: MmlVehicleTelemetry::velocity_after"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, velocity_after) - 100usize];
+    ["Offset of field: MmlVehicleTelemetry::mass"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, mass) - 112usize];
+    ["Offset of field: MmlVehicleTelemetry::speed"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, speed) - 116usize];
+    ["Offset of field: MmlVehicleTelemetry::steer"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, steer) - 120usize];
+    ["Offset of field: MmlVehicleTelemetry::steer_limit"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, steer_limit) - 124usize];
+    ["Offset of field: MmlVehicleTelemetry::rps"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, rps) - 128usize];
+    ["Offset of field: MmlVehicleTelemetry::clutch"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, clutch) - 132usize];
+    ["Offset of field: MmlVehicleTelemetry::ratio"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, ratio) - 136usize];
+    ["Offset of field: MmlVehicleTelemetry::brake"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, brake) - 140usize];
+    ["Offset of field: MmlVehicleTelemetry::handbrake_force"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, handbrake_force) - 144usize];
+    ["Offset of field: MmlVehicleTelemetry::steer_wanted"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, steer_wanted) - 148usize];
+    ["Offset of field: MmlVehicleTelemetry::engine_on"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, engine_on) - 152usize];
+    ["Offset of field: MmlVehicleTelemetry::gear"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, gear) - 156usize];
+    ["Offset of field: MmlVehicleTelemetry::effective_gear"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, effective_gear) - 160usize];
+    ["Offset of field: MmlVehicleTelemetry::wheels"]
+        [::core::mem::offset_of!(MmlVehicleTelemetry, wheels) - 164usize];
+};
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MmlFfbState {
+    pub size: u32,
+    pub muted: u32,
+    pub owned: u32,
+    pub created: u32,
+    pub active: u32,
+    pub steering_device: [::core::ffi::c_int; 2usize],
+    pub has_car: ::core::ffi::c_int,
+    pub driver_present: ::core::ffi::c_int,
+    pub vehicle_enabled: ::core::ffi::c_int,
+    pub direct_steering: ::core::ffi::c_int,
+    pub blocked_starts: u32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlFfbState"][::core::mem::size_of::<MmlFfbState>() - 48usize];
+    ["Alignment of MmlFfbState"][::core::mem::align_of::<MmlFfbState>() - 4usize];
+    ["Offset of field: MmlFfbState::size"][::core::mem::offset_of!(MmlFfbState, size) - 0usize];
+    ["Offset of field: MmlFfbState::muted"][::core::mem::offset_of!(MmlFfbState, muted) - 4usize];
+    ["Offset of field: MmlFfbState::owned"][::core::mem::offset_of!(MmlFfbState, owned) - 8usize];
+    ["Offset of field: MmlFfbState::created"]
+        [::core::mem::offset_of!(MmlFfbState, created) - 12usize];
+    ["Offset of field: MmlFfbState::active"]
+        [::core::mem::offset_of!(MmlFfbState, active) - 16usize];
+    ["Offset of field: MmlFfbState::steering_device"]
+        [::core::mem::offset_of!(MmlFfbState, steering_device) - 20usize];
+    ["Offset of field: MmlFfbState::has_car"]
+        [::core::mem::offset_of!(MmlFfbState, has_car) - 28usize];
+    ["Offset of field: MmlFfbState::driver_present"]
+        [::core::mem::offset_of!(MmlFfbState, driver_present) - 32usize];
+    ["Offset of field: MmlFfbState::vehicle_enabled"]
+        [::core::mem::offset_of!(MmlFfbState, vehicle_enabled) - 36usize];
+    ["Offset of field: MmlFfbState::direct_steering"]
+        [::core::mem::offset_of!(MmlFfbState, direct_steering) - 40usize];
+    ["Offset of field: MmlFfbState::blocked_starts"]
+        [::core::mem::offset_of!(MmlFfbState, blocked_starts) - 44usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct MmlFfbDevice {
+    pub size: u32,
+    pub capable: u32,
+    pub effects: u32,
+    pub acquire_requested: u32,
+    pub capabilities_result: i32,
+    pub enumeration_result: i32,
+    pub guid: [::core::ffi::c_char; 40usize],
+    pub product: [::core::ffi::c_char; 256usize],
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlFfbDevice"][::core::mem::size_of::<MmlFfbDevice>() - 320usize];
+    ["Alignment of MmlFfbDevice"][::core::mem::align_of::<MmlFfbDevice>() - 4usize];
+    ["Offset of field: MmlFfbDevice::size"][::core::mem::offset_of!(MmlFfbDevice, size) - 0usize];
+    ["Offset of field: MmlFfbDevice::capable"]
+        [::core::mem::offset_of!(MmlFfbDevice, capable) - 4usize];
+    ["Offset of field: MmlFfbDevice::effects"]
+        [::core::mem::offset_of!(MmlFfbDevice, effects) - 8usize];
+    ["Offset of field: MmlFfbDevice::acquire_requested"]
+        [::core::mem::offset_of!(MmlFfbDevice, acquire_requested) - 12usize];
+    ["Offset of field: MmlFfbDevice::capabilities_result"]
+        [::core::mem::offset_of!(MmlFfbDevice, capabilities_result) - 16usize];
+    ["Offset of field: MmlFfbDevice::enumeration_result"]
+        [::core::mem::offset_of!(MmlFfbDevice, enumeration_result) - 20usize];
+    ["Offset of field: MmlFfbDevice::guid"][::core::mem::offset_of!(MmlFfbDevice, guid) - 24usize];
+    ["Offset of field: MmlFfbDevice::product"]
+        [::core::mem::offset_of!(MmlFfbDevice, product) - 64usize];
+};
+impl Default for MmlFfbDevice {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
 impl MmlRagdollGripOp {
     pub const MML_RAGDOLL_TRACE: MmlRagdollGripOp = MmlRagdollGripOp(1);
 }
@@ -1650,10 +1909,11 @@ pub struct MmlEvent {
     pub transport_occupant: *const MmlTransportOccupant,
     pub transport_shot: *const MmlTransportShot,
     pub dog_hit: *const MmlDogHit,
+    pub telemetry: *const MmlVehicleTelemetry,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of MmlEvent"][::core::mem::size_of::<MmlEvent>() - 96usize];
+    ["Size of MmlEvent"][::core::mem::size_of::<MmlEvent>() - 100usize];
     ["Alignment of MmlEvent"][::core::mem::align_of::<MmlEvent>() - 4usize];
     ["Offset of field: MmlEvent::size"][::core::mem::offset_of!(MmlEvent, size) - 0usize];
     ["Offset of field: MmlEvent::type_"][::core::mem::offset_of!(MmlEvent, type_) - 4usize];
@@ -1682,6 +1942,8 @@ const _: () = {
     ["Offset of field: MmlEvent::transport_shot"]
         [::core::mem::offset_of!(MmlEvent, transport_shot) - 88usize];
     ["Offset of field: MmlEvent::dog_hit"][::core::mem::offset_of!(MmlEvent, dog_hit) - 92usize];
+    ["Offset of field: MmlEvent::telemetry"]
+        [::core::mem::offset_of!(MmlEvent, telemetry) - 96usize];
 };
 impl Default for MmlEvent {
     fn default() -> Self {
@@ -2884,6 +3146,138 @@ const _: () = {
     ["Offset of field: MmlSceneResidencyState::hi"]
         [::core::mem::offset_of!(MmlSceneResidencyState, hi) - 52usize];
 };
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MmlTexturePrefetchSettings {
+    pub size: u32,
+    pub flags: u32,
+    pub bytes_per_frame: u32,
+    pub radius: f32,
+    pub center: [f32; 3usize],
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlTexturePrefetchSettings"]
+        [::core::mem::size_of::<MmlTexturePrefetchSettings>() - 28usize];
+    ["Alignment of MmlTexturePrefetchSettings"]
+        [::core::mem::align_of::<MmlTexturePrefetchSettings>() - 4usize];
+    ["Offset of field: MmlTexturePrefetchSettings::size"]
+        [::core::mem::offset_of!(MmlTexturePrefetchSettings, size) - 0usize];
+    ["Offset of field: MmlTexturePrefetchSettings::flags"]
+        [::core::mem::offset_of!(MmlTexturePrefetchSettings, flags) - 4usize];
+    ["Offset of field: MmlTexturePrefetchSettings::bytes_per_frame"]
+        [::core::mem::offset_of!(MmlTexturePrefetchSettings, bytes_per_frame) - 8usize];
+    ["Offset of field: MmlTexturePrefetchSettings::radius"]
+        [::core::mem::offset_of!(MmlTexturePrefetchSettings, radius) - 12usize];
+    ["Offset of field: MmlTexturePrefetchSettings::center"]
+        [::core::mem::offset_of!(MmlTexturePrefetchSettings, center) - 16usize];
+};
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MmlTexturePrefetchState {
+    pub size: u32,
+    pub active_blocks: u32,
+    pub indexed_blocks: u32,
+    pub textures: u32,
+    pub pending: u32,
+    pub ready: u32,
+    pub budget_skipped: u32,
+    pub last_submit_us: u32,
+    pub native_only: u32,
+    pub native_ready: u32,
+    pub scanned_blocks: u32,
+    pub indexed_bytes: u64,
+    pub submitted_bytes: u64,
+    pub submits: u64,
+    pub block_changes: u64,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlTexturePrefetchState"]
+        [::core::mem::size_of::<MmlTexturePrefetchState>() - 80usize];
+    ["Alignment of MmlTexturePrefetchState"]
+        [::core::mem::align_of::<MmlTexturePrefetchState>() - 8usize];
+    ["Offset of field: MmlTexturePrefetchState::size"]
+        [::core::mem::offset_of!(MmlTexturePrefetchState, size) - 0usize];
+    ["Offset of field: MmlTexturePrefetchState::active_blocks"]
+        [::core::mem::offset_of!(MmlTexturePrefetchState, active_blocks) - 4usize];
+    ["Offset of field: MmlTexturePrefetchState::indexed_blocks"]
+        [::core::mem::offset_of!(MmlTexturePrefetchState, indexed_blocks) - 8usize];
+    ["Offset of field: MmlTexturePrefetchState::textures"]
+        [::core::mem::offset_of!(MmlTexturePrefetchState, textures) - 12usize];
+    ["Offset of field: MmlTexturePrefetchState::pending"]
+        [::core::mem::offset_of!(MmlTexturePrefetchState, pending) - 16usize];
+    ["Offset of field: MmlTexturePrefetchState::ready"]
+        [::core::mem::offset_of!(MmlTexturePrefetchState, ready) - 20usize];
+    ["Offset of field: MmlTexturePrefetchState::budget_skipped"]
+        [::core::mem::offset_of!(MmlTexturePrefetchState, budget_skipped) - 24usize];
+    ["Offset of field: MmlTexturePrefetchState::last_submit_us"]
+        [::core::mem::offset_of!(MmlTexturePrefetchState, last_submit_us) - 28usize];
+    ["Offset of field: MmlTexturePrefetchState::native_only"]
+        [::core::mem::offset_of!(MmlTexturePrefetchState, native_only) - 32usize];
+    ["Offset of field: MmlTexturePrefetchState::native_ready"]
+        [::core::mem::offset_of!(MmlTexturePrefetchState, native_ready) - 36usize];
+    ["Offset of field: MmlTexturePrefetchState::scanned_blocks"]
+        [::core::mem::offset_of!(MmlTexturePrefetchState, scanned_blocks) - 40usize];
+    ["Offset of field: MmlTexturePrefetchState::indexed_bytes"]
+        [::core::mem::offset_of!(MmlTexturePrefetchState, indexed_bytes) - 48usize];
+    ["Offset of field: MmlTexturePrefetchState::submitted_bytes"]
+        [::core::mem::offset_of!(MmlTexturePrefetchState, submitted_bytes) - 56usize];
+    ["Offset of field: MmlTexturePrefetchState::submits"]
+        [::core::mem::offset_of!(MmlTexturePrefetchState, submits) - 64usize];
+    ["Offset of field: MmlTexturePrefetchState::block_changes"]
+        [::core::mem::offset_of!(MmlTexturePrefetchState, block_changes) - 72usize];
+};
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MmlTextureAuditSettings {
+    pub size: u32,
+    pub bytes_per_batch: u32,
+    pub retention_ms: u32,
+    pub upload_ms: u32,
+    pub radius: f32,
+    pub flags: u32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlTextureAuditSettings"]
+        [::core::mem::size_of::<MmlTextureAuditSettings>() - 24usize];
+    ["Alignment of MmlTextureAuditSettings"]
+        [::core::mem::align_of::<MmlTextureAuditSettings>() - 4usize];
+    ["Offset of field: MmlTextureAuditSettings::size"]
+        [::core::mem::offset_of!(MmlTextureAuditSettings, size) - 0usize];
+    ["Offset of field: MmlTextureAuditSettings::bytes_per_batch"]
+        [::core::mem::offset_of!(MmlTextureAuditSettings, bytes_per_batch) - 4usize];
+    ["Offset of field: MmlTextureAuditSettings::retention_ms"]
+        [::core::mem::offset_of!(MmlTextureAuditSettings, retention_ms) - 8usize];
+    ["Offset of field: MmlTextureAuditSettings::upload_ms"]
+        [::core::mem::offset_of!(MmlTextureAuditSettings, upload_ms) - 12usize];
+    ["Offset of field: MmlTextureAuditSettings::radius"]
+        [::core::mem::offset_of!(MmlTextureAuditSettings, radius) - 16usize];
+    ["Offset of field: MmlTextureAuditSettings::flags"]
+        [::core::mem::offset_of!(MmlTextureAuditSettings, flags) - 20usize];
+};
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MmlTextureAuditEvent {
+    pub qpc: u64,
+    pub reserved_bytes: u64,
+    pub texture: usize,
+    pub kind: u32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlTextureAuditEvent"][::core::mem::size_of::<MmlTextureAuditEvent>() - 24usize];
+    ["Alignment of MmlTextureAuditEvent"][::core::mem::align_of::<MmlTextureAuditEvent>() - 8usize];
+    ["Offset of field: MmlTextureAuditEvent::qpc"]
+        [::core::mem::offset_of!(MmlTextureAuditEvent, qpc) - 0usize];
+    ["Offset of field: MmlTextureAuditEvent::reserved_bytes"]
+        [::core::mem::offset_of!(MmlTextureAuditEvent, reserved_bytes) - 8usize];
+    ["Offset of field: MmlTextureAuditEvent::texture"]
+        [::core::mem::offset_of!(MmlTextureAuditEvent, texture) - 16usize];
+    ["Offset of field: MmlTextureAuditEvent::kind"]
+        [::core::mem::offset_of!(MmlTextureAuditEvent, kind) - 20usize];
+};
 pub const MML_BONE_PELVIS: ::core::ffi::c_int = 0;
 pub const MML_BONE_BACK1: ::core::ffi::c_int = 1;
 pub const MML_BONE_BACK2: ::core::ffi::c_int = 2;
@@ -3055,9 +3449,57 @@ impl MmlPropPhysicsOp {
 impl MmlPropPhysicsOp {
     pub const MML_PROP_PHYSICS_IMPULSE: MmlPropPhysicsOp = MmlPropPhysicsOp(3);
 }
+impl MmlPropPhysicsOp {
+    pub const MML_PROP_PHYSICS_WALK_SWEEP: MmlPropPhysicsOp = MmlPropPhysicsOp(4);
+}
+impl MmlPropPhysicsOp {
+    pub const MML_PROP_PHYSICS_WALK_TOUCH: MmlPropPhysicsOp = MmlPropPhysicsOp(5);
+}
 #[repr(transparent)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
 pub struct MmlPropPhysicsOp(pub ::core::ffi::c_int);
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct MmlPropWalkContact {
+    pub player: *mut ::core::ffi::c_void,
+    pub from: MmlVec3,
+    pub delta: MmlVec3,
+    pub radius: f32,
+    pub fraction: f32,
+    pub frame: *mut ::core::ffi::c_void,
+    pub normal: MmlVec3,
+    pub point: MmlVec3,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlPropWalkContact"][::core::mem::size_of::<MmlPropWalkContact>() - 64usize];
+    ["Alignment of MmlPropWalkContact"][::core::mem::align_of::<MmlPropWalkContact>() - 4usize];
+    ["Offset of field: MmlPropWalkContact::player"]
+        [::core::mem::offset_of!(MmlPropWalkContact, player) - 0usize];
+    ["Offset of field: MmlPropWalkContact::from"]
+        [::core::mem::offset_of!(MmlPropWalkContact, from) - 4usize];
+    ["Offset of field: MmlPropWalkContact::delta"]
+        [::core::mem::offset_of!(MmlPropWalkContact, delta) - 16usize];
+    ["Offset of field: MmlPropWalkContact::radius"]
+        [::core::mem::offset_of!(MmlPropWalkContact, radius) - 28usize];
+    ["Offset of field: MmlPropWalkContact::fraction"]
+        [::core::mem::offset_of!(MmlPropWalkContact, fraction) - 32usize];
+    ["Offset of field: MmlPropWalkContact::frame"]
+        [::core::mem::offset_of!(MmlPropWalkContact, frame) - 36usize];
+    ["Offset of field: MmlPropWalkContact::normal"]
+        [::core::mem::offset_of!(MmlPropWalkContact, normal) - 40usize];
+    ["Offset of field: MmlPropWalkContact::point"]
+        [::core::mem::offset_of!(MmlPropWalkContact, point) - 52usize];
+};
+impl Default for MmlPropWalkContact {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct MmlPropPhysicsRequest {
@@ -3069,10 +3511,12 @@ pub struct MmlPropPhysicsRequest {
     pub point: MmlVec3,
     pub native_actor: *mut ::core::ffi::c_void,
     pub angular_velocity: MmlVec3,
+    pub flags: u32,
+    pub walk: *mut MmlPropWalkContact,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of MmlPropPhysicsRequest"][::core::mem::size_of::<MmlPropPhysicsRequest>() - 68usize];
+    ["Size of MmlPropPhysicsRequest"][::core::mem::size_of::<MmlPropPhysicsRequest>() - 76usize];
     ["Alignment of MmlPropPhysicsRequest"]
         [::core::mem::align_of::<MmlPropPhysicsRequest>() - 4usize];
     ["Offset of field: MmlPropPhysicsRequest::size"]
@@ -3091,6 +3535,10 @@ const _: () = {
         [::core::mem::offset_of!(MmlPropPhysicsRequest, native_actor) - 52usize];
     ["Offset of field: MmlPropPhysicsRequest::angular_velocity"]
         [::core::mem::offset_of!(MmlPropPhysicsRequest, angular_velocity) - 56usize];
+    ["Offset of field: MmlPropPhysicsRequest::flags"]
+        [::core::mem::offset_of!(MmlPropPhysicsRequest, flags) - 68usize];
+    ["Offset of field: MmlPropPhysicsRequest::walk"]
+        [::core::mem::offset_of!(MmlPropPhysicsRequest, walk) - 72usize];
 };
 impl Default for MmlPropPhysicsRequest {
     fn default() -> Self {
@@ -6217,10 +6665,86 @@ pub struct MmlHost {
             suppress: ::core::ffi::c_int,
         ) -> ::core::ffi::c_int,
     >,
+    pub prop_physics_contact: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            frame: *mut ::core::ffi::c_void,
+            point: *const MmlVec3,
+            normal: *const MmlVec3,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub projectile_human_hit: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            segment: *const MmlProjectileSegment,
+            person: *mut ::core::ffi::c_void,
+            shape: ::core::ffi::c_int,
+            hit: *mut MmlHumanHit,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub prop_spawn_casings: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            positions: *const MmlVec3,
+            count: ::core::ffi::c_int,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub gfx_show_limited: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            max_extra: ::core::ffi::c_int,
+            fn_: MmlGfxShowFn,
+            user: *mut ::core::ffi::c_void,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub scene_texture_prefetch: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            settings: *const MmlTexturePrefetchSettings,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub scene_texture_prefetch_state: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            out: *mut MmlTexturePrefetchState,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub scene_texture_audit: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            settings: *const MmlTextureAuditSettings,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub scene_texture_audit_read: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            out: *mut MmlTextureAuditEvent,
+            capacity: u32,
+            dropped: *mut u64,
+        ) -> u32,
+    >,
+    pub scene_texture_audit_features:
+        ::core::option::Option<unsafe extern "C" fn(mod_: *mut MmlMod) -> u32>,
+    pub vehicle_contact_threshold: ::core::option::Option<
+        unsafe extern "C" fn(mod_: *mut MmlMod, min_delta_v: f32) -> ::core::ffi::c_int,
+    >,
+    pub ffb_mute: ::core::option::Option<
+        unsafe extern "C" fn(mod_: *mut MmlMod, enabled: ::core::ffi::c_int) -> ::core::ffi::c_int,
+    >,
+    pub ffb_state: ::core::option::Option<
+        unsafe extern "C" fn(mod_: *mut MmlMod, out: *mut MmlFfbState) -> ::core::ffi::c_int,
+    >,
+    pub ffb_device: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            joystick_index: ::core::ffi::c_int,
+            out: *mut MmlFfbDevice,
+        ) -> ::core::ffi::c_int,
+    >,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of MmlHost"][::core::mem::size_of::<MmlHost>() - 1232usize];
+    ["Size of MmlHost"][::core::mem::size_of::<MmlHost>() - 1284usize];
     ["Alignment of MmlHost"][::core::mem::align_of::<MmlHost>() - 4usize];
     ["Offset of field: MmlHost::size"][::core::mem::offset_of!(MmlHost, size) - 0usize];
     ["Offset of field: MmlHost::api_version"]
@@ -6776,6 +7300,31 @@ const _: () = {
         [::core::mem::offset_of!(MmlHost, prop_physics_motion) - 1224usize];
     ["Offset of field: MmlHost::human_corpse_collision"]
         [::core::mem::offset_of!(MmlHost, human_corpse_collision) - 1228usize];
+    ["Offset of field: MmlHost::prop_physics_contact"]
+        [::core::mem::offset_of!(MmlHost, prop_physics_contact) - 1232usize];
+    ["Offset of field: MmlHost::projectile_human_hit"]
+        [::core::mem::offset_of!(MmlHost, projectile_human_hit) - 1236usize];
+    ["Offset of field: MmlHost::prop_spawn_casings"]
+        [::core::mem::offset_of!(MmlHost, prop_spawn_casings) - 1240usize];
+    ["Offset of field: MmlHost::gfx_show_limited"]
+        [::core::mem::offset_of!(MmlHost, gfx_show_limited) - 1244usize];
+    ["Offset of field: MmlHost::scene_texture_prefetch"]
+        [::core::mem::offset_of!(MmlHost, scene_texture_prefetch) - 1248usize];
+    ["Offset of field: MmlHost::scene_texture_prefetch_state"]
+        [::core::mem::offset_of!(MmlHost, scene_texture_prefetch_state) - 1252usize];
+    ["Offset of field: MmlHost::scene_texture_audit"]
+        [::core::mem::offset_of!(MmlHost, scene_texture_audit) - 1256usize];
+    ["Offset of field: MmlHost::scene_texture_audit_read"]
+        [::core::mem::offset_of!(MmlHost, scene_texture_audit_read) - 1260usize];
+    ["Offset of field: MmlHost::scene_texture_audit_features"]
+        [::core::mem::offset_of!(MmlHost, scene_texture_audit_features) - 1264usize];
+    ["Offset of field: MmlHost::vehicle_contact_threshold"]
+        [::core::mem::offset_of!(MmlHost, vehicle_contact_threshold) - 1268usize];
+    ["Offset of field: MmlHost::ffb_mute"][::core::mem::offset_of!(MmlHost, ffb_mute) - 1272usize];
+    ["Offset of field: MmlHost::ffb_state"]
+        [::core::mem::offset_of!(MmlHost, ffb_state) - 1276usize];
+    ["Offset of field: MmlHost::ffb_device"]
+        [::core::mem::offset_of!(MmlHost, ffb_device) - 1280usize];
 };
 pub type MmlModLoadFn = ::core::option::Option<
     unsafe extern "C" fn(host: *const MmlHost, mod_: *mut MmlMod) -> ::core::ffi::c_int,

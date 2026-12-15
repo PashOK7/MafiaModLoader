@@ -19,7 +19,10 @@
 #include <d3d9.h>
 #include <atomic>
 #include <cstdio>
+#include <cstring>
+#include <memory>
 #include <mutex>
+#include <wrl/client.h>
 #include "json.hpp"
 #include "mml/game/game_build.h"
 #include "mml/game/game.h"
@@ -44,7 +47,16 @@ PresentFn g_present;
 std::atomic<bool> g_hooked;
 std::mutex g_mx;
 int g_nextId = 1, g_wantId = 0;   // the shot asked for (0: none)
-struct Result { int id; bool ok; std::string path, error; int width, height; bool crossing; float pos[3], past; };
+struct Result {
+    int id;
+    bool ok;
+    std::string path, error;
+    int width, height;
+    bool crossing;
+    float pos[3], past;
+    bool haveCamera = false;
+    MmlRenderCamera camera{};
+};
 std::vector<Result> g_results;    // the last few
 
 // screenshot.when: the shot taken in the Present of the frame in which the actor's world place passes the plane (at,
@@ -77,6 +89,150 @@ std::string WriteShot(int id, uint32_t w, uint32_t h, const uint8_t *bits, int p
 
 // IID_IDirect3DDevice9 {D0223B96-BF7A-43FD-92BD-A43B0D82B9EB}
 const GUID kIidDevice9 = {0xD0223B96, 0xBF7A, 0x43FD, {0x92, 0xBD, 0xA4, 0x3B, 0x0D, 0x82, 0xB9, 0xEB}};
+
+// Video capture uses an event after the resolve and stages only completed copies. COM calls stay on the
+// render thread. The worker owns only CPU pixels and writes files independently of the renderer.
+using Microsoft::WRL::ComPtr;
+struct StreamFrame {
+    Result result{};
+    uint64_t simulationMs{};
+    double wallSeconds{};
+};
+struct StreamSlot {
+    ComPtr<IDirect3DSurface9> target, staging;
+    ComPtr<IDirect3DQuery9> event;
+    StreamFrame frame;
+};
+struct StreamWrite {
+    StreamFrame frame;
+    std::unique_ptr<uint32_t[]> pixels;
+};
+std::array<StreamSlot, 3> g_streamSlots;
+ComPtr<IDirect3DDevice9> g_streamDevice;
+std::mutex g_streamMutex;
+std::vector<StreamFrame> g_streamReady;
+unsigned g_streamOutstanding, g_streamDropped;
+constexpr unsigned kStreamCapacity = 32;
+bool g_streamActive, g_streamSimulation;
+uint64_t g_streamNext, g_streamInterval;
+double g_streamCounterHz;
+std::string g_streamError;
+
+void ReleaseStreamSlots() {
+    for (auto &slot : g_streamSlots) slot = {};
+    g_streamDevice.Reset();
+}
+
+void CALLBACK WriteStreamFrame(PTP_CALLBACK_INSTANCE, void *context) {
+    std::unique_ptr<StreamWrite> work(static_cast<StreamWrite *>(context));
+    auto &r = work->frame.result;
+    size_t pixels = static_cast<size_t>(r.width) * r.height;
+    for (size_t i = 0; i < pixels; ++i) work->pixels[i] |= 0xff000000u;
+    FILE *file = FileOpen(r.path, "wb");
+    if (file) {
+        const uint32_t header[4] = {0x534C4D4D, static_cast<uint32_t>(r.width), static_cast<uint32_t>(r.height), 0};
+        bool written = fwrite(header, sizeof header, 1, file) == 1 &&
+                       fwrite(work->pixels.get(), sizeof(uint32_t), pixels, file) == pixels;
+        r.ok = fclose(file) == 0 && written;
+    }
+    if (!r.ok) r.error = "cannot write capture frame";
+    std::lock_guard<std::mutex> guard(g_streamMutex);
+    g_streamReady.push_back(std::move(work->frame));
+    --g_streamOutstanding;
+}
+
+bool ReadStreamSlot(StreamSlot &slot) {
+    auto work = std::make_unique<StreamWrite>();
+    auto &r = slot.frame.result;
+    work->pixels = std::make_unique_for_overwrite<uint32_t[]>(static_cast<size_t>(r.width) * r.height);
+    if (FAILED(g_streamDevice->GetRenderTargetData(slot.target.Get(), slot.staging.Get()))) return false;
+    D3DLOCKED_RECT lr{};
+    if (FAILED(slot.staging->LockRect(&lr, nullptr, D3DLOCK_READONLY))) return false;
+    size_t rowBytes = r.width * sizeof(uint32_t);
+    for (int y = 0; y < r.height; ++y)
+        memcpy(work->pixels.get() + static_cast<size_t>(y) * r.width,
+               static_cast<const char *>(lr.pBits) + static_cast<ptrdiff_t>(y) * lr.Pitch, rowBytes);
+    slot.staging->UnlockRect();
+    work->frame = std::exchange(slot.frame, {});
+    {
+        std::lock_guard<std::mutex> guard(g_streamMutex);
+        ++g_streamOutstanding;
+    }
+    // The callback can begin before submission returns, so transfer ownership first.
+    auto *context = work.release();
+    if (TrySubmitThreadpoolCallback(WriteStreamFrame, context, nullptr)) return true;
+    delete context;
+    std::lock_guard<std::mutex> guard(g_streamMutex);
+    --g_streamOutstanding;
+    return false;
+}
+
+bool StreamPresent(void *device) {
+    StreamSlot *vacant = nullptr;
+    bool pending = false;
+    for (auto &slot : g_streamSlots) {
+        if (slot.frame.result.id) {
+            HRESULT state = slot.event->GetData(nullptr, 0, 0);
+            if (FAILED(state) || (state == S_OK && !ReadStreamSlot(slot))) return false;
+        }
+        if (slot.frame.result.id) pending = true;
+        else if (!vacant) vacant = &slot;
+    }
+    if (!g_streamActive) {
+        if (!pending) ReleaseStreamSlots();
+        return true;
+    }
+    LARGE_INTEGER counter{};
+    QueryPerformanceCounter(&counter);
+    double wall = counter.QuadPart / g_streamCounterHz;
+    uint64_t simulated = GameMissionMilliseconds();
+    uint64_t stamp = g_streamSimulation ? simulated : static_cast<uint64_t>(wall * 1000.);
+    if (stamp < g_streamNext) return true;
+    g_streamNext = stamp + g_streamInterval;
+    {
+        std::lock_guard<std::mutex> guard(g_streamMutex);
+        if (!vacant || g_streamReady.size() + g_streamOutstanding >= kStreamCapacity) {
+            ++g_streamDropped;
+            return true;
+        }
+    }
+    if (!g_streamDevice && FAILED(static_cast<IUnknown *>(device)->QueryInterface(
+            kIidDevice9, reinterpret_cast<void **>(g_streamDevice.GetAddressOf())))) return false;
+    ComPtr<IDirect3DSurface9> back;
+    D3DSURFACE_DESC desc{};
+    if (FAILED(g_streamDevice->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, back.GetAddressOf())) ||
+        FAILED(back->GetDesc(&desc))) return false;
+    if (!vacant->target && (FAILED(g_streamDevice->CreateRenderTarget(desc.Width, desc.Height, D3DFMT_X8R8G8B8,
+            D3DMULTISAMPLE_NONE, 0, FALSE, vacant->target.GetAddressOf(), nullptr)) ||
+        FAILED(g_streamDevice->CreateOffscreenPlainSurface(desc.Width, desc.Height, D3DFMT_X8R8G8B8,
+            D3DPOOL_SYSTEMMEM, vacant->staging.GetAddressOf(), nullptr)) ||
+        FAILED(g_streamDevice->CreateQuery(D3DQUERYTYPE_EVENT, vacant->event.GetAddressOf())))) return false;
+    if (FAILED(g_streamDevice->StretchRect(back.Get(), nullptr, vacant->target.Get(), nullptr, D3DTEXF_NONE)) ||
+        FAILED(vacant->event->Issue(D3DISSUE_END))) return false;
+    auto &frame = vacant->frame;
+    frame.simulationMs = simulated;
+    frame.wallSeconds = wall;
+    frame.result.id = g_nextId++;
+    frame.result.path = MmlDir() + "shots\\" + std::to_string(frame.result.id) + ".bgra";
+    frame.result.width = desc.Width;
+    frame.result.height = desc.Height;
+    frame.result.haveCamera = RenderFrameCamera(&frame.result.camera);
+    return true;
+}
+
+json ShotJson(const Result &r) {
+    json j{{"id", r.id}, {"done", true}, {"ok", r.ok}, {"path", r.path}, {"error", r.error},
+           {"width", r.width}, {"height", r.height}};
+    if (r.crossing) j["crossing"] = {{"pos", {r.pos[0], r.pos[1], r.pos[2]}}, {"past", r.past}};
+    if (r.ok && r.haveCamera) {
+        const auto &camera = r.camera;
+        auto xyz = [](const MmlVec3 &v) { return json{v.x, v.y, v.z}; };
+        j["camera"] = {{"eye", xyz(camera.eye)}, {"right", xyz(camera.right)}, {"up", xyz(camera.up)},
+                       {"forward", xyz(camera.fwd)}, {"near", camera.near_z},
+                       {"projection_xy", {camera.proj[0], camera.proj[5], camera.proj[8], camera.proj[9]}}};
+    }
+    return j;
+}
 
 // Through Direct3D 9 under a wrapper; false: the device is not Direct3D 9 underneath.
 bool Capture9(void *dev8, int id, int *w, int *h, std::string *err) {
@@ -262,10 +418,18 @@ HRESULT __stdcall PresentHook(void *dev, const RECT *src, const RECT *dst, HWND 
     if (id) {
         int w = 0, h = 0;
         std::string err;
+        MmlRenderCamera camera{};
+        bool haveCamera = RenderFrameCamera(&camera);
         if (DWORD ex = SafeCapture(dev, id, &w, &h, &err)) err = "a fault while copying the frame (exception " + std::to_string(ex) + ")";
         std::lock_guard<std::mutex> lk(g_mx);
-        g_results.push_back({id, err.empty(), MmlDir() + "shots\\" + std::to_string(id) + ".bgra", err, w, h, crossing, {place.x, place.y, place.z}, past});
+        g_results.push_back({id, err.empty(), MmlDir() + "shots\\" + std::to_string(id) + ".bgra", err, w, h,
+                             crossing, {place.x, place.y, place.z}, past, haveCamera, camera});
         if (g_results.size() > 16) g_results.erase(g_results.begin());
+    }
+    if ((g_streamActive || g_streamDevice) && !StreamPresent(dev)) {
+        g_streamActive = false;
+        g_streamError = "Direct3D 9 stream capture failed";
+        ReleaseStreamSlots();
     }
     ProfPresentBegin();   // (the frame's record: its end, the time Present blocks)
     if (!dst && !wnd) {   // (a full screen made a borderless window: the picture at its proportions, the bars black)
@@ -297,6 +461,14 @@ bool EnsureHooked(std::string *err) {
 
 } // namespace
 
+void ScreenshotBeforeReset() {
+    if (g_streamActive || g_streamDevice) {
+        g_streamActive = false;
+        g_streamError = "device reset interrupted stream capture";
+        ReleaseStreamSlots();
+    }
+}
+
 bool ScreenshotHookPresent(std::string *err) {
     std::string e;
     return EnsureHooked(err ? err : &e);
@@ -304,7 +476,8 @@ bool ScreenshotHookPresent(std::string *err) {
 
 // Game thread (the bridge's jobs run there): hooking is done on the thread that renders.
 bool ScreenshotMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok) {
-    if (method != "screenshot" && method != "screenshot.state" && method != "screenshot.when") return false;
+    if (method != "screenshot" && method != "screenshot.state" && method != "screenshot.when" &&
+        method != "screenshot.stream") return false;
     *ok = false;
     if (method == "screenshot") {
         std::string err;
@@ -317,6 +490,52 @@ bool ScreenshotMethod(const std::string &method, const std::string &paramsJson, 
     }
     json p;
     try { p = json::parse(paramsJson.empty() || paramsJson == "null" ? "{}" : paramsJson); } catch (...) {}
+    if (method == "screenshot.stream") {
+        auto action = p.is_object() ? p.value("action", "poll") : "";
+        if (action == "start") {
+            std::string err;
+            int interval = p.value("interval_ms", 32);
+            if (interval < 16 || interval > 1000) { *reply = "interval_ms: 16..1000"; return true; }
+            if (!EnsureHooked(&err)) { *reply = err; return true; }
+            std::lock_guard<std::mutex> guard(g_streamMutex);
+            if (g_streamActive || g_streamDevice || g_streamOutstanding || !g_streamReady.empty()) {
+                *reply = "the previous stream must stop and drain first";
+                return true;
+            }
+            LARGE_INTEGER frequency{};
+            QueryPerformanceFrequency(&frequency);
+            g_streamCounterHz = static_cast<double>(frequency.QuadPart);
+            MakeDir(MmlDir() + "shots\\");
+            g_streamActive = true;
+            g_streamSimulation = p.value("simulation", false);
+            g_streamInterval = interval;
+            g_streamNext = g_streamDropped = 0;
+            g_streamError.clear();
+        } else if (action == "stop") {
+            g_streamActive = false;
+        } else if (action != "poll") {
+            *reply = "action must be start, poll, or stop";
+            return true;
+        }
+        std::vector<StreamFrame> ready;
+        bool busy = g_streamActive || g_streamDevice;
+        {
+            std::lock_guard<std::mutex> guard(g_streamMutex);
+            busy = busy || g_streamOutstanding;
+            ready.swap(g_streamReady);
+        }
+        json frames = json::array();
+        for (const auto &frame : ready) {
+            auto row = ShotJson(frame.result);
+            row["wall_s"] = frame.wallSeconds;
+            row["simulation_ms"] = frame.simulationMs;
+            frames.push_back(std::move(row));
+        }
+        *reply = json{{"busy", busy}, {"dropped", g_streamDropped}, {"error", g_streamError},
+                      {"frames", std::move(frames)}}.dump(-1, ' ', false, json::error_handler_t::replace);
+        *ok = true;
+        return true;
+    }
     if (method == "screenshot.when") {
         std::string err;
         void *actor = nullptr;
@@ -345,9 +564,7 @@ bool ScreenshotMethod(const std::string &method, const std::string &paramsJson, 
     std::lock_guard<std::mutex> lk(g_mx);
     for (const Result &r : g_results)
         if (r.id == id) {
-            json j{{"id", id}, {"done", true}, {"ok", r.ok}, {"path", r.path}, {"error", r.error}, {"width", r.width}, {"height", r.height}};
-            if (r.crossing) j["crossing"] = {{"pos", {r.pos[0], r.pos[1], r.pos[2]}}, {"past", r.past}};
-            *reply = j.dump(-1, ' ', false, json::error_handler_t::replace);
+            *reply = ShotJson(r).dump(-1, ' ', false, json::error_handler_t::replace);
             *ok = true;
             return true;
         }

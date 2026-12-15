@@ -12,8 +12,8 @@
 // points of the world's scene: its depth buffer swapped around Render, its passes at stage 1 after RENDER_WORLD.
 //
 // While mods draw with the game's device (RENDER_WORLD, PRESENT), the loader keeps the game's state: on Direct3D 9
-// (the game on a wrapper) a state block of everything (D3DSBT_ALL) is captured before and applied after, and the
-// render target and the depth buffer, which a state block does not hold, are put back. On plain Direct3D 8 nothing
+// (the game on a wrapper) the state block and the target bindings are restored between callbacks. The viewport is
+// restored after the targets so that the next draw inherits the current render size. On plain Direct3D 8 nothing
 // is kept (a mod puts back what it changes). Nothing is done in a frame no mod subscribed to the event.
 //
 // Bridge method (game thread): render.state (the hook, frames, the last scene, whether it was the world, stage 1
@@ -164,7 +164,16 @@ bool IsWorld(void *scene) {
 // The game's Direct3D 9 state kept around mods' drawing.
 IDirect3DStateBlock9 *g_block;
 IDirect3DDevice9 *g_blockFor;
-struct Kept { IDirect3DSurface9 *rt = nullptr, *ds = nullptr; bool block = false; };
+DWORD g_targetCount;
+struct Kept {
+    IDirect3DDevice9 *device = nullptr;
+    IDirect3DStateBlock9 *block = nullptr;
+    IDirect3DSurface9 *targets[D3D_MAX_SIMULTANEOUS_RENDERTARGETS]{};
+    IDirect3DSurface9 *ds = nullptr;
+    DWORD targetCount = 0;
+    D3DVIEWPORT9 viewport{};
+    bool haveViewport = false;
+};
 Kept Keep(IDirect3DDevice9 *d) {
     Kept k;
     if (!d) return k;
@@ -173,18 +182,31 @@ Kept Keep(IDirect3DDevice9 *d) {
         g_block = nullptr;
         g_blockFor = d;
         if (FAILED(d->CreateStateBlock(D3DSBT_ALL, &g_block))) g_block = nullptr;
+        D3DCAPS9 caps{};
+        g_targetCount = SUCCEEDED(d->GetDeviceCaps(&caps))
+            ? std::clamp<DWORD>(caps.NumSimultaneousRTs, 1, D3D_MAX_SIMULTANEOUS_RENDERTARGETS) : 1;
     }
-    k.block = g_block && SUCCEEDED(g_block->Capture());
-    d->GetRenderTarget(0, &k.rt);
+    k.device = d;
+    k.block = g_block && SUCCEEDED(g_block->Capture()) ? g_block : nullptr;
+    k.targetCount = g_targetCount;
+    for (DWORD i = 0; i < k.targetCount; ++i) d->GetRenderTarget(i, &k.targets[i]);
     d->GetDepthStencilSurface(&k.ds);
+    k.haveViewport = SUCCEEDED(d->GetViewport(&k.viewport));
     return k;
 }
-void PutBack(IDirect3DDevice9 *d, Kept &k) {
+void RestoreDrawing(void *state) {
+    const auto &k = *static_cast<const Kept *>(state);
+    auto *d = k.device;
     if (!d) return;
-    if (k.block) g_block->Apply();
-    if (k.rt) { d->SetRenderTarget(0, k.rt); k.rt->Release(); }
-    for (DWORD i = 1; i < 4; i++) d->SetRenderTarget(i, nullptr);
+    for (DWORD i = 0; i < k.targetCount; ++i)
+        if (k.targets[i] || i != 0) d->SetRenderTarget(i, k.targets[i]);
     d->SetDepthStencilSurface(k.ds);
+    if (k.block) k.block->Apply();
+    // SetRenderTarget can reset the viewport to the backing surface's full size.
+    if (k.haveViewport) d->SetViewport(&k.viewport);
+}
+void ReleaseDrawing(Kept &k) {
+    for (auto *target : k.targets) if (target) target->Release();
     if (k.ds) k.ds->Release();
 }
 
@@ -199,12 +221,13 @@ MmlEvent Ev(MmlEventType type, void *dev) {
 }
 
 // A drawing event, the device's state kept around it.
-void DispatchDrawing(MmlEventType type, void *dev8) {
-    if (!Subscribed(type)) return;
-    IDirect3DDevice9 *d9 = Device9(dev8);
-    Kept k = Keep(d9);
-    Dispatch(Ev(type, dev8));
-    PutBack(d9, k);
+void DispatchDrawing(const MmlEvent &ev) {
+    if (!Subscribed(ev.type)) return;
+    Kept k = Keep(Device9(ev.device));
+    GfxQuiet(true);
+    Dispatch(ev, k.device ? RestoreDrawing : nullptr, &k);
+    GfxQuiet(false);
+    ReleaseDrawing(k);
 }
 
 int __stdcall hkRender(void *driver, void *scene) {
@@ -233,6 +256,7 @@ int __stdcall hkRender(void *driver, void *scene) {
         DistanceBeforeFrame();
         FrameCameraBegin(scene);   // (view.cpp: the frame drawn from a mod's camera; the views start from it)
         ResidencyBeforeFrame();   // resolve camera-relative regions AFTER the current override, before any view
+        if (TexturePrefetchWanted()) TexturePrefetchFrame(scene);
         ScaleBeforeRender();   // (scale.cpp: the actors drawn at the mods' sizes: the shadows and the views too)
         GfxMarkTiming(GfxTimingMark::ShadowBegin);
         ShadowsBeforeWorld(driver, scene, oRender);   // (shadows.cpp: the map from the sun, LS3D drawing it, before the views)
@@ -274,10 +298,15 @@ bool Camera(void *dev8, MmlRenderCamera *c) {
     if (!dev8) return false;
     D3DMATRIX v{}, p{};
     D3DVIEWPORT9 vp{};   // (D3DVIEWPORT8: the same layout)
-    auto getT = Slot<HRESULT(__stdcall *)(void *, D3DTRANSFORMSTATETYPE, D3DMATRIX *)>(dev8, kDev8GetTransform);
-    auto getV = Slot<HRESULT(__stdcall *)(void *, D3DVIEWPORT9 *)>(dev8, kDev8GetViewport);
-    if (FAILED(getT(dev8, D3DTS_VIEW, &v)) || FAILED(getT(dev8, D3DTS_PROJECTION, &p))) return false;
-    getV(dev8, &vp);
+    if (auto *d9 = Device9(dev8)) {
+        if (FAILED(d9->GetTransform(D3DTS_VIEW, &v)) || FAILED(d9->GetTransform(D3DTS_PROJECTION, &p)) ||
+            FAILED(d9->GetViewport(&vp))) return false;
+    } else {
+        auto getT = Slot<HRESULT(__stdcall *)(void *, D3DTRANSFORMSTATETYPE, D3DMATRIX *)>(dev8, kDev8GetTransform);
+        auto getV = Slot<HRESULT(__stdcall *)(void *, D3DVIEWPORT9 *)>(dev8, kDev8GetViewport);
+        if (FAILED(getT(dev8, D3DTS_VIEW, &v)) || FAILED(getT(dev8, D3DTS_PROJECTION, &p)) ||
+            FAILED(getV(dev8, &vp))) return false;
+    }
     uint32_t size = c->size;
     *c = MmlRenderCamera{};
     c->size = size;
@@ -359,13 +388,14 @@ void RenderStage(int stage) {
     if (g_world) { bool ok = false; SafeCamera(Device8(), &g_frameCamera, &ok); g_haveFrameCamera = g_haveFrameCamera || ok; }
     GfxQuiet(true);                     // (the mods' drawing is not the world's light)
     SceneCollectStage(g_world);
-    DispatchDrawing(MML_EVENT_RENDER_WORLD, Device8());
+    DispatchDrawing(Ev(MML_EVENT_RENDER_WORLD, Device8()));
     SceneCollectStage(false);
     if (g_world && DrawWorldWanted()) {   // (worlddraw.cpp: the mods' and the bridge's shapes, after the mods' drawing)
         IDirect3DDevice9 *d9 = Device9(Device8());
         Kept k = Keep(d9);
         DrawWorldNow(d9);
-        PutBack(d9, k);
+        RestoreDrawing(&k);
+        ReleaseDrawing(k);
     }
     GfxQuiet(false);
     if (g_world) {                      // the graphics bridge: the frame with the mods' drawing in it to the passes
@@ -397,19 +427,14 @@ void SceneWireframeModGone(MmlMod *owner) {
 void RenderViewWorld(int handle) {
     if (!Subscribed(MML_EVENT_VIEW_WORLD)) return;
     void *dev8 = Device8();
-    IDirect3DDevice9 *d9 = Device9(dev8);
-    Kept k = Keep(d9);
     MmlEvent ev = Ev(MML_EVENT_VIEW_WORLD, dev8);
     ev.view = handle;
-    GfxQuiet(true);
-    Dispatch(ev);
-    GfxQuiet(false);
-    PutBack(d9, k);
+    DispatchDrawing(ev);
 }
 
 void RenderPresent(void *dev8) {
     g_presents++;
-    DispatchDrawing(MML_EVENT_PRESENT, dev8);
+    DispatchDrawing(Ev(MML_EVENT_PRESENT, dev8));
 }
 
 void *RenderDevice(int version) {
@@ -490,6 +515,102 @@ int ActiveBlocks(const Blocks &b) {
     for (int i = 0; i < b.count; i++) n += b.begin[i * kBlockSize + 4] != 0;
     return n;
 }
+} // namespace
+
+const void *TextureCityBlocks(std::vector<TextureCityBlock> &blocks) {
+    blocks.clear();
+    const auto native = CityBlocks();
+    if (native.count <= 0 || native.count > 4096) return nullptr;
+    for (int i = 0; i < native.count; ++i) {
+        auto *block = native.begin + i * kBlockSize;
+        blocks.push_back({game::at<float>(block, 0x18), game::at<float>(block, 0x1C),
+                          game::at<float>(block, 0x20), block[4] != 0});
+    }
+    return native.begin;
+}
+
+namespace {
+bool AppendTextureStaticRoots(uint8_t *block, std::vector<void *> &roots) {
+    // Both ActivateBlock/DeactivateBlock turn these native frames on/off without destroying them.
+    if (void *root = game::at<void *>(block, 0)) roots.push_back(root);
+    const auto first = game::at<uintptr_t>(block, 0x0C), last = game::at<uintptr_t>(block, 0x10);
+    if (first == last) return true;
+    if (!first || last < first || (last - first) % sizeof(void *) ||
+        (last - first) / sizeof(void *) > 4096) return false;
+    for (auto at = first; at < last; at += sizeof(void *)) {
+        void *root = nullptr;
+        if (!MemRead(at, &root, sizeof(root))) return false;
+        if (root) roots.push_back(root);
+    }
+    return true;
+}
+
+template<class Visit>
+bool TextureModelPlacements(uint8_t *block, Visit visit) {
+    const auto first = game::at<uintptr_t>(block, 0x68), last = game::at<uintptr_t>(block, 0x6C);
+    if (first == last) return true;
+    if (!first || last < first || (last - first) % 0x44 || (last - first) / 0x44 > 4096) return false;
+    for (auto at = first; at < last; at += 0x44) {
+        uint8_t usesModel = 0;
+        if (!MemRead(at + 0x34, &usesModel, sizeof(usesModel))) return false;
+        if (!usesModel) continue;
+        uint16_t ids[2]{};
+        if (!MemRead(at + 2, ids, sizeof(ids))) return false;
+        if (ids[0] != 0xFFFF && !visit(at, ids[0], ids[1])) return false;
+    }
+    return true;
+}
+
+void *TextureModelFrame(uint16_t model, uint16_t slot) {
+    const uintptr_t cache = game::Exe().cityCache;
+    uintptr_t types[2]{}, pool[2]{};
+    if (!MemRead(cache + 0x14, types, sizeof(types)) || !types[0] ||
+        types[1] < types[0] || model >= (types[1] - types[0]) / 0x14 ||
+        !MemRead(types[0] + model * 0x14u + 8, pool, sizeof(pool)) ||
+        !pool[0] || pool[1] < pool[0] || slot >= (pool[1] - pool[0]) / 8) return nullptr;
+    void *root = nullptr;
+    return MemRead(pool[0] + slot * 8u, &root, sizeof(root)) ? root : nullptr;
+}
+}
+
+bool TextureCitySources(unsigned index, std::vector<void *> &roots, std::vector<TextureCityPlacement> &models) {
+    const auto native = CityBlocks();
+    if (index >= static_cast<unsigned>(native.count)) return false;
+    auto *block = native.begin + index * kBlockSize;
+    return AppendTextureStaticRoots(block, roots) &&
+        TextureModelPlacements(block, [&](uintptr_t at, uint16_t model, uint16_t) {
+            // ActivateBlock in both builds writes these transforms into the model and
+            // applies a separate scale to the visuals in its native flat frame list.
+            TextureCityPlacement placement{model};
+            if (!MemRead(at + 0x08, placement.position, sizeof placement.position) ||
+                !MemRead(at + 0x14, placement.rotation, sizeof placement.rotation) ||
+                !MemRead(at + 0x24, placement.scale, sizeof placement.scale) ||
+                !MemRead(at + 0x38, placement.visual_scale, sizeof placement.visual_scale)) return false;
+            models.push_back(placement);
+            return true;
+        });
+}
+
+void *TextureCityModelTemplate(uint16_t model) {
+    // Both builds clone from slot zero. Its placement can change, its model materials are shared.
+    return TextureModelFrame(model, 0);
+}
+
+void TextureCityRoots(unsigned index, std::vector<void *> &roots) {
+    const auto native = CityBlocks();
+    if (index >= static_cast<unsigned>(native.count)) return;
+    auto *block = native.begin + index * kBlockSize;
+    if (!block[4]) return;
+    AppendTextureStaticRoots(block, roots);
+
+    TextureModelPlacements(block, [&](uintptr_t, uint16_t model, uint16_t slot) {
+        if (slot != 0xFFFF)
+            if (void *root = TextureModelFrame(model, slot)) roots.push_back(root);
+        return true;
+    });
+}
+
+namespace {
 bool ResidencyTouches(const uint8_t *block,const ResidencyBox &box){
     if(!box.applied)return false;
     const float x=*reinterpret_cast<const float *>(block+0x18),z=*reinterpret_cast<const float *>(block+0x1C),r=*reinterpret_cast<const float *>(block+0x20);
@@ -767,6 +888,7 @@ bool SyncFogHooks(std::string *err) {
 } // namespace
 
 void RenderMissionClosed() {
+    TexturePrefetchReset();
     g_farCamera = nullptr;
     g_gameFar = 0;
     FrameCameraMissionClosed();
@@ -815,13 +937,25 @@ bool SceneResidencyState(MmlMod *mod,MmlSceneResidencyState *out){
 void SceneResidencyModGone(MmlMod *mod){if(g_residency.erase(mod))ResidencyReconcileLater();}
 void SceneResidencySceneChanged(){g_residency.clear();g_residencyFailed=false;++g_residencyScene;ResidencyReconcileLater();}
 
+float RenderCameraEnvelope(const MmlViewCamera &camera) {
+    // A sphere contains all far-frustum corners even when looking straight up or down.
+    const float tx = std::max(std::abs(camera.tan_left), std::abs(camera.tan_right));
+    const float ty = std::max(std::abs(camera.tan_up), std::abs(camera.tan_down));
+    return camera.far_z * std::sqrt(1.0f + tx * tx + ty * ty);
+}
+
+float RenderNativeLodQuality() {
+    if (g_wholeCity || g_customDistance || !game::g_ls3d || !game::Ls3d().rsLodQuality) return 0;
+    const uintptr_t base = ModuleBase("LS3DF.dll");
+    float quality = 0;
+    if (base) MemRead(base + game::Ls3d().rsLodQuality, &quality, sizeof quality);
+    return std::isfinite(quality) && quality > 0 ? quality : 0;
+}
+
 void RenderDistanceCamera(MmlViewCamera *c) {
     if (!c || (!g_customDistance && !g_wholeCity)) return;
     c->far_z = g_cityFar;
-    // A horizontal streaming circle contains all far-frustum corners even when looking straight up/down.
-    const float tx = std::max(std::abs(c->tan_left), std::abs(c->tan_right));
-    const float ty = std::max(std::abs(c->tan_up), std::abs(c->tan_down));
-    g_streamRadius = g_cityFar * std::sqrt(1.0f + tx * tx + ty * ty);
+    g_streamRadius = RenderCameraEnvelope(*c);
 }
 
 void CityFollowsCamera() {
@@ -833,6 +967,7 @@ void CityFollowsCamera() {
 }
 
 void RenderBeforeReset() {
+    TexturePrefetchReset();
     if (g_block) g_block->Release();
     g_block = nullptr;
     g_blockFor = nullptr;

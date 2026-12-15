@@ -157,7 +157,7 @@ const char *EventName(int type) {
                                   "GAME_SAVING", "GAME_LOADED", "PEDESTRIAN_HIT", "BULLET_HIT", "CAR_CRASH", "HUMAN_FELL",
                                   "ITEM_GAINED", "ITEM_LOST", "MONEY_CHANGED", "DEVICE_RESET_BEGIN", "DEVICE_RESET_END",
                                   "TRANSPORT_OCCUPANT_KILL", "TRAFFIC_DRIVER_CLONE", "TRANSPORT_SHOT", "DOG_HIT",
-                                  "SCRIPT_DEBUG_TEXT"};
+                                  "SCRIPT_DEBUG_TEXT", "VEHICLE_PHYSICS_STEP", "VEHICLE_CONTACT"};
     static_assert(sizeof names / sizeof names[0] == MML_EVENT_COUNT_, "a name for every MML_EVENT_*");
     return type >= 0 && type < static_cast<int>(sizeof names / sizeof names[0]) ? names[type] : "event";
 }

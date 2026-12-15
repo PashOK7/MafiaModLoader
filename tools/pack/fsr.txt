@@ -1,0 +1,24 @@
+Mafia AMD FidelityFX Super Resolution
+
+Extract into a clean Mafia: The City of Lost Heaven 1.0 or 1.2 folder where
+Game.exe is located. The archive uses Windows Direct3D 9Ex and the loader's
+Direct3D 11 graphics bridge. The 64-bit process runs AMD FSR SDK 2.4.0
+on Direct3D 12. The AMD runtime selects the supported upscaler for the
+active GPU. FSR 3.1 covers compatible AMD, Intel and NVIDIA GPUs.
+FSR 4 is available on supported AMD Radeon hardware.
+
+Open Options > Mods > Upscaler. Method chooses Off, AMD FSR or
+NVIDIA DLSS. Quality is the default preset. Native AA reconstructs the
+picture at full resolution. The other presets reduce the world's
+render resolution. HUD and menus retain the display resolution.
+
+To upgrade an existing installation, disable the old fsr and dlss_nr
+mod manifests and copy mml\mods\antialiasing. Make sure
+mml\sidecar\mml-sidecar64.exe is present before restarting the game.
+FSR works with the included runtime. To use the optional DLSS method,
+place a licensed nvngx_dlss.dll beside the Upscaler manifest.
+F12 switches between FSR and DLSS when the DLSS runtime is installed.
+
+Included
+
+{inside}

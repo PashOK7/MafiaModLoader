@@ -49,7 +49,7 @@ StepFn oStep;
 CarSweepFn oCarSweep;
 CarHitFn oCarHit;
 
-struct StepScope { void *element, *model; V3 accepted; };
+struct StepScope { void *element, *model; V3 accepted; bool getUp; };
 thread_local const StepScope *g_step;
 struct PositionSwap { void *element, *model; MmlVec3 before, temporary; bool committed = false; };
 struct CarScope { std::vector<PositionSwap> &swaps; CarScope *parent; };
@@ -104,12 +104,18 @@ void NotifyImpact(const MotionOwners &owners, const MmlPedCarImpact &impact) {
 }
 
 void __fastcall PedTick(void *element, void *edx, int dt) {
-    if (!g_motion || MissionState() == MML_MISSION_LOADING) {
+    if (MissionState() == MML_MISSION_LOADING) {
+        oTick(element, edx, dt);
+        return;
+    }
+    void *model = game::at<void *>(element, kPedModel);
+    const bool getUp = AnimsPedestrianGetUpSweep(element, model, game::at<int>(element, kPedAnimation));
+    if (!g_motion && !getUp) {
         oTick(element, edx, dt);
         return;
     }
     const auto *parent = g_step;
-    const StepScope step{element, game::at<void *>(element, kPedModel), game::at<V3>(element, kPedPos)};
+    const StepScope step{element, model, game::at<V3>(element, kPedPos), getUp};
     g_step = &step;
     __try { oTick(element, edx, dt); }
     __finally { g_step = parent; }
@@ -122,8 +128,10 @@ void *__stdcall PedStep(const V3 *start, const V3 *delta, float radius, V3 *at, 
         const auto owners = g_motion;
         const V3 offset = step->accepted - game::at<V3>(step->element, kPedClipStart);
         MmlPedMotion ped{};
-        if (owners && std::isfinite(Dot(offset, offset)) && MotionSample(step->element, &ped) &&
-            ped.model == step->model && Correction(*owners, MML_PED_STEP_SWEEP, ped)) {
+        if (std::isfinite(Dot(offset, offset)) && MotionSample(step->element, &ped) && ped.model == step->model &&
+            (step->getUp || (owners && Correction(*owners, MML_PED_STEP_SWEEP, ped)))) {
+            // The clip origin includes travel the walker has already accepted.
+            // Keep the native endpoint and test only the current movement.
             const V3 previous = *start + offset, remaining = *delta - offset;
             if (Dot(remaining, remaining) < 1e-10f) return nullptr;
             return oStep(&previous, &remaining, radius, at, normal, moving, stat);
@@ -270,6 +278,8 @@ void Collect(std::vector<void *> *out) {
 }
 
 } // namespace
+
+bool PedMotionEnsure(std::string *error) { return EnsureMotionHooks(error); }
 
 int PedMotionProvider(MmlMod *mod, const MmlPedMotionProvider *provider, std::string *error) {
     if (!provider) { PedMotionModGone(mod); return 1; }

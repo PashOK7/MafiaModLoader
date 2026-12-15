@@ -1,0 +1,270 @@
+--- a/src/d3d9/d3d9_common_texture.cpp
++++ b/src/d3d9/d3d9_common_texture.cpp
+@@ -17,6 +17,7 @@
+           D3DRESOURCETYPE           ResourceType,
+           HANDLE*                   pSharedHandle)
+     : m_device(pDevice), m_desc(*pDesc), m_type(ResourceType), m_d3d9Interop(pInterface, this) {
++    m_deviceTrialEnabled = pDevice->TextureTrialEnabled();
+     if (m_desc.Format == D3D9Format::Unknown)
+       m_desc.Format = (m_desc.Usage & D3DUSAGE_DEPTHSTENCIL)
+                     ? D3D9Format::D24X8
+@@ -823,26 +824,61 @@
+     AuditTransfer(true, dirtyBytes, submitted);
+   }
+ 
+-  HRESULT D3D9CommonTexture::ReleaseTrialImage() {
+-    if (!m_device->TextureTrialEnabled() || m_type != D3DRTYPE_TEXTURE
++  bool D3D9CommonTexture::CanReleaseTrialImage() const {
++    if (!m_deviceTrialEnabled || m_type != D3DRTYPE_TEXTURE
+      || !IsManaged() || m_desc.Usage || !m_image || m_image->info().shared
+-     || m_trialNeedsRestore || IsAnySubresourceLocked())
+-      return D3DERR_INVALIDCALL;
++     || m_trialInteropExposed || m_trialNeedsRestore || IsAnySubresourceLocked())
++      return false;
+ 
+     for (UINT level = 0; level < CountSubresources(); level++) {
+       if (NeedsReadback(level))
+-        return D3DERR_INVALIDCALL;
+-    }
+-
+-    if (!m_device->DrainTextureTrial(this))
+-      return D3DERR_INVALIDCALL;
+-
++        return false;
++    }
++    return m_device->TextureTrialUnbound(this);
++  }
++
++  HRESULT D3D9CommonTexture::ReleaseTrialImage() {
++    if (m_trialReleaseFence || !CanReleaseTrialImage())
++      return D3DERR_INVALIDCALL;
++    m_device->DrainTextureTrial();
++    DetachTrialImage();
++    return D3D_OK;
++  }
++
++  HRESULT D3D9CommonTexture::ScheduleTrialRelease() {
++    if (m_trialReleaseFence || !CanReleaseTrialImage())
++      return D3DERR_INVALIDCALL;
++    m_trialReleaseFence = m_device->QueueTextureTrialFence();
++    return D3D_OK;
++  }
++
++  HRESULT D3D9CommonTexture::PollTrialRelease() {
++    if (!m_trialReleaseFence || !CanReleaseTrialImage()) {
++      CancelTrialRelease();
++      return D3DERR_INVALIDCALL;
++    }
++
++    if (!m_device->TextureTrialFenceReady(m_trialReleaseFence))
++      return S_FALSE;
++
++    const auto imageBytes = m_image->getMemoryInfo().size;
++    const auto usedBefore = m_device->GetTrialMemoryUsed();
++    CancelTrialRelease();
++    DetachTrialImage();
++    const auto usedAfter = m_device->GetTrialMemoryUsed();
++    LARGE_INTEGER clock;
++    QueryPerformanceCounter(&clock);
++    Logger::info(str::format("MML_TEXTURE reclaim ", m_auditId, " ", GetTickCount64(), " ",
++      clock.QuadPart, " ", imageBytes, " ", usedBefore > usedAfter ? usedBefore - usedAfter : 0));
++    return D3D_OK;
++  }
++
++  void D3D9CommonTexture::DetachTrialImage() {
+     m_sampleView = {};
+     m_image = nullptr;
+     m_trialNeedsRestore = true;
+     SetAllNeedUpload();
+     AddDirtyBox(nullptr, 0);
+-    return D3D_OK;
+   }
+ 
+   bool D3D9CommonTexture::RecreateTrialImage() {
+--- a/src/d3d9/d3d9_common_texture.h
++++ b/src/d3d9/d3d9_common_texture.h
+@@ -403,6 +403,14 @@
+     void PreLoadAll();
+     void PreLoadSubresource(UINT Subresource);
+     HRESULT ReleaseTrialImage();
++    HRESULT ScheduleTrialRelease();
++    HRESULT PollTrialRelease();
++    void CancelTrialRelease() { m_trialReleaseFence = 0; }
++    void TrackTrialInterop() {
++      if (m_deviceTrialEnabled) m_trialInteropExposed = true;
++      CancelTrialRelease();
++    }
++    UINT64 GetAuditId() const { return m_auditId; }
+     bool RecreateTrialImage();
+     bool TrialNeedsRestore() const { return m_trialNeedsRestore; }
+     void FinishTrialRestore() { m_trialNeedsRestore = false; }
+@@ -538,6 +546,12 @@
+     D3D9ColorView                 m_sampleView;
+     UINT                          m_sampleLod = 0;
+     bool                          m_trialNeedsRestore = false;
++    bool                          m_trialInteropExposed = false;
++    bool                          m_deviceTrialEnabled = false;
++    uint64_t                      m_trialReleaseFence = 0;
++
++    bool CanReleaseTrialImage() const;
++    void DetachTrialImage();
+ 
+     D3D9SubresourceBitset         m_locked = { };
+ 
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -4731,6 +4731,11 @@
+ 
+     auto oldTexture = GetCommonTexture(m_state.textures[StateSampler]);
+     auto newTexture = GetCommonTexture(pTexture);
++    if (m_textureTrial && newTexture)
++      newTexture->CancelTrialRelease();
+     if (unlikely(newTexture && newTexture->TrialNeedsRestore())) {
+-      if (!UploadManagedTexture(newTexture))
++      const auto dirtyBytes = newTexture->AuditDirtyBytes();
++      const bool submitted = UploadManagedTexture(newTexture);
++      newTexture->AuditTransfer(false, dirtyBytes, submitted);
++      if (!submitted)
+         return D3DERR_OUTOFVIDEOMEMORY;
+@@ -5089,6 +5094,8 @@
+       const D3DBOX*                 pBox,
+             DWORD                   Flags) {
+     D3D9DeviceLock lock = LockDevice();
++    if (m_textureTrial)
++      pResource->CancelTrialRelease();
+ 
+     UINT Subresource = pResource->CalcSubresource(Face, MipLevel);
+ 
+@@ -6665,22 +6672,34 @@
+   }
+ 
+ 
+-  bool D3D9DeviceEx::DrainTextureTrial(D3D9CommonTexture* texture) {
+-    if (ShouldRecord())
++  bool D3D9DeviceEx::TextureTrialUnbound(const D3D9CommonTexture* texture) {
++    if (ShouldRecord() || IsDeviceLost())
+       return false;
+     for (uint32_t slot : bit::BitMask(m_textureSlotTracking.bound)) {
+       if (GetCommonTexture(m_state.textures[slot]) == texture)
+         return false;
+     }
+ 
+-    // Drop stale views of unbound textures on the CS thread before draining.
+-    const uint32_t stale = m_textureSlotTracking.textureDirty & ~m_textureSlotTracking.bound;
+-    if (stale)
+-      UndirtyTextures(stale);
++    return true;
++  }
++
++  uint64_t D3D9DeviceEx::QueueTextureTrialFence() {
++    // Drop stale backend bindings. Keep the frontend bits dirty so normal draw
++    // preparation binds any valid replacement samplers before use.
++    if (const auto dirty = m_textureSlotTracking.textureDirty)
++      UnbindTextures(dirty);
++    return m_submissionId + 1;
++  }
++
++  bool D3D9DeviceEx::TextureTrialFenceReady(uint64_t fence) {
++    return m_submissionFence->value() >= fence;
++  }
++
++  void D3D9DeviceEx::DrainTextureTrial() {
++    QueueTextureTrialFence();
+     ExecuteFlush(false);
+     SynchronizeCsThread(DxvkCsThread::SynchronizeAll);
+     m_dxvkDevice->waitForIdle();
+-    return true;
+   }
+ 
+   void D3D9DeviceEx::InitializeTrialImage(const Rc<DxvkImage>& image) {
+@@ -6698,6 +6717,8 @@
+   }
+ 
+   bool D3D9DeviceEx::UploadManagedTexture(D3D9CommonTexture* pResource) {
++    if (m_textureTrial)
++      pResource->CancelTrialRelease();
+     if (unlikely(pResource->TrialNeedsRestore()) && !pResource->RecreateTrialImage())
+       return false;
+     for (uint32_t subresource = 0; subresource < pResource->CountSubresources(); subresource++) {
+--- a/src/d3d9/d3d9_device.h
++++ b/src/d3d9/d3d9_device.h
+@@ -946,7 +946,10 @@
+ 
+     bool TextureAuditEnabled() const { return m_textureAudit; }
+     bool TextureTrialEnabled() const { return m_textureTrial; }
+-    bool DrainTextureTrial(D3D9CommonTexture* texture);
++    bool TextureTrialUnbound(const D3D9CommonTexture* texture);
++    void DrainTextureTrial();
++    uint64_t QueueTextureTrialFence();
++    bool TextureTrialFenceReady(uint64_t fence);
+     void InitializeTrialImage(const Rc<DxvkImage>& image);
+     uint64_t GetTrialMemoryUsed();
+ 
+--- a/src/d3d9/d3d9_interfaces.h
++++ b/src/d3d9/d3d9_interfaces.h
+@@ -104,6 +104,10 @@
+ IMmlD3D9TextureTrial : public IUnknown {
+   virtual HRESULT STDMETHODCALLTYPE ReleaseImage() = 0;
+   virtual HRESULT STDMETHODCALLTYPE GetImageState(UINT64* imageBytes, UINT64* usedBytes, BOOL* needsRestore) = 0;
++  virtual HRESULT STDMETHODCALLTYPE ScheduleRelease() = 0;
++  virtual HRESULT STDMETHODCALLTYPE PollRelease() = 0;
++  virtual void STDMETHODCALLTYPE CancelRelease() = 0;
++  virtual UINT64 STDMETHODCALLTYPE GetAuditId() = 0;
+ };
+ 
+ 
+--- a/src/d3d9/d3d9_interop.cpp
++++ b/src/d3d9/d3d9_interop.cpp
+@@ -108,6 +108,25 @@
+     return m_texture->ReleaseTrialImage();
+   }
+ 
++  HRESULT STDMETHODCALLTYPE D3D9VkInteropTexture::ScheduleRelease() {
++    auto lock = m_texture->Device()->LockDevice();
++    return m_texture->ScheduleTrialRelease();
++  }
++
++  HRESULT STDMETHODCALLTYPE D3D9VkInteropTexture::PollRelease() {
++    auto lock = m_texture->Device()->LockDevice();
++    return m_texture->PollTrialRelease();
++  }
++
++  void STDMETHODCALLTYPE D3D9VkInteropTexture::CancelRelease() {
++    auto lock = m_texture->Device()->LockDevice();
++    m_texture->CancelTrialRelease();
++  }
++
++  UINT64 STDMETHODCALLTYPE D3D9VkInteropTexture::GetAuditId() {
++    return m_texture->GetAuditId();
++  }
++
+   HRESULT STDMETHODCALLTYPE D3D9VkInteropTexture::GetImageState(
+           UINT64*               imageBytes,
+           UINT64*               usedBytes,
+@@ -127,6 +146,13 @@
+           VkImage*              pHandle,
+           VkImageLayout*        pLayout,
+           VkImageCreateInfo*    pInfo) {
++    auto lock = m_texture->Device()->LockDevice();
++    m_texture->TrackTrialInterop();
++    if (m_texture->TrialNeedsRestore()) {
++      if (!m_texture->Device()->UploadManagedTexture(m_texture))
++        return D3DERR_OUTOFVIDEOMEMORY;
++      m_texture->Device()->MarkTextureUploaded(m_texture);
++    }
+     const Rc<DxvkImage> image = m_texture->GetImage();
+     
+     if (unlikely(!image)) {
+--- a/src/d3d9/d3d9_interop.h
++++ b/src/d3d9/d3d9_interop.h
+@@ -76,6 +76,10 @@
+ 
+     HRESULT STDMETHODCALLTYPE ReleaseImage() final;
+     HRESULT STDMETHODCALLTYPE GetImageState(UINT64* imageBytes, UINT64* usedBytes, BOOL* needsRestore) final;
++    HRESULT STDMETHODCALLTYPE ScheduleRelease() final;
++    HRESULT STDMETHODCALLTYPE PollRelease() final;
++    void STDMETHODCALLTYPE CancelRelease() final;
++    UINT64 STDMETHODCALLTYPE GetAuditId() final;
+ 
+     D3D9CommonTexture* GetCommonTexture() { return m_texture; }
+ 

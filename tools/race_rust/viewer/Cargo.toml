@@ -1,0 +1,10 @@
+[package]
+name = "race-search-viewer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow"] }
+mml-race-kernels = { path = ".." }
+serde_json = "1"

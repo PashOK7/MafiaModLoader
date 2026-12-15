@@ -28,6 +28,7 @@ struct Drop {
     MmlMod *holder = nullptr;
     uint32_t releaseSequence = 0;
     MmlVec3 releaseVelocity{};
+    int impactGroup = -1;
 };
 std::vector<Drop> g_drops;
 uint32_t g_lastId;
@@ -51,6 +52,21 @@ auto ById(uint32_t id) {
     return std::find_if(g_drops.begin(), g_drops.end(), [id](const Drop &drop) { return drop.id == id; });
 }
 
+// Saved pickups have no flying actor. Recover the group assigned by DropOutItems
+// from its original inventory ID.
+int SavedImpactGroup(uint16_t item) {
+    switch (item) {
+    case 2: case 3: case 20: case 25: case 29: case 31: return 11;
+    case 4: case 28: return 10;
+    case 5: case 10: case 11: case 12: case 13: case 14: return 12;
+    case 6: case 7: case 8: case 9: return 9;
+    case 15: return 0;
+    case 17: return 3;
+    case 18: return 8;
+    default: return -1;
+    }
+}
+
 int __fastcall Add(void *registry, void *, Pickup *pickup) {
     const auto caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const int result = oAdd(registry, pickup);
@@ -72,7 +88,9 @@ int __fastcall Add(void *registry, void *, Pickup *pickup) {
         if (++g_lastId == 0) ++g_lastId;
         const uint32_t phase = pickup->actor ? MML_DROP_FLYING :
             caller == E().droppedLoadReturn ? MML_DROP_RESTORED : MML_DROP_PICKUP;
-        g_drops.push_back({g_lastId, phase, pickup});
+        auto &drop = g_drops.emplace_back(Drop{g_lastId, phase, pickup});
+        drop.impactGroup = pickup->actor ? game::at<int>(pickup->actor, game::PublicPhysics().impactGroup)
+                                        : SavedImpactGroup(static_cast<uint16_t>(pickup->item));
     }
     return result;
 }
@@ -166,6 +184,15 @@ void DroppedItemsInit() {
 }
 
 void DroppedItemsReset() { g_drops.clear(); }
+bool DroppedItemImpactGroup(MmlMod *mod, void *frame, int *group) {
+    const auto it = std::find_if(g_drops.begin(), g_drops.end(), [mod, frame](const Drop &drop) {
+        return drop.owner == mod && !drop.holder && drop.pickup && drop.pickup->frame == frame;
+    });
+    if (it == g_drops.end()) return false;
+    *group = it->impactGroup;
+    return true;
+}
+
 void DroppedItemsModGone(MmlMod *mod) {
     for (Drop &drop : g_drops) {
         if (drop.owner == mod) drop.owner = nullptr;

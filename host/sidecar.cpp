@@ -68,6 +68,7 @@ std::map<std::string, HalfState> g_halves;
 std::map<std::string, std::string> g_commands;   // "<mod>.<name>" -> help
 struct SharedTex { HANDLE handle; uint32_t w, h, format, generation; uint64_t stamp; };
 uint64_t g_texStamp;
+std::atomic<uint64_t> g_textureRevision{0};
 std::map<std::string, std::map<std::string, SharedTex>> g_textures;   // mod -> name -> texture
 struct SharedFence { HANDLE handle; uint32_t generation; uint64_t stamp; };
 std::map<std::string, std::map<std::string, SharedFence>> g_fences;   // mod -> name -> fence (stamped as the textures)
@@ -222,6 +223,7 @@ void Handle(uint32_t type, uint32_t aux, const std::string &payload) {
         if (it != m.end() && it->second.handle) CloseHandle(it->second.handle);
         m[name] = SharedTex{reinterpret_cast<HANDLE>(static_cast<uintptr_t>(j.value("handle", 0ull))), j.value("width", 0u),
                             j.value("height", 0u), j.value("format", 0u), j.value("generation", 0u), ++g_texStamp};
+        ++g_textureRevision;
         break;
     }
     case side::kFence: {
@@ -251,6 +253,7 @@ void Handle(uint32_t type, uint32_t aux, const std::string &payload) {
         if (it != m.end()) {
             if (it->second.handle) CloseHandle(it->second.handle);
             m.erase(it);
+            ++g_textureRevision;
         }
         break;
     }
@@ -335,6 +338,7 @@ DWORD WINAPI Watcher(void *proc) {
         g_commands.clear();
         for (auto &m : g_textures) for (auto &t : m.second) if (t.second.handle) CloseHandle(t.second.handle);
         g_textures.clear();
+        ++g_textureRevision;
         for (auto &m : g_fences) for (auto &f : m.second) if (f.second.handle) CloseHandle(f.second.handle);
         g_fences.clear();
         ULONGLONG now = GetTickCount64();
@@ -553,6 +557,8 @@ std::vector<std::pair<std::string, std::string>> SidecarCommands() {
 
 // A half's shared texture, for its 32-bit half (gfx.cpp opens it on its device): false, none of that name. The handle
 // kept here is closed when the half makes the texture anew, so the caller gets a copy of its own.
+uint64_t SidecarTextureRevision() { return g_textureRevision.load(); }
+
 bool SidecarTexture(const std::string &mod, const std::string &name, SidecarTex *out, bool dup) {
     std::lock_guard<std::mutex> lk(g_mx);
     auto m = g_textures.find(mod);

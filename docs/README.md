@@ -32,6 +32,10 @@ Do not infer installed capabilities or publication from a document date or API v
 | [Soundscape](../mods/examples/soundscape/README.md) | Optional visualization and its measurement/model limits |
 | [Draw probe](../mods/examples/draw_probe/README.md) | Optional bounded CPU draw-submission telemetry; not a pixel proof |
 | [Vehicle prediction](VEHICLE_PREDICTION.md) | Native trace capture, offline scoring and trajectory baselines for both builds |
+| [Fair Play steering](RACE_STEERING.md) | Lab controller, native reference laps and the opening-sector benchmark |
+| [Minimum-time driving architecture](JOINT_RACE_ARCHITECTURE.md) | Physical policy search, GPU throughput and native qualification |
+| [Autopilot development plan](AUTOPILOT_DEVELOPMENT_PLAN.md) | Current execution order, open control restrictions and acceptance on three asphalt routes |
+| [Racing regression baselines](RACE_BASELINES.md) | Archived surveys, prepared and cold records, and repeatable comparison inputs |
 | [Radar car lifetime](HUD_CAR_LIFETIME.md) | Native car carry across missions, borrowed HUD references and both-build regression |
 | [DirectSound regression](../tests/dsound/README.md) | Opt-in synthetic playback/capture, separate from silent background tests |
 

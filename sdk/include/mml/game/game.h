@@ -432,7 +432,8 @@ struct Car {
     float SteerWanted() const { return v<float>(Exe().vehSteerWanted); }   // what the driver asks for
     float SteerMax() const { return v<float>(Exe().vehSteerMax); }     // the limit at this speed
     float Steering() const { float m = SteerMax(); return m > 1e-4f ? SteerAngle() / m : 0.0f; }   // -1 left .. 1 right
-    int Gear() const { return v<int>(Exe().vehGear); }                 // -1 reverse, 0 neutral, 1...
+    int Gear() const { return v<int>(Exe().vehGear); }                 // selected gear: -1 reverse, 0 neutral, 1...
+    int EffectiveGear() const { return v<int>(Exe().vehGear - 4); }    // MotorRot's ratio in both builds
     int GearMax() const { return v<int>(Exe().vehGearMax); }
     float Rpm() const { return EngineOn() ? v<float>(Exe().vehRps) * 60.0f : 0.0f; }   // as C_Vehicle::GetRotations
     float Fuel() const { return v<float>(Exe().vehFuel); }             // litres

@@ -6,7 +6,7 @@ import struct
 from mml_game import dist
 
 
-def fire_at(g, point, damage=42, direction=(0,-1,0)):
+def fire_at(g, point, damage=42, direction=(0,-1,0), *, pellets=1, reach=160):
     state = g.call('game')
     blob = g.call('mem.read', addr=hex(int(state['mission'], 16) + 0x24), size=4)
     engine = struct.unpack('<I', bytes.fromhex(blob['hex']))[0]
@@ -16,7 +16,7 @@ def fire_at(g, point, damage=42, direction=(0,-1,0)):
     g.call('native.call', at='0x5A84A0' if g.build == '1.2' else '0x5E3DF0', conv='thiscall',
            this=engine, ret='uint',
            args=[int(state['player'], 16), *map(bits, start),
-                 *map(bits, [160 * component for component in direction]), bits(damage), 0, 0, 1])
+                 *map(bits, [reach * component for component in direction]), bits(damage), 0, 0, pellets])
 
 
 def test_corpse_and_grounded_weapon(g):
@@ -197,6 +197,114 @@ def test_native_mission_prop(g):
             break
         g.sleep(40)
     g.check('the mission can destroy its actor and release the provider body', not adopted())
+
+
+def test_phone_booth_fragments(g):
+    mod = 'ragdoll'
+    probe = 'sdk_interop_probe'
+    for required in (mod, probe):
+        if not next(m for m in g.call('mods.list') if m['id'] == required)['loaded']:
+            g.call('mod.load', id=required)
+            g.later('mod.unload', id=required)
+    if not g.check('Tommy can reach the Little Italy booth on foot', g.on_foot()):
+        return
+    g.sleep(650)  # let the native exit animation finish after the seat pointer clears
+
+    x, y, z = booth = [-1958.33, -4.67, -20.15]
+    floor = g.call('world.ground', at=[x + 2.5, y + 3, z])
+    approach = [x + 2.5, floor['height'] + .02, z]
+    g.tool('teleport', actor='player', to=approach, dir=[-1, 0, 0])
+    # After the laboratory teleport the scenery cache is still centred on the start.
+    # Let the regular scan settle before timing the native fracture handoff.
+    g.sleep(4500)
+    if not g.check('Tommy remains near the booth while its collision loads', dist(g.player()['pos'], approach) < 1):
+        return
+    expected = {'PHbox01', 'Object03', 'Object04', 'Object05', 'Object08'}
+
+    def pieces():
+        return {a['actor']: a['name'] for a in g.call('world.near', at=booth, radius=8)['actors']
+                if a['type'] == 0x1A and a['name'] in expected}
+
+    for dx, dz in [(-1, 0), (1, 0), (0, 1), (0, -1)]:
+        hit = g.call('world.ray', **{'from': [x - 2*dx, y + 1.1, z - 2*dz],
+                                    'to': [x + .2*dx, y + 1.1, z + .2*dz],
+                                    'no_people': True, 'no_cars': True})
+        if hit['hit']:
+            fire_at(g, hit['pos'], direction=(dx, 0, dz), damage=350, reach=6)
+            g.sleep(300)
+        actors = pieces()
+        if set(actors.values()) == expected:
+            break
+    if not g.check('the native fracture created all five fragments', set(actors.values()) == expected, actors):
+        return
+
+    def physical():
+        return {p['native_actor']: p for p in g.call('ragdoll.model_physics')['props']
+                if p['native_actor'] in actors and p['ready'] and p['faces'] > 0}
+
+    under_booth = None
+    for _ in range(120):
+        bodies = physical()
+        if bodies.keys() == actors.keys():
+            if under_booth is None:
+                under_booth = g.call('ragdoll.static_floor', at=[x, y + 2, z])
+            if all(p['speed'] < .02 for p in bodies.values()):
+                break
+        g.sleep(55)
+    if not g.check('Jolt adopted the original fracture actors with model-derived shapes',
+                   bodies.keys() == actors.keys(), (bodies, actors)):
+        return
+
+    def native_boxes():
+        return {shape.get('actor') for shape in g.call('world.shapes', at=booth, radius=8, limit=300)['shapes']}
+
+    def shadow_modes():
+        # LS3D SetShadowMode selects these two bits on the native visual in both builds.
+        return {a: int.from_bytes(bytes.fromhex(g.call('mem.read',
+                    addr=hex(int(p['prop'], 16) + 0x1D8), size=4)['hex']), 'little') & 0x600
+                for a, p in bodies.items()}
+
+    g.check('the fragments have no duplicate native collider', not actors.keys() & native_boxes())
+    active_modes = shadow_modes()
+    g.check('physical fragments do not receive the native projected shadows', not any(active_modes.values()),
+            active_modes)
+
+    g.check('the original fixed booth collider is gone when the moving models enter the solver',
+            under_booth and under_booth['native'] is not None and under_booth['solver'] is not None and
+            abs(under_booth['native'] - under_booth['solver']) < .005, under_booth)
+
+    clearances = {}
+    for actor, prop in bodies.items():
+        low = g.call(probe+'.mesh_sample', frame=prop['prop'])['lowest']
+        ground = g.call('ragdoll.static_floor', at=[low[0], low[1] + .4, low[2]])
+        if ground['native'] is not None and ground['solver'] is not None and ground['solver_normal_y'] > .5:
+            if abs(ground['native'] - ground['solver']) < .005:
+                clearances[actors[actor]] = low[1] - ground['native']
+    g.check('resting visual surfaces clear the sampled street within the solver tolerance',
+            len(clearances) >= 3 and min(clearances.values()) >= -.003, clearances)
+
+    roof = next(actor for actor, name in actors.items() if name == 'Object08')
+    frame = bodies[roof]['prop']
+    hit_roof = False
+    for direction in [(.8660254, -.5, 0), (-.8660254, -.5, 0), (0, -.5, .8660254)]:
+        before = physical()[roof]['shots']
+        mesh = g.call(probe+'.mesh_sample', frame=frame)
+        fire_at(g, mesh['point'], direction=direction, damage=40, reach=2)
+        g.sleep(100)
+        impact = physical()[roof]
+        if impact['shots'] == before + 1 and abs(impact['shot_impulse'] - 20) < .02:
+            hit_roof = True
+            break
+    g.check('a native bullet hits the rendered roof and applies the native impulse', hit_roof, impact)
+
+    g.call('mod.unload', id=mod)
+    try:
+        g.check('withdrawing the provider restores the same five native colliders', actors.keys() <= native_boxes())
+        modes = shadow_modes()
+        g.check('withdrawing the provider restores the original receiving modes', all(m == 0x200 for m in modes.values()),
+                modes)
+    finally:
+        g.call('mod.load', id=mod)
 
 
 def test_native_drop_lifecycle(g):

@@ -1,5 +1,86 @@
 # Current project status
 
+Mafia10Fixes has loader `2073E4B9…` and ragdoll 0.1.73 `1DE28553…`.
+The December 15 vehicle telemetry and stock feedback update passed the
+combined SDK and telemetry suite on both retail builds, 34 checks each.
+Physical wheel verification is pending. See the [validation record](JOURNAL.md#2026-12-15--vehicle-telemetry-and-stock-driving-feedback).
+
+On the December 5 base, both retail builds verified native crate handoff and
+restoration, Tommy's contact with the stack, and a Thunderbird impact against
+the solid concave `popel01` collider. The active owner binaries matched the
+installed artifacts.
+[Native crate and barrel validation](JOURNAL.md#2026-12-07--native-crates-and-solid-concave-props-in-jolt).
+
+Both retail builds previously passed the mission 11 non-finite-contact
+replay and displayed their Jolt shape wireframes.
+[NaN reproduction and verification](JOURNAL.md#2026-12-07--non-finite-rigid-bodies-during-vehicle-contact).
+
+Both retail builds previously verified native Tommy movement against Jolt
+props and spatial impact audio for dropped weapons and scene objects.
+[Walking and impact-audio validation](JOURNAL.md#2026-12-07--native-walking-and-impact-audio-for-rigid-props).
+Moving vehicle surfaces use swept contact constraints for loose bodies.
+The same generic model-prop fixture passes in 1.0 and 1.2. The existing
+wheel-to-road penetration of some casings remains open.
+[Vehicle contacts and validation](JOURNAL.md#2026-12-07--loose-rigid-contacts-with-moving-vehicles).
+The matched Thunderbird fixture cleared the trapped limbs on both retail
+builds. The rigid item provider and F8 are available.
+The five fragments of the Little Italy phone booth enter the same physics
+world as Tommy's ragdoll. Both retail builds passed ownership, fragment
+contact, ragdoll contact and native restoration checks.
+[Phone booth validation](JOURNAL.md#2026-12-07--phone-booth-fragment-physics).
+The rigid cooker preserves openings in the rendered geometry. Both builds
+verified native bullet impulse, suppression of projected shadows and removal
+of the old fixed booth from the solver at fracture. A separate transient
+ground crossing of the base remains under investigation. The 1.2 base kept
+one corner below the street in the final replay.
+[Rigid model follow-up](JOURNAL.md#2026-12-07--loose-rigid-model-surfaces-shots-and-shadows).
+Enemy13C2 near TruckB now receives physics from its authored mission pose.
+[Scene corpse validation](JOURNAL.md#2026-12-07--mission-placed-corpses-restored).
+Ground-contact diagnostics are enabled for a repeat of the reported penetration.
+[Ground-contact recording](JOURNAL.md#2026-12-07--ragdoll-ground-contact-recording).
+The loader starts a new handoff when the engine ejects into a pool slot.
+Both retail builds passed Colt and shotgun slot reuse with Jolt and native
+shotgun motion after the provider unloads.
+[Casing lifecycle validation](JOURNAL.md#2026-12-07--casing-ownership-follows-native-ejection).
+Transferred casings persist without a timer. Both builds kept the original
+Colt and shotgun frames and bodies past 45 seconds.
+[Retention and shotgun audit](JOURNAL.md#2026-12-07--casing-retention-and-shotgun-input).
+Casing contacts and projectiles now share a model-sized cylinder. Both retail
+builds passed a native shotgun spread, a direct casing-to-casing collision,
+and rolling to rest after impact.
+[Casing collision and projectile checks](JOURNAL.md#2026-12-07--cylinder-contacts-and-projectiles-for-casings).
+Ctrl+Shift+F9 spawns 50 physical brass casings in a 20 cm cube centred three
+metres along the camera's aim. The loader retains spawned and ejected casings
+until mission cleanup or provider unload. Three presses retained 150
+physical casings on both retail builds.
+[Hotkey validation](JOURNAL.md#2026-12-07--three-metre-casing-cube-and-accumulation).
+The three-worker pipeline passed the 650-casing comparison in both labs.
+The original intersecting Thompson was recorded before the prior reload.
+[Solver comparison and incident](JOURNAL.md#2026-12-07--parallel-jolt-and-the-thompson-contact).
+Both builds ran 5,000 active casings without contact-buffer errors in the new
+build. The falling batch ran at about 4.6 FPS. Traces are enabled for the
+wheel-related floor crossing and for dropped weapon contacts with limbs.
+[Dense workload and contact evidence](JOURNAL.md#2026-12-07--weapon-contacts-wheel-crossings-and-5000-casings).
+[Bumper contact investigation, validation and rollback](JOURNAL.md#2026-12-07--moving-vehicle-mesh-contact).
+The preceding rigid item stage `10C45799…` passed 35 checks on each build.
+[Rigid item implementation, validation and rollback](JOURNAL.md#2026-12-07--universal-rigid-items-on-the-december-5-ragdoll).
+[Vehicle surface validation](JOURNAL.md#2026-12-06--vehicle-surface-stage-on-the-december-5-ragdoll).
+The original December 5 pair and the superseded December 6 installation
+are backed up. [Rollback receipt](JOURNAL.md#2026-12-06--december-5-ragdoll-restored-in-mafia10fixes).
+
+The owner reported changed pedestrian falls in ordinary Free Ride on the December 6 build.
+Mafia10LAB has the published `main` pair (`675c8d3` and `335cce2`) installed for comparison.
+Startup and ragdoll activation passed in the 1.0 lab.
+[Published build and backup](JOURNAL.md#2026-12-06--published-ragdoll-pair-in-the-10-lab).
+
+The December 6 reload debris update includes the casing visibility
+fix. Native Colt and Thompson magazines and both casing models
+use the shared rigid path. A transferred casing leaves one visible model and
+uses the original material-dependent sound on contact. Twelve live checks
+passed on each retail build. The owner's paused Free Ride and inventory
+were restored after installation.
+[Validation and rollback](JOURNAL.md#2026-12-06--duplicate-casing-visibility).
+
 Mafia10Fixes runs the updated D3d8to9/9Ex wrapper with the loader's
 vertex/index-buffer renaming. The native audit attributed 41.6 ms of a
 72.5 ms frame to buffer unlocks and locks. The updated wrapper excludes
@@ -17,7 +98,7 @@ The isolated host passed the drive and impact checks on both builds and is
 running in Mafia10Fixes.
 [Frame attribution](JOURNAL.md#2026-12-06--frame-time-with-ragdoll-unloaded).
 
-Mafia10Fixes is running ragdoll `EB2EF936…`. The update lets visible posed
+The December 6 ragdoll `EB2EF936…` let visible posed
 mission corpses join the shared skeletal provider, and retries temporarily
 unavailable native corpse bindings. Both builds passed the story corpse
 reveal, impact and hide check, as well as 42 live item and prop checks each.

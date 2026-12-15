@@ -126,6 +126,8 @@ typedef enum MmlEventType {
     MML_EVENT_TRANSPORT_SHOT = 39,         /* after a car or railway's native bullet response: transport_shot */
     MML_EVENT_DOG_HIT = 40,                /* after the native dog damage reaction: actor, dog_hit */
     MML_EVENT_SCRIPT_DEBUG_TEXT = 41,      /* script debug_text: name is borrowed UTF-8, actor is the program owner */
+    MML_EVENT_VEHICLE_PHYSICS_STEP = 42,   /* occupied car, one native Move. actor, dt, telemetry */
+    MML_EVENT_VEHICLE_CONTACT = 43,        /* occupied car, per contact. actor, other, crash */
     MML_EVENT_COUNT_
 } MmlEventType;
 
@@ -490,7 +492,8 @@ typedef struct MmlCarDynamics {
 
 typedef enum MmlWheelContactFlags {
     MML_WHEEL_GROUNDED = 1u,
-    MML_WHEEL_TOUCHED = 2u,      /* the wheel contacted something during the last solve */
+    MML_WHEEL_TOUCHED = 2u,      /* suspension at its compression stop (legacy name) */
+    MML_WHEEL_BOTTOMED = 2u,
     MML_WHEEL_DETACHED = 4u
 } MmlWheelContactFlags;
 
@@ -502,6 +505,69 @@ typedef struct MmlWheelContact {
     float suspension_force;           /* N along the suspension */
     float slip_sine;                  /* native unsigned lateral slip sine */
 } MmlWheelContact;
+
+/* Native wheel bits, distinct from MmlWheelContactFlags. */
+#define MML_TIRE_STEERED    0x1u
+#define MML_TIRE_DRIVEN     0x2u
+#define MML_TIRE_HANDBRAKE  0x4u
+#define MML_TIRE_GROUNDED   0x8u
+#define MML_TIRE_SQUEAL     0x10u
+#define MML_TIRE_LOCKED     0x20u
+#define MML_TIRE_BOTTOMED   0x40u
+#define MML_TIRE_SPIN       0x80u
+#define MML_TIRE_SLIDE      0x100u
+#define MML_TIRE_DETACHED   0x40000000u
+#define MML_TIRE_PUNCTURED  0x80000000u
+
+typedef struct MmlWheelTelemetry {
+    uint32_t input_flags, flags; /* at force input, then with this solve's squeal/lock/spin/slide */
+    MmlVec3 mount, hub;          /* local mounting point, world hub, metres */
+    float radius, length, rest_length, stiffness, damping[2];
+    float longitudinal_limit, lateral_limit; /* N */
+    uint32_t slip_valid;         /* native slip was recomputed, not bypassed by the handbrake */
+    MmlWheelContact contact;     /* geometry used by this force, unsupported material = -1 */
+} MmlWheelTelemetry;
+
+#define MML_TELEMETRY_WHEELS 32
+typedef struct MmlVehicleTelemetry {
+    uint32_t size, wheel_count;
+    uint64_t sequence;           /* increasing across car changes */
+    uint64_t timestamp_qpc;      /* QueryPerformanceCounter at solve completion */
+    float dt;                    /* seconds for this native substep */
+    MmlVec3 centre, velocity, angular_velocity, forward, right, up; /* step input, car_dynamics convention */
+    MmlVec3 velocity_after;      /* world m/s after integration */
+    float mass, speed, steer, steer_limit, rps, clutch, ratio;
+    float brake, handbrake_force, steer_wanted;
+    int engine_on;
+    int gear, effective_gear;    /* selected and engaged, -1 reverse, 0 neutral */
+    MmlWheelTelemetry wheels[MML_TELEMETRY_WHEELS];
+} MmlVehicleTelemetry;
+
+/* Bit i is the stock effect in slot i: friction, spring, impact, road, engine. */
+typedef struct MmlFfbState {
+    uint32_t size, muted, owned, created, active;
+    int steering_device[2]; /* binding 1 and 38, -1 when not bound to a joystick */
+    int has_car, driver_present, vehicle_enabled, direct_steering;
+    uint32_t blocked_starts;
+} MmlFfbState;
+
+/* Supported DirectInput effect types use the stock IJoy order. */
+#define MML_FFB_CONSTANT 1u
+#define MML_FFB_RAMP 2u
+#define MML_FFB_SQUARE 4u
+#define MML_FFB_SINE 8u
+#define MML_FFB_TRIANGLE 16u
+#define MML_FFB_SAW_UP 32u
+#define MML_FFB_SAW_DOWN 64u
+#define MML_FFB_SPRING 128u
+#define MML_FFB_DAMPER 256u
+#define MML_FFB_INERTIA 512u
+#define MML_FFB_FRICTION 1024u
+typedef struct MmlFfbDevice {
+    uint32_t size, capable, effects, acquire_requested;
+    int32_t capabilities_result, enumeration_result; /* HRESULT */
+    char guid[40], product[256]; /* instance GUID, UTF-8 product */
+} MmlFfbDevice;
 
 typedef enum MmlRagdollGripOp {
     MML_RAGDOLL_TRACE = 1,
@@ -575,6 +641,7 @@ typedef struct MmlEvent {
     const MmlTransportOccupant *transport_occupant; /* borrowed during the synchronous notification */
     const MmlTransportShot *transport_shot; /* borrowed during the synchronous notification */
     const MmlDogHit *dog_hit; /* borrowed during DOG_HIT */
+    const MmlVehicleTelemetry *telemetry; /* borrowed during VEHICLE_PHYSICS_STEP */
 } MmlEvent;
 
 #define MML_EVENT_HAS(ev, member) ((size_t)(ev)->size >= offsetof(MmlEvent, member) + sizeof((ev)->member))
@@ -973,6 +1040,46 @@ typedef struct MmlSceneResidencyState {
     float lo[3], hi[3];
 } MmlSceneResidencyState;
 
+/* A region in the native city cache. With CENTER omitted, use the resolved main camera.
+ * The budget is an upper bound on the uncompressed size of the queued full mip chains.
+ * A zero budget records the index without submitting uploads. */
+#define MML_TEXTURE_PREFETCH_CENTER 0x1u
+typedef struct MmlTexturePrefetchSettings {
+    uint32_t size, flags, bytes_per_frame;
+    float radius;
+    float center[3];
+} MmlTexturePrefetchSettings;
+
+typedef struct MmlTexturePrefetchState {
+    uint32_t size, active_blocks, indexed_blocks, textures;
+    uint32_t pending, ready, budget_skipped, last_submit_us;
+    uint32_t native_only, native_ready, scanned_blocks;
+    uint64_t indexed_bytes, submitted_bytes, submits, block_changes;
+} MmlTexturePrefetchState;
+
+/* A read-only simulation over the resolved camera's active-block index. The reserve
+ * covers estimated uncompressed mip bytes per batch. Lead and retention are milliseconds. */
+#define MML_TEXTURE_AUDIT_CAMERA_RANGE 0x1u  /* Protect geometry reachable by a camera turn in any direction. */
+#define MML_TEXTURE_AUDIT_NATIVE_LOD   0x2u  /* Apply the native object's draw-distance bound as well. */
+typedef struct MmlTextureAuditSettings {
+    uint32_t size, bytes_per_batch, retention_ms, upload_ms;
+    float radius;
+    uint32_t flags;
+} MmlTextureAuditSettings;
+
+#define MML_TEXTURE_AUDIT_RELEASE 1u
+#define MML_TEXTURE_AUDIT_QUEUE   2u
+#define MML_TEXTURE_AUDIT_READY   3u
+#define MML_TEXTURE_AUDIT_FORGET  4u
+#define MML_TEXTURE_AUDIT_RESET   5u
+#define MML_TEXTURE_AUDIT_OBSERVED 6u /* Main world draw while a modeled upload was incomplete. */
+#define MML_TEXTURE_AUDIT_UNMAPPED 7u /* Same where the current draw had no indexed source. */
+typedef struct MmlTextureAuditEvent {
+    uint64_t qpc, reserved_bytes;
+    uintptr_t texture;     /* Opaque diagnostic identity, never dereference it. */
+    uint32_t kind;
+} MmlTextureAuditEvent;
+
 /* A person's skeleton (human_skeleton below): the bones in this order, each an LS3D frame. */
 enum {
     MML_BONE_PELVIS, MML_BONE_BACK1, MML_BONE_BACK2, MML_BONE_BACK3, MML_BONE_NECK,   /* (the head moves with the neck) */
@@ -1036,8 +1143,21 @@ typedef struct MmlPropPhysics {
 typedef enum MmlPropPhysicsOp {
     MML_PROP_PHYSICS_CREATE = 1,
     MML_PROP_PHYSICS_REMOVE = 2,
-    MML_PROP_PHYSICS_IMPULSE = 3
+    MML_PROP_PHYSICS_IMPULSE = 3,
+    MML_PROP_PHYSICS_WALK_SWEEP = 4,
+    MML_PROP_PHYSICS_WALK_TOUCH = 5
 } MmlPropPhysicsOp;
+/* One native walking sphere. SWEEP supplies a world-space contact on a
+ * provider-owned frame closer than fraction. TOUCH reports the accepted
+ * contact at the end of the native movement query. */
+typedef struct MmlPropWalkContact {
+    void *player;
+    MmlVec3 from, delta;
+    float radius;
+    float fraction;
+    void *frame;
+    MmlVec3 normal, point;
+} MmlPropWalkContact;
 typedef struct MmlPropPhysicsRequest {
     uint32_t size;
     MmlPropPhysicsOp op;
@@ -1046,9 +1166,14 @@ typedef struct MmlPropPhysicsRequest {
     MmlVec3 impulse, point;
     void *native_actor;                 /* optional script-owned physical actor */
     MmlVec3 angular_velocity;           /* world radians per second at handoff */
+    uint32_t flags;                     /* MML_PROP_PHYSICS_DEBRIS or MML_PROP_PHYSICS_CONTACTS */
+    MmlPropWalkContact *walk;            /* only for WALK_SWEEP and WALK_TOUCH, borrowed for this call */
 } MmlPropPhysicsRequest;
 typedef int (*MmlPropPhysicsFn)(const MmlPropPhysicsRequest *request, void *user);
 #define MML_PROP_PHYSICS_NATIVE 0x1u
+#define MML_PROP_PHYSICS_DEBRIS 0x2u     /* provider supports model-backed transient bodies below 1 kg */
+#define MML_PROP_PHYSICS_CONTACTS 0x4u   /* request solid impacts after the physics step */
+#define MML_PROP_PHYSICS_WALK 0x8u       /* provider answers native player walking queries */
 /* a .4ds model read (model_open): its nodes, their meshes, its materials */
 typedef struct MmlModelNode {
     char name[64];
@@ -2462,6 +2587,9 @@ typedef struct MmlHost {
     int (*car_wheel_index)(MmlMod *mod, void *car, void *visual); /* zero-based, -1 if absent */
     int (*actors_list)(MmlMod *mod, int kind, void **out, int capacity); /* kind < 0 lists every kind */
     int (*frame_world_to_parent)(MmlMod *mod, void *frame, const MmlVec3 *world, MmlVec3 *local);
+    /* Disable native shadow reception on the visual subtree of an owned prop.
+     * The active physics provider can also apply this to an adopted frame.
+     * In that case the host restores the original modes at physics release. */
     int (*prop_disable_shadow_receivers)(MmlMod *mod, void *prop);
     int (*railway_motion_state)(MmlMod *mod, void *railway, MmlRailwayMotionState *state);
 
@@ -2531,6 +2659,48 @@ typedef struct MmlHost {
     /* Suspend the original moving proxies of a mod-simulated dead human until released.
      * The SDK restores the native registration on owner unload. Game thread. */
     int (*human_corpse_collision)(MmlMod *mod, void *human, int suppress);
+    /* Play a solid impact for a provider-owned prop or controlled dropped item. World point and outward surface normal.
+     * Call on the game thread after solving contacts, scoped to the active physics provider. Returns 1 if played. */
+    int (*prop_physics_contact)(MmlMod *mod, void *frame, const MmlVec3 *point, const MmlVec3 *normal);
+    /* Resolve observers and other owners' hit filters for a procedural projectile
+     * impact on a person whose external bullet shape is registered by this mod.
+     * Only the winning impact callback may call this, once for its segment.
+     * shape uses MmlHumanHit's numbering. 1: the provider applies the returned
+     * hit. 0: a filter took it, consume the projectile without another impulse.
+     * -1: no eligible person or callback. A consumed hit emits the normal event. */
+    int (*projectile_human_hit)(MmlMod *mod, const MmlProjectileSegment *segment, void *person,
+                                int shape, MmlHumanHit *hit);
+    /* Spawn model-backed brass casings at rest at world positions. Game thread,
+     * positive count. Requires a debris provider. Returns count on success, or
+     * zero and leaves the scene unchanged if the batch cannot be created. */
+    int (*prop_spawn_casings)(MmlMod *mod, const MmlVec3 *positions, int count);
+
+    /* gfx_show with a maximum of 1..MML_GFX_SHOW_MAX extra pictures. The loader
+     * sizes the targets and presenter queue for this count. NULL withdraws it. */
+    int (*gfx_show_limited)(MmlMod *mod, int max_extra, MmlGfxShowFn fn, void *user);
+
+    /* One owner for observed native city-block texture preparation, on D3D9. Game thread.
+     * NULL releases the request. Unload/fault also releases it. Only resolved active blocks
+     * and textures observed in their native draws enter the index. GPU-ready counts use
+     * an asynchronous D3D9 event query. This service does not manage GPU eviction. */
+    int (*scene_texture_prefetch)(MmlMod *mod, const MmlTexturePrefetchSettings *settings);
+    int (*scene_texture_prefetch_state)(MmlMod *mod, MmlTexturePrefetchState *out);
+
+    /* Exclusive with real scene_texture_prefetch requests. NULL ends this owner's audit.
+     * Read drains up to capacity transitions in order and reports cumulative overflow.
+     * The modeled completion is a clock estimate. Neither API submits or releases images. */
+    int (*scene_texture_audit)(MmlMod *mod, const MmlTextureAuditSettings *settings);
+    uint32_t (*scene_texture_audit_read)(MmlMod *mod, MmlTextureAuditEvent *out,
+                                         uint32_t capacity, uint64_t *dropped);
+    uint32_t (*scene_texture_audit_features)(MmlMod *mod); /* supported MmlTextureAuditSettings flags */
+    /* Game thread. Per mod, m/s of impulse divided by mass, default 1.0, zero includes light
+     * contacts. This setting affects VEHICLE_CONTACT only. */
+    int (*vehicle_contact_threshold)(MmlMod *mod, float min_delta_v);
+    /* One mod can mute the five stock vehicle effects. Release on 0, unload or fault.
+     * The game resumes its normal effect scheduling. State queries require out->size. */
+    int (*ffb_mute)(MmlMod *mod, int enabled);
+    int (*ffb_state)(MmlMod *mod, MmlFfbState *out);
+    int (*ffb_device)(MmlMod *mod, int joystick_index, MmlFfbDevice *out);
 } MmlHost;
 
 #define MML_ACTOR_MESH_HIDDEN_ROOT 0x1u

@@ -387,6 +387,17 @@ HRESULT DrawOn(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, INT base, UINT minIndex,
     HRESULT hr;
     ObserveDraw(d,t,base,minIndex,verts,start,n);
     if(g_collectOwner)return D3D_OK; // source collection never writes color/depth/motion or invokes shader rules
+    if (TexturePrefetchWanted() && g_inFrame && !ViewDrawingNow() && !ShadowViewNow() &&
+        (g_drawSource || TextureAuditWanted())) {
+        if (const auto *mirror = MirrorOf(d)) {
+            unsigned stages = 8;
+            if (TextureAuditWanted() && !mirror->ps) {
+                stages = 0;
+                while (stages < 8 && mirror->tss[stages][D3DTSS_COLOROP] > D3DTOP_DISABLE) ++stages;
+            }
+            TexturePrefetchObserve(g_drawSource ? g_drawSource->visual : nullptr, mirror->tex, stages);
+        }
+    }
     BatchDip(d, t, base, minIndex, verts, start, n);   // (batch.cpp: a capture's draw read; the batches before a blended one)
     if (ShadersDraw(d, t, base, minIndex, verts, start, n, reinterpret_cast<void *>(oDip), &hr)) return hr;   // (shaders.cpp)
     MirrorGiveBack(d);   // (a draw no rule takes: the game's shaders, if a rule's were lent)
@@ -500,7 +511,7 @@ unsigned g_faults;
 template <RenderFgFn *orig, int kind>
 void DrawGroup(void *visual, void *edx, uint8_t *entry) {
     const bool shaders = !g_collectOwner&&ShadersWanted(), motion = !g_collectOwner&&MotionWanted();
-    const bool observe=!g_drawObservers.empty();
+    const bool observe=!g_drawObservers.empty() || (g_inFrame && TexturePrefetchWanted());
     if (!shaders && !motion && !observe) { (*orig)(visual, edx, entry); return; }
     DrawSource source{visual,At<const void *>(entry,kEntryGroup),kind,0};
     DrawSource *previous=g_drawSource;if(observe)g_drawSource=&source;
@@ -833,12 +844,19 @@ void SceneCollectStage(bool on){g_collectStage=on;}
 
 namespace {
 using BoundUpdate=void(__stdcall *)(void *);
+BoundUpdate NativeBoundUpdate(HMODULE ls3d) {
+    return ls3d ? reinterpret_cast<BoundUpdate>(GetProcAddress(ls3d,"?UpdateWBoundProc@I3D_visual@@AAGXXZ")) : nullptr;
+}
 bool SafeChildren(void *frame,std::vector<void *> *children){
     __try{game::EnumFrames(frame,children);return true;}__except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 bool SafeBounds(void *visual,BoundUpdate update,float lo[3],float hi[3]){
     __try{
-        if(!(At<uint32_t>(visual,0x1D8)&0x40000u))update(visual);
+        if(!(At<uint32_t>(visual,0x1D8)&0x40000u)){
+            if(!update)update=NativeBoundUpdate(GetModuleHandleW(L"LS3DF.dll"));
+            if(!update)return false;
+            update(visual);
+        }
         memcpy(lo,static_cast<uint8_t *>(visual)+0x184,12);memcpy(hi,static_cast<uint8_t *>(visual)+0x190,12);
         return true;
     }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
@@ -1120,6 +1138,9 @@ bool SafeCollectSources(MmlMod *mod,const float *lo,const float *hi,MmlSceneColl
     __try{return CollectSources(mod,lo,hi,*result,*kept,*scratch,update);}__except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 }
+bool ReadNativeVisualBounds(void *visual, float lo[3], float hi[3]) {
+    return SafeBounds(visual, nullptr, lo, hi);
+}
 bool SceneDrawCollect(MmlMod *mod,const float lo[3],const float hi[3],MmlSceneCollection *out,uint32_t flags){
     if(flags&~(MML_SCENE_COLLECT_BILLBOARDS|MML_SCENE_COLLECT_XZ_DISK))return false;
     if(GetCurrentThreadId()!=MainThread())return false;
@@ -1139,7 +1160,7 @@ bool SceneDrawCollect(MmlMod *mod,const float lo[3],const float hi[3],MmlSceneCo
                 i=g_sourceCache.erase(i);
             }
         }
-        auto update=reinterpret_cast<BoundUpdate>(GetProcAddress(reinterpret_cast<HMODULE>(g_drawLs3dBase),"?UpdateWBoundProc@I3D_visual@@AAGXXZ"));
+        const auto update=NativeBoundUpdate(reinterpret_cast<HMODULE>(g_drawLs3dBase));
         auto *device=static_cast<IDirect3DDevice9 *>(RenderDevice(9));if(!update||!device)return false;
         const uint64_t setup=g_sourceTiming?SourceCounter():0;
         SourceNativeState kept(device,reinterpret_cast<uint8_t *>(g_drawLs3dBase+game::Ls3d().addFgCamera));
@@ -1247,8 +1268,9 @@ void GeomFrameBegin() {
     for (auto &c : g_captures)
         if (!c->done) c->armed = true;
     for (Rule &r : g_rules) { r.groupsNow = r.facesNow = 0; }
-    if (!g_captures.empty() || ShadersWanted() || !g_drawObservers.empty()) EnsureDip();
+    if (!g_captures.empty() || ShadersWanted() || !g_drawObservers.empty() || TexturePrefetchWanted()) EnsureDip();
 }
+bool GeomTextureIndexEnable() { return EnsureHooks(); }
 bool GeomInFrame() { return g_inFrame; }
 void GeomFrameDrawing(bool on) {
     if (!on && g_inFrame) BatchFrameEnd(RenderDevice(9));   // (batch.cpp: what is asked for and not drawn yet)

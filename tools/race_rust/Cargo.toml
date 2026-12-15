@@ -1,0 +1,24 @@
+[package]
+name = "mml-race-kernels"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+cuda-road-bench = []
+cuda-resident-bench = ["cuda-road-bench"]
+
+[lib]
+crate-type = ["cdylib", "rlib", "staticlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[[bin]]
+name = "race-rollout"
+path = "src/main.rs"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"

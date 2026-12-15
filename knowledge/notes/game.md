@@ -514,6 +514,13 @@ Four things, each the game's own, all needed for the whole city in one frame:
   climbs). `C_human::Update` (0x572B80, thiscall(ms)) sweeps an animation-driven move the same way (no fall in it).
   `MovementIntern` also sweeps a fixed 0.1 m probe whatever the time when a move is shorter than 0.1 m in states 1
   and 3 (`+0x40C`).
+- **code** **External rigid surfaces in native walking** (2026-12-07). The 1.0 entry to the character sweep is
+  `0x49D0C0`. Inside `TestPanak2`, the calls to the private sphere test (`0x5D39A0` / `0x58EAA0`) return
+  at slide offsets `0xC7`, `0x127` and `0x195` in both builds. A successful native test returns the swept
+  sphere's centre and normal and writes squared travel distance at `0x648240` / `0x67A880`. The loader
+  checks each provider hit against that distance and exposes its plane as an ownerless solid surface.
+  The slide may advance through more than one winning plane before returning its final floor or wall.
+  The provider receives only the distinct external bodies that won a round of the native movement.
 - **code** **The cause: three lengths made once a call** (2026-10-15, read in both builds' disassembly; the decompile
   agrees). The slide `TestPanak2` (`g_collision`, 0x5D59C0, 1.0 0x590AC0; thiscall(query) ret 4; the vehicle sweep's
   twin 0x5D6430, 1.0 0x591530, ret 8) is a collide-and-slide: up to 10 rounds, each sweeping the three spheres
@@ -793,6 +800,11 @@ Four things, each the game's own, all needed for the whole city in one frame:
   engine still controls native hit filters, bullet termination and the nearest static or moving obstacle.
   A dead C_human can retain moving collision primitives. The bullet ray retries past those primitives only
   for an actor with registered replacement capsules and then restores the engine's exclusion list.
+- **The corpse pose during a shot (2026-12-06).** The native animator can write a new corpse pose after the
+  world draw and before `TickShoot`. In 1.2 a verified exposed palm at z=73.93 missed while the joint used
+  by the projectile provider was at z=75.18. The native segment reached the asphalt beyond the palm.
+  The same mismatch was observed on 1.0. The ragdoll captures its skin palette after the world draw for
+  subsequent hits. Reapplying the pose during a collision query would change the native scene from the query.
 - **code** `C_car::Was_Collision` (0x4259E0; 1.0 0x46CC40, the same code), fastcall(car, impulse*, impulse copy*,
   pos*, float, S_vector*, C_actor* struck, prim*, int), ret 0x1C: called by `C_Vehicle::BodyCollision` and
   `DoWheelsCollision` for each contact, every frame of a car pressed on a wall (about 65 N s against a wall at
@@ -870,6 +882,11 @@ Four things, each the game's own, all needed for the whole city in one frame:
   collision's dynamic objects (DynInsert). The kick: ExternalImpuls (1.2 0x460000, 1.0 0x4C53F0; thiscall(impulse,
   at) ret 8, the point minus the object's position the lever). With no velocity it stays where it was made, in the
   air too, until pushed.
+- **game** A breakable scenery parent creates `C_crash_obj` actors of kind `0x1A` for the detached parts. Their
+  vtables are `0x623918` (1.2) and `0x63BF68` (1.0); slot `+0x64` calls GameInit at `0x432460` and `0x478F90`.
+  The subclass tick calls the inherited `C_PhThing::AI` (`0x45A690` and `0x4BF120`). The fragment shares the
+  `C_PhThing` motion fields, dynamic primitive at `+0xB8`, and grid-node pointer at `+0xC4` with script physics props.
+  On both builds the Little Italy booth created five actors with their own model frames and moving boxes.
 - **game** C_actor::GameDone (when RemoveTemporaryActor's deletion comes, the next tick) relinks the frame to the
   actor's +0x58 (its parent at GameInit) and writes back +0x3C (the local position) and +0x48 (the rotation, w x y
   z): a physical object taken out puts its frame back where it was made, into the scene, even one unlinked since.
@@ -976,6 +993,15 @@ mods/examples/devtools; debug_views' distances, collision, web and names.
   0x19 C_pumper, 0x1B C_entity, 0x1C C_racecam, 0x1D a bending plant, 0x1E C_wagon, 0x1F C_irenka, 0x20
   C_public_physics, 0x21 C_actor_shot, 0x22 C_clock, 0x23 C_box_new, 0x24 C_car_ex, 0x26 C_rail_generator
   (game.h ActorTypeName).
+- **Native movable crates** are `C_box_new` (kind 0x23), with vtables
+  1.2 `0x6254F0` and 1.0 `0x63BAA0`. Slots 0x34 and 0x38 inherit
+  `C_PhThing` tick and update (1.2 `0x45A690`/`0x45A7A0`, 1.0
+  `0x4BF120`/`0x4BF260`). The 1.2 `GameInit` at `0x567650` and 1.0
+  at `0x45F2C0` pass the crate's configured mass to the base initializer.
+  The shared moving primitive at +0xB8 and its grid node at +0xC4 are
+  used for the provider handoff and restoration. Retail 1.0 crates
+  `bedna29` through `bedna35` carry the same 40 kg value in the base
+  mass field and in their crate-specific configuration.
 - **code** The HUD: G_IndicatorsClass::DrawAll (1.2 0x5FB060, 1.0 0x54D180; thiscall(hud)) is draw2d's first call at
   stage 2 (1.2 0x5BD8E8), and 1.0's menu scenes' callback calls it too (0x56CCAF). The jump: C_human::Do_Jump (1.2
   0x586190, 1.0 0x4A6700; thiscall -> bool). The movement: C_human::MovementIntern (game_build.h humanMove).
@@ -1005,3 +1031,21 @@ mods/examples/devtools; debug_views' distances, collision, web and names.
   goes on past the sphere (a loop). `C_airplane::AI_fly` (0x40AE30) sweeps a 2.7 m sphere ahead with mask 0 and looks
   for people (types 2, 3, 27) in it. Who meets the narrow sphere (a mask without 0x100 and 0x1) was not looked for
   yet.
+
+## Mafia Script Extension and the native script decoder
+
+The Steam 1.2 compile loop at `C_program::Compile+0xAB` calls the
+program's virtual instruction decoder through vtable slot `+0x18`.
+Renegade's `MSE.asi` uses the retail 1.2 decoder and parameter decoder
+entries `0x463960` and `0x461C70`. Its alternate table uses the corresponding
+1.0 entries `0x5B1B60` and `0x5AFE70`. Its hook builder copies the displaced
+bytes unchanged into a new executable body, then appends a jump to
+the original continuation. Thus an existing relative jump in those
+bytes is interpreted relative to the wrong address.
+
+The fresh loader installed its `debug_text` detours before MSE loaded.
+The startup faults at private addresses returned to
+`C_program::Compile+0xAE`, with ample free x86 address space. The
+loader now detects the conventional MSE installation before writing
+its own script decoder detours and leaves those entries available to
+MSE. The stock decoder prologue checks still apply to both builds.

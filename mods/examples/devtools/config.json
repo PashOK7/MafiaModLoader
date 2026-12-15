@@ -9,6 +9,7 @@
   "fly_speed": 10,
   "freecam": false,
   "freecam_hotkey": "F3",
+  "car_freecam_hotkey": "Ctrl+F3",
   "freecam_speed": 10,
   "mouse": 1,
   "fov": 0,

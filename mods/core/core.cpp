@@ -13,6 +13,7 @@
 #include "mml/mml.h"
 #include "mml/game/game_build.h"
 #include "mml/game/game.h"
+#include "mml/game/contact_stream.h"
 
 using json = nlohmann::json;
 
@@ -129,6 +130,7 @@ int CmdCar(const char *args, MmlReply *r, void *) {
         !H->mem_read(v + e.vehVelocity, vel, sizeof vel))
         return Fail(r, "not a car (the address is not an actor of type 4, or cannot be read)");
     float speed = R<float>(v + e.vehSpeed), steerMax = R<float>(v + e.vehSteerMax), steer = R<float>(v + e.vehSteer);
+    const bool original = &e == &game::kExe10; // SetSteer and UpdateSteeringWheels use these fields in both builds.
     float health = R<float>(v + e.vehEngineHealth), healthMax = R<float>(v + e.vehEngineHealthMax);
     bool engine = R<uint8_t>(v + e.vehEngineOn) != 0;
     uintptr_t frame = R<uintptr_t>(car + game::kActorFrame);
@@ -136,7 +138,11 @@ int CmdCar(const char *args, MmlReply *r, void *) {
               {"velocity", Vec(vel)}, {"speed", speed}, {"speed_kmh", speed * 3.6f}, {"speed_mph", speed * 2.2369363f},
               {"steering", steerMax > 1e-4f ? steer / steerMax : 0.0f}, {"steer_angle", steer},
               {"steer_wanted", R<float>(v + e.vehSteerWanted)}, {"steer_max", steerMax},
+              {"steer_linearity", R<float>(v + (original ? 0x218 : 0x198), 1.f)},
+              {"steer_direct", R<uint8_t>(v + (original ? 0x524 : 0x4a8)) != 0},
               {"gear", R<int>(v + e.vehGear)}, {"gear_max", R<int>(v + e.vehGearMax)},
+              {"gear_effective", game::Car(reinterpret_cast<void *>(car)).EffectiveGear()},
+              {"clutch", R<float>(v + e.vehGear + 0x7c)}, // MotorRot's live coupling, verified in both builds
               {"rpm", engine ? R<float>(v + e.vehRps) * 60.0f : 0.0f}, {"engine_on", engine},
               {"fuel", R<float>(v + e.vehFuel)}, {"fuel_tank", R<float>(v + e.vehFuelTank)},
               {"engine_health", healthMax > 1e-4f ? health / healthMax : 0.0f},
@@ -158,7 +164,9 @@ int CmdCar(const char *args, MmlReply *r, void *) {
             uintptr_t wh = R<uintptr_t>(list + 4 * i);
             if (!wh) continue;
             uint32_t wf = R<uint32_t>(wh + game::kWheelFlags);
-            wheels.push_back({{"wheel", Hex(wh)}, {"frame", Str(R<uintptr_t>(R<uintptr_t>(wh + game::kWheelFrame) + game::kFrameName))},
+            const uintptr_t wheelFrame = R<uintptr_t>(wh + game::kWheelFrame);
+            wheels.push_back({{"wheel", Hex(wh)}, {"frame", Str(R<uintptr_t>(wheelFrame + game::kFrameName))},
+                              {"frame_address", Hex(wheelFrame)},
                               {"on_ground", (wf & game::kWheelOnGround) != 0}, {"load_n", R<float>(wh + game::kWheelLoad)},
                               {"force_n", R<float>(wh + game::kWheelForce)}, {"compression_m", R<float>(wh + game::kWheelCompression)},
                               {"free_length_m", R<float>(wh + game::kWheelFreeLength)}, {"stiffness", R<float>(wh + game::kWheelStiffness)},
@@ -167,6 +175,133 @@ int CmdCar(const char *args, MmlReply *r, void *) {
         j["wheels"] = wheels;
     }
     return Reply(r, j);
+}
+
+bool ReadCarContactState(uintptr_t car, game::CarContactState *out) {
+    if (!Known() || !game::Exe().vehAxes || !car || R<int>(car + game::kActorType, -1) != game::kActorTypeCar) return false;
+    const game::ExeBuild &e = game::Exe();
+    const uintptr_t v = car + e.vehicle;
+    if (!Rd(v + e.vehPos, &out->position) || !Rd(v + e.vehCentre, &out->centre) ||
+        !Rd(v + e.vehVelocity, &out->velocity) || !Rd(v + e.vehTurn, &out->turn) || !Rd(v + e.vehAxes, &out->axes))
+        return false;
+    const int count = R<int>(v + e.vehWheelCount);
+    if (count <= 0 || count > game::kContactStreamWheels) return false;
+    const uintptr_t list = R<uintptr_t>(v + e.vehWheels);
+    uintptr_t wheels[game::kContactStreamWheels];
+    if (!list || !H->mem_read(list, wheels, count * sizeof(wheels[0]))) return false;
+    for (int i = 0; i < count; ++i) {
+        auto &contact = out->wheels[i];
+        const uintptr_t wheel = wheels[i];
+        if (!wheel || !H->mem_read(wheel + 0x1c, &contact, offsetof(game::WheelContactState, travel)) ||
+            !Rd(wheel + 0x70, &contact.travel) || !Rd(wheel + game::kWheelForce, &contact.spring) ||
+            !Rd(wheel + 0x1b8, &contact.roughness) || !Rd(wheel + game::kWheelFlags, &contact.flags))
+            return false;
+        if (!(contact.flags & game::kWheelOnGround)) contact.spring[0] = 0;
+    }
+    out->car = static_cast<uint32_t>(car);
+    out->wheel_count = count;
+    out->speed = R<float>(v + e.vehSpeed);
+    out->rps = R<float>(v + e.vehRps);
+    out->steer = R<float>(v + e.vehSteer);
+    out->step = R<float>(v + e.vehicleStepTime);
+    out->gear = R<int>(v + e.vehGear);
+    out->effective_gear = R<int>(v + e.vehGear - 4);
+    out->clutch = R<float>(v + e.vehGear + 0x7c);
+    out->launch_latch = R<float>(v + e.vehGear + 0x6c);
+    out->gearbox_flags = R<uint32_t>(v + e.vehGear + 0x88);
+    return true;
+}
+
+int CmdCarContactState(const char *args, MmlReply *r, void *) {
+    if (!Known()) return Fail(r, "contact state is unavailable for this build");
+    const char *which = "";
+    game::CarContactState state{};
+    if (!ReadCarContactState(CarOf(Params(args), &which), &state)) return Fail(r, "no readable car contact state");
+    json contacts = json::array();
+    for (unsigned i = 0; i < state.wheel_count; ++i) {
+        const auto &wheel = state.wheels[i];
+        contacts.push_back({{"ground", Vec(wheel.ground)}, {"hub", Vec(wheel.hub)}, {"normal", Vec(wheel.normal)},
+                            {"velocity", Vec(wheel.velocity)}, {"rolling", Vec(wheel.rolling)},
+                            {"travel_since_ray", Vec(wheel.travel)}, {"flags", wheel.flags},
+                            {"length_m", wheel.spring[1]}, {"load_n", wheel.spring[0]},
+                            {"roughness", wheel.roughness}});
+    }
+    return Reply(r, {{"car", Hex(state.car)}, {"position", Vec(state.position)}, {"centre", Vec(state.centre)},
+                     {"velocity", Vec(state.velocity)}, {"angular_velocity", Vec(state.turn)},
+                     {"axes", {Vec(state.axes + 3), Vec(state.axes + 6), Vec(state.axes)}},
+                     {"speed", state.speed}, {"rps", state.rps}, {"steer_angle", state.steer}, {"step_s", state.step},
+                     {"gear", state.gear}, {"gear_effective", state.effective_gear}, {"clutch", state.clutch},
+                     {"launch_latch", state.launch_latch}, {"gearbox_flags", state.gearbox_flags}, {"wheels", contacts}});
+}
+
+HANDLE g_contactMapping, g_contactWake;
+game::ContactStream *g_contactStream;
+
+int64_t ContactTimestamp() {
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return now.QuadPart;
+}
+
+void StopContactStream() {
+    if (!g_contactStream) return;
+    InterlockedExchange(&g_contactStream->active, 0);
+    SetEvent(g_contactWake);
+    UnmapViewOfFile(g_contactStream);
+    CloseHandle(g_contactMapping);
+    CloseHandle(g_contactWake);
+    g_contactStream = nullptr;
+    g_contactMapping = nullptr;
+    g_contactWake = nullptr;
+}
+
+void PublishContactStream() {
+    if (!g_contactStream) return;
+    game::CarContactState state{};
+    if (R<uintptr_t>(Player() + game::kHumanVehicle) != g_contactStream->state.car ||
+        !ReadCarContactState(g_contactStream->state.car, &state)) {
+        StopContactStream();
+        return;
+    }
+    InterlockedIncrement(&g_contactStream->state_sequence);
+    g_contactStream->state = state;
+    g_contactStream->applied = g_contactStream->pending_applied;
+    g_contactStream->last_steering = g_contactStream->pending_steering;
+    g_contactStream->last_accelerator = g_contactStream->pending_accelerator;
+    g_contactStream->state_qpc = ContactTimestamp();
+    InterlockedIncrement(&g_contactStream->state_sequence);
+    SetEvent(g_contactWake);
+}
+
+int CmdCarContactStream(const char *args, MmlReply *r, void *) {
+    auto p = Params(args);
+    if (p == json{{"stop", true}}) {
+        StopContactStream();
+        return Reply(r, {{"running", false}});
+    }
+    if (p != json{{"start", true}} || !Known() || g_contactStream) return Fail(r, "expected start or stop of one contact stream");
+    game::CarContactState state{};
+    if (!ReadCarContactState(R<uintptr_t>(Player() + game::kHumanVehicle), &state)) return Fail(r, "player has no readable car");
+    char name[64];
+    snprintf(name, sizeof name, "Local\\MmlContact-%lu", GetCurrentProcessId());
+    HANDLE mapping = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(game::ContactStream), name);
+    if (!mapping) return Fail(r, "cannot create contact mapping");
+    void *view = GetLastError() == ERROR_ALREADY_EXISTS ? nullptr :
+                 MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(game::ContactStream));
+    if (!view) { CloseHandle(mapping); return Fail(r, "contact mapping is already in use or could not be opened"); }
+    char wake[72];
+    snprintf(wake, sizeof wake, "%s-tick", name);
+    HANDLE event = CreateEventA(nullptr, FALSE, FALSE, wake);
+    if (!event) { UnmapViewOfFile(view); CloseHandle(mapping); return Fail(r, "cannot create contact notification"); }
+    g_contactMapping = mapping;
+    g_contactWake = event;
+    g_contactStream = static_cast<game::ContactStream *>(view);
+    g_contactStream->version = game::kContactStreamVersion;
+    g_contactStream->state = state;
+    g_contactStream->state_qpc = ContactTimestamp();
+    InterlockedExchange(&g_contactStream->state_sequence, 2);
+    InterlockedExchange(&g_contactStream->active, 1);
+    return Reply(r, {{"running", true}, {"name", name}, {"wake", wake}, {"bytes", sizeof(game::ContactStream)}, {"car", Hex(state.car)}});
 }
 
 bool SafeCarSave(void *car, std::vector<uint8_t> *out) {
@@ -290,7 +425,12 @@ int CmdFramesFind(const char *args, MmlReply *r, void *) {
 void OnEvent(const MmlEvent *ev, void *) {
     if (ev->type == MML_EVENT_HUMAN_CREATED) g_humans.insert(reinterpret_cast<uintptr_t>(ev->actor));
     else if (ev->type == MML_EVENT_ACTOR_DESTROYED) g_humans.erase(reinterpret_cast<uintptr_t>(ev->actor));
-    else if (ev->type == MML_EVENT_MISSION_CLOSE) { g_carState.clear(); g_carStateOf = 0; }   // its car is going
+    else if (ev->type == MML_EVENT_MISSION_TICK) PublishContactStream();
+    else if (ev->type == MML_EVENT_MISSION_CLOSE) {
+        StopContactStream();
+        g_carState.clear();
+        g_carStateOf = 0;
+    }
 }
 } // namespace
 
@@ -317,9 +457,12 @@ MML_EXPORT int mml_mod_load(const MmlHost *host, MmlMod *mod) {
     host->subscribe(mod, MML_EVENT_HUMAN_CREATED, OnEvent, nullptr);
     host->subscribe(mod, MML_EVENT_ACTOR_DESTROYED, OnEvent, nullptr);
     host->subscribe(mod, MML_EVENT_MISSION_CLOSE, OnEvent, nullptr);
+    host->subscribe(mod, MML_EVENT_MISSION_TICK, OnEvent, nullptr);
     host->command(mod, "game", "the build, module bases, the mission (its name and state), the scene and the player", CmdGame, nullptr);
     host->command(mod, "player", "the player: position, facing, health, alive, the vehicle he is in", CmdPlayer, nullptr);
     host->command(mod, "car", "the player's car (driven now, else driven last; params: car, an address): position, speed, steering, gear, rpm, fuel, damage; the rigid body (angular velocity, axes, calm, asleep) and each wheel", CmdCar, nullptr);
+    host->command(mod, "car.contact_state", "one game-thread snapshot of the rigid body, drivetrain, prepared wheel contacts and roughness phases (optional car address)", CmdCarContactState, nullptr);
+    host->command(mod, "car.contact_stream", "start or stop the local next-tick contact stream for the player's occupied car", CmdCarContactStream, nullptr);
     host->command(mod, "car.save", "the car's whole state kept in memory, by the game's own SaveVehicleState (params: car)", CmdCarSave, nullptr);
     host->command(mod, "car.restore", "the kept state put back into the car (the same car or the same model): repaired, then LoadVehicleState", CmdCarRestore, nullptr);
     host->command(mod, "humans", "every C_human alive in memory (params: radius m round the player)", CmdHumans, nullptr);
@@ -331,6 +474,7 @@ MML_EXPORT int mml_mod_load(const MmlHost *host, MmlMod *mod) {
 }
 
 MML_EXPORT void mml_mod_unload(MmlMod *mod) {
+    StopContactStream();
     std::vector<uintptr_t> v(g_humans.begin(), g_humans.end());
     H->state_put(mod, "humans", v.data(), v.size() * sizeof(uintptr_t));
     g_humans.clear();

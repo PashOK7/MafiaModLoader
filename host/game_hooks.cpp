@@ -29,6 +29,8 @@ MissionOpenFn oMissionOpen;
 std::string g_missionName, g_openName;
 bool g_inOpen, g_openSent, g_missionLoaded, g_paused;
 unsigned g_ticks, g_ticksSeen;
+uint64_t g_missionMilliseconds;
+uint64_t g_missionSteps;
 FrameLimitFn oFrameLimit;
 MissionTickFn oMissionTick;
 MissionCloseFn oMissionClose;
@@ -60,10 +62,12 @@ int __stdcall hkFrameLimit(void *driver, int a, int b) {
     }
     g_lastStep = r;
     Frame();
-    return r;
+    g_lastStep = InputReplayFrameStep(r);
+    return g_lastStep;
 }
 } // namespace
 void GameTimeScaleSet(double scale) {
+    if (scale != 0) InputReplayCancel("time scale changed");
     g_timeScale = scale;
     g_timeCarry = 0;
 }
@@ -72,6 +76,8 @@ double GameTimeScale(int *step, int *real) {
     if (real) *real = g_lastRealStep;
     return g_timeScale;
 }
+uint64_t GameMissionMilliseconds() { return g_missionMilliseconds; }
+uint64_t GameMissionSteps() { return g_missionSteps; }
 namespace {
 void SendNamed(MmlEventType type) {
     std::string name = g_missionName;   // (a handler may open a mission)
@@ -108,9 +114,15 @@ int __fastcall hkMissionTick(void *self, void *edx, int ms) {
     // at all, as in the game's pause: a car's physics takes 0 ms as 1 (C_Vehicle::Tick), so the traffic would roll on
     // at 1 ms a frame. Its time comes with the next step (the fraction carried). The game's loop reads no result.
     if (ms == 0 && g_timeScale != 1) return 0;
+    if (!InputReplayBegin(ms)) return 0;
     unsigned trace = CarTraceBegin(ms);
     int r = oMissionTick(self, edx, ms);
+    if (ms > 0) {
+        g_missionMilliseconds += ms;
+        ++g_missionSteps;
+    }
     CarTraceNative(trace);
+    InputReplayEnd();
     g_ticks++;
     if (!g_missionLoaded && !g_missionName.empty()) {
         g_missionLoaded = true;
@@ -130,6 +142,7 @@ int __fastcall hkMissionTick(void *self, void *edx, int ms) {
     return r;
 }
 int __fastcall hkMissionClose(void *self, void *edx) {
+    InputReplayCancel("mission closed");
     ScriptMissionClose();   // (their actors go with the mission)
     OrdersMissionClose();   // (the orders' frames)
     WorldMissionClose();

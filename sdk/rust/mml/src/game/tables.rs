@@ -173,6 +173,8 @@ pub struct Exe {
     pub humanMoveState: i32,
     pub humanSlide: usize,
     pub humanSlideOwner: usize,
+    pub humanSlideSphere: usize,
+    pub humanSlideDistanceSq: usize,
     pub vehicleTick: usize,
     pub vehicleFlags: i32,
     pub vehicleStepTime: i32,
@@ -330,6 +332,16 @@ pub struct Exe {
     pub droppedVelocity: i32,
     pub droppedInventoryInsert: usize,
     pub droppedWeaponChanged: usize,
+    pub ffbEffects: usize,
+    pub ffbManager: usize,
+    pub ffbStart: usize,
+    pub ffbStop: usize,
+    pub carFfbEnabled: i32,
+    pub carDirectSteering: i32,
+    pub ffbEffectId: i32,
+    pub vehBrake: i32,
+    pub vehHandbrake: i32,
+    pub tyreTypes: usize,
 }
 
 /// LS3DF.dll's, as RVAs (add the module's base; the int members are offsets): game_build.h Ls3dBuild.
@@ -641,6 +653,8 @@ pub static EXE_12: Exe = Exe {
     humanMoveState: 0x40C,
     humanSlide: 0x5D59C0,
     humanSlideOwner: 0x5D6430,
+    humanSlideSphere: 0x5D39A0,
+    humanSlideDistanceSq: 0x648240,
     vehicleTick: 0x4DF9A0,
     vehicleFlags: 0x1A4,
     vehicleStepTime: 0x4C8,
@@ -798,6 +812,16 @@ pub static EXE_12: Exe = Exe {
     droppedVelocity: 0x220,
     droppedInventoryInsert: 0x6092B0,
     droppedWeaponChanged: 0x57EC20,
+    ffbEffects: 0x6322B8,
+    ffbManager: 0x647B28,
+    ffbStart: 0x444D20,
+    ffbStop: 0x445080,
+    carFfbEnabled: 0x215C,
+    carDirectSteering: 0x518,
+    ffbEffectId: 0x30,
+    vehBrake: 0x5B8,
+    vehHandbrake: 0x434,
+    tyreTypes: 0x63D9C8,
 };
 
 pub static EXE_10: Exe = Exe {
@@ -968,6 +992,8 @@ pub static EXE_10: Exe = Exe {
     humanMoveState: 0x40C,
     humanSlide: 0x590AC0,
     humanSlideOwner: 0x591530,
+    humanSlideSphere: 0x58EAA0,
+    humanSlideDistanceSq: 0x67A880,
     vehicleTick: 0x52C3B0,
     vehicleFlags: 0x224,
     vehicleStepTime: 0x544,
@@ -1125,6 +1151,16 @@ pub static EXE_10: Exe = Exe {
     droppedVelocity: 0x1E0,
     droppedInventoryInsert: 0x55B2D0,
     droppedWeaponChanged: 0x49F180,
+    ffbEffects: 0x64B73C,
+    ffbManager: 0x6F91E0,
+    ffbStart: 0x5AED80,
+    ffbStop: 0x5AF0E0,
+    carFfbEnabled: 0x209C,
+    carDirectSteering: 0x594,
+    ffbEffectId: 0x2C,
+    vehBrake: 0x634,
+    vehHandbrake: 0x4B0,
+    tyreTypes: 0x656320,
 };
 
 pub static LS3D_12: Ls3d = Ls3d {

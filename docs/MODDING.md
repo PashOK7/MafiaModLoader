@@ -249,10 +249,16 @@ H->render_camera(&cam);          /* view, proj (the device's), eye, axes, fields
 /* in RENDER_WORLD: set the world matrix and the states you need, draw; the view and projection are the camera's */
 ```
 
-- **The game's state is kept for you**: around `RENDER_WORLD` and `PRESENT` the loader captures every Direct3D 9
-  state (a `D3DSBT_ALL` state block), the render target and the depth buffer, and puts them back after the mods
-  (nothing is done in a frame no mod subscribed). So set every state you rely on (the game leaves whatever it drew
-  last: lighting, fog, blending, textures, shaders) and leave them as they are.
+- On Direct3D 9, `RENDER_WORLD`, `VIEW_WORLD` and `PRESENT` restore the
+  drawing state between subscribers. The loader restores the render
+  targets and depth buffer before applying the state block and the saved
+  viewport. Set the lighting, fog, blending, textures and shaders your
+  own draw needs.
+- During `RENDER_WORLD`, game-device drawing and `draw_world` share the
+  world's current render viewport and projection, including any
+  upscaler scale and jitter. `render_camera` reports the active device
+  state. The restored viewport stays in effect until the graphics bridge
+  finishes the world and resumes drawing at display resolution.
 - The device is the game's Direct3D 8 one; on a wrapper that runs the game on Direct3D 9 (dxwrapper's d3d8to9, as
   in the labs) `render_device(9)` gives its Direct3D 9 interface. On plain Direct3D 8 that is NULL and nothing is
   kept: draw through the Direct3D 8 interface and put back what you change.
@@ -636,7 +642,7 @@ float3 history = g_myHistory.SampleLevel(g_linear, before * g_size.zw, 0).rgb;
 
 ### The upscaler: the world drawn at a render size (DLSS, FSR)
 
-A temporal upscaler is worth its name only when the game draws fewer pixels: `H->gfx_upscale(M, w, h, Upscale, NULL)`
+A spatial or temporal upscaler requests fewer world pixels through `H->gfx_upscale(M, w, h, Upscale, NULL)`
 (Rust `host.gfx_upscale(w, h, |f| ...)`) has the frame's world drawn at `w` x `h` from the next frame on, and calls
 `Upscale` at each frame's stage 1, after negative-order graphics passes, to draw the whole frame from it:
 
@@ -675,6 +681,27 @@ H->gfx_upscale(M, 1280, 720, Upscale, NULL);   /* again when the size changes; 0
   asked and drawn, the frames it drew and the bridge stretched, its CPU and GPU time.
 - One mod at a time (0: another has it); NULL takes it back, and so does the mod's unload. It needs the device's state
   followed (`gfx.state` `following_state`), as the jitter does. `dlss_nr` is the upscaler while DLSS is on.
+
+The [Upscaler example](../mods/examples/antialiasing/README.md) gives
+one mod handle and one method setting to the AMD FSR and NVIDIA DLSS
+providers. It releases the previous provider's rendering requests
+before applying the next method. Both providers use the public SDK
+graphics bridge, sidecar channels and GPU fences.
+
+### Frame generation output capacity
+
+`gfx_show_limited(mod, max_extra, callback, user)` reserves the
+presenter queue and targets for the requested extra pictures. Use
+1, 2, or 3 for 2×, 3×, or 4×. The callback's `max_extra` can
+be smaller when the display has fewer slots. Register again to
+change the limit and pass a null callback to release. Rust provides
+`gfx_show_limited(max_extra, callback)` and `gfx_show_off()`.
+The original `gfx_show` keeps its full-capacity contract.
+
+`gfx.state` reports `show.max_extra` for the owner and
+`show.allocated_extra` for the live targets. A mod with its own
+sidecar sizes those textures separately. If the sidecar retires
+a shared texture, the loader drops its cached import at frame start.
 
 ### The world's jitter: sub-pixel samples for a temporal upscaler
 
@@ -766,13 +793,96 @@ reused. The auxiliary cameras preserve the game's listener and the main camera's
 
 #### Native wheel telemetry for force feedback
 
-Poll `car_dynamics` for body speed and `car_wheel_contact` for each indexed wheel in `MISSION_TICK`.
+For an occasional reading of any car, poll `car_dynamics` for body speed and
+`car_wheel_contact` for each indexed wheel in `MISSION_TICK`.
 Set `MmlWheelContact.size` before the call. A grounded sample has the contact point and normal,
 rolling direction, world-space velocity and tyre force, spring force in newtons, native material ID
 and the native sine of the lateral slip angle. A valid wheel without support returns its state flags,
 zeroed contact fields and material `-1`. The material ID can be resolved through `material_name`.
+When a restored grounded wheel has no cached material, the host reads the ID from the
+active tyre table row. If neither source is available, material stays `-1` even with support.
 A client computes its own force-feedback effects from these measurements. The SDK query does not
 change the solver or drive the steering device. Rust exposes `Host::car_wheel_contact`.
+
+For force feedback use **`MML_EVENT_VEHICLE_PHYSICS_STEP`**. A tick can contain several vehicle
+steps. At the end of one step the engine has already prepared the contact geometry for the next
+step, while some force fields still describe the previous contact. Polling cannot recover the
+intermediate samples. The event pairs the geometry at entry to each successful native Move with
+its resulting tyre force. It covers the car occupied by the player, including a passenger seat.
+It runs on the game thread, inside the vehicle update. A replacement physics provider that skips
+Move produces no samples. A sleeping vehicle can also stop producing events. Use the event's
+`actor` to detect a change of car.
+
+```c
+static float latest_steered_load;
+static void observe(const MmlEvent *event, void *user) {
+    const MmlVehicleTelemetry *s = event->telemetry;
+    float load = 0;
+    for (uint32_t i = 0; i < s->wheel_count; ++i) {
+        const MmlWheelTelemetry *w = &s->wheels[i];
+        if ((w->flags & MML_TIRE_STEERED) && (w->contact.flags & MML_WHEEL_GROUNDED))
+            load += w->contact.suspension_force;
+    }
+    latest_steered_load = load;
+}
+static int attach(const MmlHost *host, MmlMod *mod) {
+    return MML_HAS(host, vehicle_contact_threshold) &&
+           host->subscribe(mod, MML_EVENT_VEHICLE_PHYSICS_STEP, observe, NULL);
+}
+```
+
+In Rust use `Host::subscribe(EventType::VEHICLE_PHYSICS_STEP, ...)` and
+`Event::telemetry()`. Read only `wheels[..wheel_count as usize]` (up to 32).
+The event and sample live for the callback. Copy the numbers a worker needs into a bounded queue.
+Keep device I/O, allocation, bridge calls and changes to the game out of the callback.
+These two high-rate subscriptions bypass event history. The host installs the Move observer
+on first subscription and skips capture when there are no listeners.
+
+| Field | Interpretation |
+|---|---|
+| `dt`, `sequence`, `timestamp_qpc` | Simulation seconds for this step, increasing sample number, Windows performance counter at completion. Divide counter differences by QueryPerformanceFrequency for elapsed wall time. Use `dt` for integration. |
+| `centre`, axes, `velocity`, `angular_velocity`, `velocity_after` | Input centre and orientation, linear and angular velocity in the `car_dynamics` convention, then world velocity after integration. Distances in m, velocities in m/s and rad/s. |
+| `mass`, `speed`, `steer`, `steer_wanted`, `steer_limit` | kg, native speed in m/s, actual and requested angles and current limit in radians. Negative turns left. |
+| `engine_on`, `rps`, `gear`, `effective_gear`, `ratio`, `clutch` | Engine flag, raw revolutions/s, selected and effective gears, effective ratio and native clutch value at step input. Neutral has ratio zero. Reverse is gear -1 and can have a positive stored ratio. |
+| `brake`, `handbrake_force` | Native service brake input and applied handbrake force in N. |
+| `mount`, `hub`, `radius`, `length`, `rest_length`, `stiffness`, `damping` | Local mounting point, world hub, effective radius and suspension lengths in m, spring stiffness in N/m and the two native damper coefficients. Use mount X for left/right and wheel bits for roles. |
+| `input_flags`, `flags` | Native `MML_TIRE_*` bits before the solve, then the same bits with squeal, lock, spin and slide from this solve. Previous flags can affect this step's grip. Keep these separate from `contact.flags`. |
+| `contact`, `longitudinal_limit`, `lateral_limit` | Geometry, material, contact velocity, tyre force, scalar suspension force and tyre limits. Forces in N. The world tyre vector excludes the suspension contribution along the normal. `MML_WHEEL_BOTTOMED` is the compression stop, also called `MML_WHEEL_TOUCHED` by older clients. |
+| `slip_valid` | Zero on unsupported wheels or when the handbrake bypassed the native sine calculation. `contact.slip_sine` is zero in both cases. Unsupported or detached wheels also have zero force and limits, and material -1. |
+
+Subscribe separately to **`MML_EVENT_VEHICLE_CONTACT`** for individual impacts on the occupied car.
+`event->crash` supplies the point, impulse and `speed` (impulse magnitude divided by mass, m/s).
+`event->other` can be null. `vehicle_contact_threshold(mod, minimum)` sets this mod's inclusive
+minimum, default 1 m/s. Zero includes light contacts. Negative and non-finite values are rejected.
+`MML_EVENT_CAR_CRASH` retains its 1 m/s minimum for all cars. A strong impact can reach both
+subscriptions. A landing can produce several impulses, so choose one stream for an effect.
+
+#### Stock vehicle force feedback
+
+The following functions run on the game thread. Check `MML_HAS(host, ffb_device)` before using
+the whole group. Initialize each output's `size` to its structure size. Rust provides
+`Host::ffb_state()`, `ffb_device(index)`, `ffb_mute(enabled)` and `vehicle_contact_threshold(minimum)`.
+
+* `ffb_state(mod, &state)` reports steering binding indices for slots 1 and 38 (-1 if absent),
+  occupied car, driver presence, vehicle enable and direct-steering flags. `created` and `active`
+  are masks of stock manager slots, bits 0 through 4 for friction, spring, impact, road and engine.
+  `blocked_starts` counts suppressed start attempts since launch.
+* `ffb_device(mod, index, &device)` uses the game binding index. It returns an instance GUID,
+  product, acquisition request, DirectInput capability, supported `MML_FFB_*` types and HRESULTs.
+  This separate type mask describes driver support. Enumeration is skipped (`S_FALSE`) when the
+  capability check fails or reports no force feedback. Query at setup and on device changes.
+* `ffb_mute(mod, 1)` requests exclusive suppression of the five stock vehicle effects. It stops
+  active slots using the native manager and blocks their subsequent starts. Check the return
+  value and `state.owned` before starting a replacement. A second owner is refused. Release with
+  `ffb_mute(mod, 0)`. Unload, reload and fault cleanup also release ownership. The game schedules
+  future effects normally. Old impacts are never replayed.
+* `joy.state` exposes the owner, masks, binding indices, `inactive_reasons` and individual
+  `opened[].ffb` reports. A missing spring, disabled direct steering or missing joystick binding
+  is a diagnostic hint. Hardware output requires a separate device test. Muting leaves bindings,
+  acquisition and other effects alone. It grants no DirectInput device ownership.
+
+Reset accumulated effects on car change and mission exit. A client driving hardware should also
+stop output when paused, on loss of focus or device, and if fresh samples stop arriving.
 
 #### Ragdoll hand constraints
 
@@ -825,13 +935,44 @@ engine backend. A model provider owns its solver body. On a host without a regis
 provider the existing engine prop physics is used.
 
 `prop_physics_provider_ex` accepts `MML_PROP_PHYSICS_NATIVE` to also take nearby native mission
-objects made by `create_physicalobject`. The CREATE request includes the original actor, its
-frame, mass and linear and angular velocity. A provider returning 1 takes physics and keeps
-the actor available to the script. `prop_physics_pose` and `prop_physics_motion` publish the
+objects made by `create_physicalobject` and the detached `C_crash_obj` fragments of breakable
+scenery. The loader offers fragments after the native fracture operation completes. The CREATE
+request includes the original actor, its frame, mass and linear and angular velocity. A provider
+returning 1 takes physics while the original actor remains in the mission. `prop_physics_pose`
+and `prop_physics_motion` publish the
 solver pose and velocities for the engine's save and restore paths. `destroy_physicalobject`
 removes the body through the same provider. Provider withdrawal returns surviving actors to
 native physics. A provider can defer a transfer by returning 0 while the area loads. The request's
 `size` indicates the available fields when a client works with multiple SDK versions.
+
+`MML_PROP_PHYSICS_WALK` lets the provider participate in Tommy's native on-foot movement.
+For `MML_PROP_PHYSICS_WALK_SWEEP`, return the closest solid hit by the supplied world sphere
+sweep, including the body frame, segment fraction, contact point and outward normal. The host
+compares it with the closest native result and passes the winning plane to Mafia's slide and
+support movement. For `MML_PROP_PHYSICS_WALK_TOUCH`, the provider receives each distinct
+contact frame selected by that move, including a contact encountered before the final support
+plane, and may apply a physical reaction using the supplied horizontal movement. The provider
+decides which bodies participate. All calls are on the game thread.
+
+An active provider can call `prop_disable_shadow_receivers` on an adopted frame. It applies
+the native dropped-item receiver mode to the visual subtree. The host restores the saved
+receiver modes when the provider releases the body, including on unload or fault.
+
+`MML_PROP_PHYSICS_DEBRIS` also opts in to native reload and ejection objects. The CREATE request
+can include the debris flag for bodies with an initial mass below 1 kg, and
+`MML_PROP_PHYSICS_CONTACTS` when the host needs solid impacts.
+The active provider can call `prop_physics_contact` on its SDK props, adopted native props
+and controlled dropped items. Report a new impact after the solver step with the world point
+and outward surface normal. The host plays its spatial sound from the native table and returns
+1 when a voice starts. Casings retain the two original sound profiles and their own voice pool.
+Dropped inventory retains the profile its native actor selected. Other rigid props use the
+engine's default rigid profile when they have no native profile.
+
+`prop_spawn_casings` creates a nonempty batch of brass casings at world positions. Each
+starts at rest. The game-thread call uses the registered debris provider, the same
+contact audio and mission lifetime as native ejections. On success it returns the
+number created. On failure it releases the entire attempted batch. Check
+`MML_HAS` before using it. Rust provides `Host::prop_spawn_casings(&[Vec3])`.
 
 For a simulated corpse, `bullet_shape(mod, person, NULL, MML_BULLET_EXTERNAL_SHAPE)`
 excludes its native volumes from projectile queries while the mod supplies the nearest hit
@@ -1080,6 +1221,12 @@ H->hud_game(M, 0);                /* the game's HUD not drawn (1 gives it back, 
   the scripts' ACTOR_SETPOS sets it), a free camera (`camera_override` and the mouse's actions captured) and the
   field of view (`game_camera_fov`), each a switch on its page in the game's Options > Mods. A port of pet1kk's
   Developer Tools (a standalone ASI for 1.2, PR 2) onto the loader, for both builds.
+  In free camera mode, scroll down one notch from 1 m/s to hold the camera position. Mouse look still works.
+  Scroll up one notch to resume at 1 m/s. The speed setting also accepts zero.
+  Ctrl+F3 attaches the view to the current or last driven car. It follows the car's position and orientation.
+  Look with the mouse, move forward/back with I/K, sideways with J/L, and up/down with U/O. Driving keeps its
+  usual controls. At zero speed the camera holds its spot on the moving car. Ctrl+F3 returns to the previous
+  camera mode. F3 switches directly from the attached mode to ordinary free flight.
 
 ### A mod's own items
 
@@ -1414,6 +1561,14 @@ that ray and its native retries. The host preserves the game's original list and
 afterward. Passing NULL unregisters the provider. Unload and callback faults remove the owner.
 The Rust SDK exposes `Host::projectile_trace` with three closures. A model that should use the
 game's ordinary damage path can still be represented with `bullet_shape`.
+
+When a provider wins an impact on a dead human or pedestrian whose native bullet shape it
+replaced, call `projectile_human_hit` from that impact callback with the original segment.
+The host runs the other owners' hit filters once. Apply the returned contact when the
+result is 1. On 0, return handled without applying the impulse because another filter
+handled it. On -1, the contact was outside the contract. The SDK issues one taken
+`HUMAN_HIT` or `PEDESTRIAN_HIT` after the impact callback consumes the projectile.
+Pass a one-based hit shape label, or 0 if the provider has no label.
 
 #### Native actor and vehicle motion
 
@@ -2117,6 +2272,91 @@ host-owned. Readiness proves native block activation, not support for every mate
 Safe Rust uses `host.scene_residency(Some((lo,hi)))`, `host.scene_residency_camera(Some(radius))`, and
 `host.scene_residency_state()`; None releases. `docs/SCENE_RESIDENCY.md` records native verification and
 ownership semantics. `scene_draw_collect_ex` and `scene_snapshot.h` still diagnose missing source packets.
+
+### Regional texture prefetch
+
+`scene_texture_prefetch` takes an owner, a radius in metres and the maximum uncompressed mip bytes to request
+per frame. Pass NULL to release it, or use a zero budget to collect the index without requesting uploads.
+The radius covers active native city blocks around the current resolved camera on the horizontal plane.
+Set `MML_TEXTURE_PREFETCH_CENTER` and provide an explicit world position to plan around a different point.
+One owner uses the service at a time. Call from the game thread and check `MML_HAS` with older hosts.
+
+```c
+MmlTexturePrefetchSettings textures = {0};
+textures.size = sizeof(textures);
+textures.radius = 300.0f;
+textures.bytes_per_frame = 8u * 1024u * 1024u;
+if (MML_HAS(H, scene_texture_prefetch))
+    H->scene_texture_prefetch(M, &textures);
+```
+
+In Rust use `host.scene_texture_prefetch(Some((radius, bytes_per_frame, center)))`, with `center` equal to
+`None` to follow the camera, and `host.scene_texture_prefetch_state()`. The service reads static object material
+slots in short slices and supplements the index with observed main-world draws. It retains D3D9 managed 2D
+textures through the active block's lifetime. Reset, leaving the mission and releasing the owner clear the index.
+
+`scanned_blocks` counts completed static walks. `native_only` counts indexed textures whose binds this
+service has yet to observe. `native_ready` is the subset whose queued request passed the D3D9 fence.
+`ready` reports completed request fences, and `submitted_bytes` is the reserved upload budget summed across
+submissions. D3D9 `PreLoad` returns no status. These counters do not establish device residency, successful
+per-texture uploads, coverage for dynamic materials, or readiness for an unseen block. The SDK keeps native
+streaming and drawing in charge of all textures. It has no eviction mode.
+
+`scene_texture_audit` uses the same native block index to model retirement and return from the resolved main
+camera. It shares the prefetch owner slot and is exclusive with upload requests. Pass a `MmlTextureAuditSettings`
+with a horizontal radius, a byte budget per batch, a retention interval and an estimated batch upload time.
+The audit completes the active static walks and a scene-wide material catalogue in short slices. Direct
+frame roots contribute even while their blocks are inactive. Pooled placements are associated by native
+model type and take their material sources from the template the engine clones. Their catalogue entries
+hold weak identities and survive block handoffs without extending Direct3D resource lifetimes.
+The audit considers previously drawn textures after that catalogue and the active walks are complete.
+An observed use outside the catalogue's native associations excludes the identity for the scene.
+The protected region covers every direction and a recent draw extends retention. The model issues no
+Direct3D preloads, fences or image releases.
+
+Check `scene_texture_audit_features` before requesting `MML_TEXTURE_AUDIT_CAMERA_RANGE`. In that mode
+the native streaming neighborhood is still protected. Each texture's protected reach also uses its indexed
+visual bounds and the resolved camera's far-frustum envelope across directions. Recent camera translation reserves time for
+the modeled upload and one more frame. `MML_TEXTURE_AUDIT_NATIVE_LOD` additionally limits reach where
+the native object's LOD cutoffs provide a finite bound. Custom draw distance, whole-city rendering and
+unavailable LOD limits use the camera range. The index asks LS3D to resolve a visual's world box when its
+native bounds cache is invalid. The static scan includes diffuse materials of lightmapped objects, whose
+generated lightmap atlases have a separate lifetime. A supported pooled visual contributes a separate
+world box at each native placement, with the placement's model transform and visual scale. A placement
+whose bounds cannot be resolved protects its entire destination block out to the camera envelope.
+The initial 20-byte settings prefix selects the regional comparison mode.
+
+`scene_texture_audit_read` drains ordered transitions into the caller's array and can return a cumulative
+overflow count. The timestamps are Windows performance counter ticks. `texture` is an opaque identity for
+the lifetime of an underlying resource. On DXVK it matches the trace's interop identity through D3D8 wrappers.
+`RELEASE` and `QUEUE` describe modeled decisions. `READY` is a time estimate rounded to a native frame.
+`FORGET` means the index lost the last active block association before the modeled image returned. The audit
+prioritizes restoring that image within the same batch budget and keeps its identity without retaining the resource.
+If the same texture is indexed again before readiness, the new active association inherits the pending
+restore and its original deadline.
+`RESET` marks the start of the audit or loss of the complete index, including on mission and device reset.
+`OBSERVED` and `UNMAPPED` identify main-world draws during a modeled absence. The second indicates that the
+observer could not attach the draw to an indexed block. These observations prioritize restoring the resource.
+Use the real draw trace to test whether a modeled texture was available on time. Drain the records before
+ending the audit with NULL. Owner unload and faults end the audit and release the index.
+
+The private DXVK test build can execute the same policy with `MML_SDK_TEXTURE_TRIAL=1` and
+`MML_DXVK_TEXTURE_TRIAL=1`. Its fence, allocation and draw receipts are separate from the SDK's modeled
+events. `tools/dxvk_texture_trial.py` compares those receipts with real DXVK scenes and a matched
+baseline. `MML_SDK_TEXTURE_UNSEEN=1` also tests catalogue sources that have yet to be drawn in the
+scene. Predicted restores stay resident until a subsequent main-world draw.
+The trial applies a separate byte and submission-time budget per frame.
+These switches are for the isolated replay harness.
+
+The loader's **Options > Mods > Rendering (loader) > DXVK memory** page has
+**Texture streaming (restart)** for the supplied DXVK build. It defaults to
+off. The loader prepares the backend during startup and owns the same paced
+retirement service for that session. The adjacent texture disk cache is an
+independent setting. The two settings are saved with the other loader options.
+
+Rust callers use `scene_texture_audit(Some((radius, bytes_per_batch, retention_ms, upload_ms)))` and
+`scene_texture_audit_read(&mut records)`. Use `scene_texture_audit_with_flags` for visibility options.
+Pass `None` to end the audit.
 
 ### The game's own menus: an item, a page
 

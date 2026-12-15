@@ -6,6 +6,7 @@
     python tools/deps.py cuda       # the parts of NVIDIA's CUDA Toolkit that build PhysX's GPU part (no installation)
     python tools/deps.py flow       # NVIDIA Flow 2 with its shader compiler and premake (the x64 preset's)
     python tools/deps.py ngx vulkan # NVIDIA NGX (DLSS SDK) with DLSS 5 Neural Rendering, the Vulkan headers (x64)
+    python tools/deps.py fsr       # AMD FSR SDK 2.4.0 upscaling release DLLs and API headers (x64)
     python tools/deps.py dxwrapper  # dxwrapper's sources (Direct3D 8 on 9Ex), built by the x86 preset with our patch
     python tools/deps.py dxvk       # DXVK's 32-bit d3d9.dll: the graphics bridge's Vulkan path tested in a lab
     python tools/deps.py ual10      # Ultimate ASI Loader 10 (its d3d8.dll with d3d8to9: the dlss_nr pack, Fusion Fix's way)
@@ -33,8 +34,25 @@ PHYSX_SHA = 'b2f713bac94e2655614b1c8c34ba18750673d5d780fba19e0a23a21bda5695bb'
 DLSS_RAW = 'https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/'
 DLSSNR_URL = 'https://d1oqksizpb0e3d.cloudfront.net/rtx-remix-ngx_sdk_dlnr@2.7z'
 DLSSNR_SHA = '4bb8651b3ac2180f23df1f39422c489810a13d445a94dc836c876c18c93ecefe'
+FSR_RAW = ('https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/'
+           '7539ae8b6568ad29ed78a753404351daf3b5cca7/')
 
 PINNED = {
+    'fsr': [(FSR_RAW + path, digest, path.rsplit('/', 1)[0]) for path, digest in (
+        ('Kits/FidelityFX/api/include/ffx_api.h',
+         '4d9dcf243ef5efbf03340a02f16b51a22053243a22e8a9a0b3ce91c26982b4bf'),
+        ('Kits/FidelityFX/api/include/ffx_api_types.h',
+         '53f07c113a9ba493f297656e4481b6539aed0afc9f3cc8da682aa477d270c46c'),
+        ('Kits/FidelityFX/api/include/dx12/ffx_api_dx12.h',
+         'c9afbc3c4c673723e9e5369a666f0ff54560543b5a93537f8ff453bf1c3bf530'),
+        ('Kits/FidelityFX/upscalers/include/ffx_upscale.h',
+         '13091e7fe5fd9c82b1fb7c044b9f08f664d9653f599d2ea500738709236fca4d'),
+        ('Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll',
+         'e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb'),
+        ('Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll',
+         'aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace'),
+        ('docs/license.md', '410f9c138e766e846acf2dc93db768198def0293a017d7e3296815b451688dbe'),
+    )],
     # Ultimate ASI Loader v9.7.4 (x86, with PDB), MIT; the hash is the one GitHub publishes for the asset. Its license
     # (the tag's `license`, as GitHub served it on 2026-10-19) beside it: a player's package carries it (tools/pack.py).
     'ual': [('https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/download/v9.7.4/Ultimate-ASI-Loader.zip',
@@ -188,7 +206,7 @@ PINNED = {
                'ddac49f903da9d5bac833e5cc79395098b9c33cfd3279be5f31bd00387d2d4db'),
 }
 # fetched only when named: not every build needs them
-OPTIONAL = {'ghidra', 'cuda', 'flow', 'ngx', 'vulkan', 'dxwrapper', 'dxvk', 'ffmpeg', 'ual10'}
+OPTIONAL = {'ghidra', 'cuda', 'flow', 'ngx', 'fsr', 'vulkan', 'dxwrapper', 'dxvk', 'ffmpeg', 'ual10'}
 
 
 def download(name, url, sha, archive):
