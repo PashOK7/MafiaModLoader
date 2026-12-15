@@ -30104,3 +30104,13 @@ existing driving test. Its declaration is in the installed Windows Kit's
 It now reads explicitly included UCRT headers from the same kit as well.
 The standalone check and the complete `python tests/run_tests.py` repeat
 exited with code 0. The suite ended with `ALL PASSED`.
+
+## 2026-12-15 — Fusion Fix radar map in the race worlds
+
+A player's report (Freeride Deluxe 3.0, Steam 1.2, libMafiaCountrysideMap 2.0): with `radar_map` on, Fair Play's
+race (`mise06-autodrom`, the circuit as a world of its own) and the race mode's tracks (`trat*`) showed a piece of
+the city map (Oakwood, Oakhill) under the track's own lines. Those worlds are not on the map's texture, but their
+coordinates fall inside its u, v. `DrawRadarMap` (mods/fusion_fix/restored.cpp) now returns in those missions,
+named by the host's `mission_name`; the radar keeps its native track lines and blips. The same rule, as a binary
+patch of the shipped DLL, was confirmed in the player's 1.2 game. The source change was not built or run in the labs
+here (contributed from a fork): it still needs a build and a check in 1.2 and 1.0.
