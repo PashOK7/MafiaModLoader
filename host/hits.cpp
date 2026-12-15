@@ -96,8 +96,15 @@ using HumanCollisionFn = void(__fastcall *)(void *, void *, unsigned);
 void RestoreCorpseCollision(const CorpseCollision &claim) {
     auto apply = [&] {
         auto activate = reinterpret_cast<HumanCollisionFn>(game::HumanCollision().activate);
-        if (claim.registered & 2) activate(claim.person, nullptr, 1);
-        if (claim.registered & 1) activate(claim.person, nullptr, 2);
+        // In both builds the two filtered modes require a living actor.
+        // Mode zero inserts the dead body's bit-2 proxies and skips the
+        // live-only set. Preserve the captured mask if the actor revived.
+        if (!game::at<uint8_t>(claim.person, game::kActorAlive)) {
+            if (claim.registered & 2) activate(claim.person, nullptr, 0);
+        } else {
+            if (claim.registered & 2) activate(claim.person, nullptr, 1);
+            if (claim.registered & 1) activate(claim.person, nullptr, 2);
+        }
         game::at<uint8_t>(claim.person, kHumanMovingEnabled) = claim.enabled;
     };
     if (game::g_exe && HumanKnown(claim.person)) Guarded(apply);

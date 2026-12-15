@@ -201,12 +201,17 @@ checker recognises that Windows UCRT name.
 
 ## Publication and artifacts
 
+- Ragdoll 0.1.74 uses the December 5-derived contact solver with independent
+  skin queries. Use host SHA-256 prefix `35703A31` with mod `FC57D31A` for the
+  December 15 validation pair. The host now restores registered dead character
+  spheres when a physics provider unloads. See the [handoff tests](JOURNAL.md#2026-12-15--ragdoll-0174-and-corpse-collision-ownership).
+
 - On December 15 the verified source updates were
   [MafiaModLoader 1ca3253](https://github.com/PashOK7/MafiaModLoader/commit/1ca3253c1c486fa4db4fcff09a3cee9ea3a451cd)
   and [ragdoll 473de1d](https://github.com/PashOK7/mafia-ragdoll-mml/commit/473de1d6e45b9193cbb4b6b7154479c3d0279746).
   Both went to `main`. The existing player releases and tags are unchanged.
-  The published ragdoll source and the December 5-derived owner build both
-  report 0.1.73. See the [paired test](JOURNAL.md#2026-12-15--paired-source-publication)
+  That ragdoll source and the December 5-derived owner build both
+  reported 0.1.73. See the [paired test](JOURNAL.md#2026-12-15--paired-source-publication)
   for their distinct hashes.
 
 - [MML 0.1](https://github.com/PashOK7/MafiaModLoader/releases/tag/v0.1) provides the tested base, full runtime and optional video add-on. Its host matches the earlier date-labelled release (SHA-256 prefix 71d2377a). The public SDK example retains its original telemetry implementation.

@@ -2789,6 +2789,12 @@ merged, sorted by importance):
 
 ## Known gaps
 
+- **Ragdoll test coverage (2026-12-15).** The native drop test now waits for
+  the target to settle and requires a new contact after release. For a moving
+  target, record the trajectories of both shapes and check whether they
+  intersect before treating a missed drop as lost collision. Keep the existing
+  moving car and hidden truck tests independent.
+
 - **Physical steering wheel (2026-12-15).** The labs had no attached DirectInput
   controllers. On a PXN V10 Pro record capabilities, steering bindings, active
   effects and blocked starts during mute and release. Verify actual torque,

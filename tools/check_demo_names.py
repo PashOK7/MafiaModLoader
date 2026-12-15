@@ -78,7 +78,9 @@ def sdk_names():
     headers = {m.group(1) for m in re.finditer(r'<([^>]+)>', included)}
     names = set()
     for header in headers:
-        for sub in ('um', 'shared'):
+        # The universal CRT ships alongside the platform headers in the
+        # selected Windows Kit. Read only headers included by the project.
+        for sub in ('um', 'shared', 'ucrt'):
             path = os.path.join(kits, versions[-1], sub, header)
             if os.path.isfile(path):
                 with open(path, encoding='utf-8', errors='replace') as f:

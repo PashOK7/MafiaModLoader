@@ -143,6 +143,19 @@ def test_corpse_and_grounded_weapon(g):
         clearance = after[1] - floor(after)
         g.check('the model clears the floor after the second landing', clearance>=-.005, clearance)
 
+    def native_spheres():
+        return [s for s in g.call('world.shapes', at=position, radius=4, limit=500)['shapes']
+                if s.get('actor', '').lower() == cop.lower() and s['kind'] == 'moving sphere']
+
+    if g.check('the officer returned to rest before unload', wait_for(settled_body, 90), body()):
+        g.check('the native sphere stays suppressed until unload', not native_spheres())
+        g.call('mod.unload', id='ragdoll')
+        try:
+            restored = native_spheres()
+            g.check('unload restores exactly the dead actor sphere', len(restored) == 1, restored)
+        finally:
+            g.call('mod.load', id='ragdoll')
+
 
 def test_native_mission_prop(g):
     mod = 'ragdoll'
@@ -370,6 +383,14 @@ def test_native_drop_lifecycle(g):
     g.check('the rigid pickup uses the visible geometry', shape['ok'] and physical()['faces'] > 12, shape)
     g.check('native airborne-to-pickup transition kept its identity',
             current()['id'] == drop['id'] and current()['phase'] == 2, current())
+    # Aim at a reproducible chest pose. While falling it can move over half
+    # a metre between the pose request and the released item's arrival.
+    def settled_target():
+        return next((r for r in g.call('ragdoll.state')['ragdolls']
+                     if r['actor'] == actor and r['sleeping']), None)
+
+    if not g.check('the drop target has settled', wait_for(settled_target, 90)):
+        return
     cx, cy, cz = chest()
     above = [cx, cy + .45, cz]
     if not g.check('controller can hold and align the same item', drive(drop, 'grab') and
@@ -377,11 +398,12 @@ def test_native_drop_lifecycle(g):
         return
     g.sleep(150)
     g.check('the simulation keeps the held item at the controller pose', dist(current()['pos'], above) < .02)
+    contacts_before = physical()['ragdoll_contacts']
     g.check('the controller can release the item with velocity', drive(drop, 'release', velocity=[0, -1.2, 0]))
 
     def contact():
         state = physical()
-        return state if state and state['ragdoll_contacts'] > 0 else None
+        return state if state and state['ragdoll_contacts'] > contacts_before else None
 
     touched = wait_for(contact)
     g.check('the loose item makes a real Jolt contact with the ragdoll', touched, physical())

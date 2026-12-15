@@ -30054,3 +30054,53 @@ ragdoll DLL, symbols, manifest and config by hash.
 Mafia10Fixes retained its December 5-derived ragdoll `1DE28553…`.
 The two 0.1.73 manifests match, but 20 source files and one default
 setting differ. Use the commit or binary digest to identify a report.
+
+## 2026-12-15 — Ragdoll 0.1.74 and corpse collision ownership
+
+The installed December 5-derived mod and the first candidate left a 1.2 m
+moving sphere on a grounded corpse in both retail labs. Ragdoll 0.1.74
+suspends the native sphere only for a dead ground human owned by Jolt.
+The old host failed the late unload check on both builds. A short wait
+after death sometimes hid the problem. Without the mod the game kept
+one moving sphere throughout the 10.2 second control.
+
+Both native activation functions (1.2 at 00575FC0, 1.0 at 00496430)
+check the actor alive byte at +5D in both filtered modes. Mode zero
+accepts flag 2 even for a dead actor. Restore the previously registered
+dead set through that mode. Use the filtered calls for a revived actor.
+No SDK structure changed.
+
+The falling target could move more than half a metre horizontally
+between sampling the chest and reaching its height. The SDK test now
+waits for the target to sleep and checks the increase in contact count
+after release. It also checks for exactly one native sphere immediately
+after unloading over an already settled corpse. The independent
+`check_rest_contact.py` reproducer failed with the old host and passed
+with the new one on both builds.
+
+The final pair passed 41 checks per retail build in the two drop cases
+and another 89 per build for SDK clients, joint limits, F8, vehicle and
+pedestrian contact, mission props and booth fragments. Each build also
+passed the sleeping-body contact and unload test, the Enemy13C2 scene
+test and a Free Ride road impact. These are targeted checks.
+
+The paired road runs used the same Bolt-Thrower approach and one target.
+Wall time p95 in a single concurrent run went from 18.513 to 18.989 ms
+in 1.0 and from 18.652 to 19.006 ms in 1.2. These measurements do not
+establish a performance improvement or identical trajectories.
+
+SHA-256 of the live modules checked in the owner's game:
+
+- Host `35703a312afbac769a838f03da80cde465b9a5b7be04b0ce07d2468bec561f36`
+- Mod `fc57d31a6edbe66295b6124c246614a23353002e44758532006f022808955e22`
+
+The owner config files were unchanged. The two labs were restored to
+their previous host, ragdoll DLL, symbols, defaults and manifest by hash.
+Local rollback copies are in `build/accepted-ragdoll-20261215/`.
+
+The first offline run flagged the standard UCRT function used by the
+existing driving test. Its declaration is in the installed Windows Kit's
+`ucrt/float.h`. The checker scanned only the shared and UM directories.
+It now reads explicitly included UCRT headers from the same kit as well.
+The standalone check and the complete `python tests/run_tests.py` repeat
+exited with code 0. The suite ended with `ALL PASSED`.
