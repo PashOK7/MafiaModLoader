@@ -201,6 +201,14 @@ checker recognises that Windows UCRT name.
 
 ## Publication and artifacts
 
+- On December 15 the verified source updates were
+  [MafiaModLoader 1ca3253](https://github.com/PashOK7/MafiaModLoader/commit/1ca3253c1c486fa4db4fcff09a3cee9ea3a451cd)
+  and [ragdoll 473de1d](https://github.com/PashOK7/mafia-ragdoll-mml/commit/473de1d6e45b9193cbb4b6b7154479c3d0279746).
+  Both went to `main`. The existing player releases and tags are unchanged.
+  The published ragdoll source and the December 5-derived owner build both
+  report 0.1.73. See the [paired test](JOURNAL.md#2026-12-15--paired-source-publication)
+  for their distinct hashes.
+
 - [MML 0.1](https://github.com/PashOK7/MafiaModLoader/releases/tag/v0.1) provides the tested base, full runtime and optional video add-on. Its host matches the earlier date-labelled release (SHA-256 prefix 71d2377a). The public SDK example retains its original telemetry implementation.
 
 - Before the November 15 publication, the directly queried GitHub `main` and local HEAD were both

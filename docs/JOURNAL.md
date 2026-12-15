@@ -30030,3 +30030,27 @@ passed (575 offline checks, exit 0). An intermediate offline run missed one
 call target in the synthetic crash stack for `hook_a`. The initial and final
 runs passed that check. The crash reporter and its assertions were unchanged.
 The cause of that intermittent result is unconfirmed.
+
+## 2026-12-15 — Paired source publication
+
+Verified the fast-forward updates on GitHub with `git ls-remote`.
+MafiaModLoader advanced from `675c8d3` to
+[`1ca3253`](https://github.com/PashOK7/MafiaModLoader/commit/1ca3253c1c486fa4db4fcff09a3cee9ea3a451cd).
+Ragdoll advanced 16 commits from `335cce2` to
+[`473de1d`](https://github.com/PashOK7/mafia-ragdoll-mml/commit/473de1d6e45b9193cbb4b6b7154479c3d0279746).
+This was a source-only publication. Local logs, generated output, game
+assets and Python caches stayed outside the commits.
+
+The x86 ragdoll built against the current SDK passed `ragdoll_world_step`.
+Its SHA-256 was `F16DEFCC489A56F9DAEB1A20035658DE65113DD8DBD33BDF49AE39BEE3180F88`.
+The live copies matched in 1.2 PID 1332 and 1.0 PID 16752 with loader
+`2073E4B9…`. The first combined run passed 34 checks on 1.0 and 31 on
+1.2. The fixed delay on 1.2 ended before touchdown. The test now observes
+all four wheels lose and regain support independently of either contact
+subscription. The repeat passed 34/34 per build. Both jumps took 14 polls
+on 1.2 and five and seven polls on 1.0. Restored each lab's previous
+ragdoll DLL, symbols, manifest and config by hash.
+
+Mafia10Fixes retained its December 5-derived ragdoll `1DE28553…`.
+The two 0.1.73 manifests match, but 20 source files and one default
+setting differ. Use the commit or binary digest to identify a report.
