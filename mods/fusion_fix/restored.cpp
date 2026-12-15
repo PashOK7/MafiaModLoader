@@ -288,8 +288,18 @@ namespace RestoredFeatures
         return output;
     }
 
+    // The race worlds are not on the map's texture: Fair Play's race (mise06-autodrom, the circuit as a world of its
+    // own) and the race mode's tracks (trat*). Their coordinates still fall inside the city map's u, v, so the radar
+    // drew a piece of the city (Oakwood, Oakhill) under the track's own lines. There the radar keeps only those.
+    bool OffTheMap(const char* mission)
+    {
+        return mission && (_strnicmp(mission, "trat", 4) == 0 || _strnicmp(mission, "mise06-autodrom", 15) == 0);
+    }
+
     void DrawRadarMap(MmlMidContext& regs)
     {
+        if (OffTheMap(H->mission_name()))
+            return;
         auto igraph = *graphics;
         if (!igraph)
             return;
