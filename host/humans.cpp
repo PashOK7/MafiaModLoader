@@ -18,6 +18,7 @@
 // Bridge methods (game thread): humans.list, human.skeleton {actor | pedestrian}, human.pose {actor | pedestrian,
 // bones, ms}.
 #include "host.h"
+#include "skeleton.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -32,10 +33,6 @@ namespace host {
 namespace {
 
 std::vector<void *> g_humans;
-
-const char *const kBoneNames[MML_BONE_COUNT] = {"pelvis", "back1", "back2", "back3", "neck",
-                                                "r_shoulder", "r_arm", "r_elbow", "r_hand", "l_shoulder", "l_arm", "l_elbow", "l_hand",
-                                                "r_thigh", "r_shin", "r_foot", "l_thigh", "l_shin", "l_foot", "root"};
 
 std::string Hex(const void *p) {
     char b[16];
@@ -65,17 +62,10 @@ bool FindBones(void *human, void **out) {
     void *model = ModelOf(human);
     if (!model || !Readable(model, 0x130)) return false;
     __try {
-        for (int i = 0; i < MML_BONE_COUNT; i++) {
-            if (i == MML_BONE_PELVIS || i == MML_BONE_ROOT) continue;
-            out[i] = game::FindChild(model, kBoneNames[i]);
-        }
-        void *thigh = out[MML_BONE_R_THIGH] ? out[MML_BONE_R_THIGH] : out[MML_BONE_L_THIGH];
-        out[MML_BONE_PELVIS] = thigh ? game::at<void *>(thigh, game::kFrameParent) : nullptr;
-        out[MML_BONE_ROOT] = out[MML_BONE_PELVIS] ? game::at<void *>(out[MML_BONE_PELVIS], game::kFrameParent) : nullptr;
+        return SkeletonFrames(model, out, game::FindChild, [](void *f) { return game::at<void *>(f, game::kFrameParent); });
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
-    return out[MML_BONE_PELVIS] != nullptr;
 }
 
 bool ReadBone(void *frame, MmlBone *b) {

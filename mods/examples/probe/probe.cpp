@@ -146,7 +146,10 @@ int On(const char *a, MmlReply *r, void *u) {
 MML_EXPORT int mml_mod_load(const MmlHost *host, MmlMod *mod) {
     H = host;
     M = mod;
-    if (!MML_HAS(H, world_shapes)) return 1;   // a loader without the world's questions
+    if (!MML_HAS(H, world_shapes) || !MML_HAS(H, world_ray) || !MML_HAS(H, world_sweep) ||
+        !MML_HAS(H, world_near) || !MML_HAS(H, camera_ray) || !MML_HAS(H, camera_project) ||
+        !MML_HAS(H, human_player) || !MML_HAS(H, human_skeleton) ||
+        !MML_HAS(H, draw_line) || !MML_HAS(H, draw_text)) return 1;
     g_wire = H->config_number(M, "wire", 1) != 0;
     g_wireRadius = static_cast<float>(H->config_number(M, "wire_radius", 4));
     for (MmlEventType t : {MML_EVENT_FRAME, MML_EVENT_CONFIG_CHANGED}) H->subscribe(M, t, OnEvent, nullptr);

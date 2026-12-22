@@ -45,8 +45,17 @@
 #include "host.h"
 #include <fstream>
 #include "json.hpp"
+#ifdef MML_ENGINE_PORT
+#include "mml/engine_menus.h"
+#include "menus_shared.h"
+#include <algorithm>
+#include <cmath>
+#include <unordered_map>
+namespace host { extern MmlEngineMenus engineMenus; }
+#else
 #include "menus_shared.h"
 #include "mml/game/game_build.h"
+#endif
 
 using json = nlohmann::json;
 
@@ -83,6 +92,11 @@ struct Request {
 Request g_req;
 bool g_menuOk;                     // the build's menu addresses are known
 
+struct Profile { int number; std::string name; };
+struct Save { int number; std::string name; };
+#ifdef MML_ENGINE_PORT
+#include "../ports/menu_access.inc"
+#else
 using PlayVideoFn = bool(__fastcall *)(const char *name, void *edx, float w, float h);   // thiscall, ret 8
 PlayVideoFn g_playVideo;
 
@@ -321,7 +335,6 @@ bool SafeSetValue(uintptr_t menu, int id, float value) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
-struct Profile { int number; std::string name; };
 std::vector<Profile> Profiles() {
     std::vector<Profile> out;
     if (!g_menuOk) return out;
@@ -335,6 +348,10 @@ std::vector<Profile> Profiles() {
     }
     return out;
 }
+
+unsigned RideLevel() { return Rd(game::Exe().loadSave + 0x1F0); }
+unsigned RideTrack(uintptr_t menu) { return Rd(menu + game::Exe().freerideKind); }
+#endif
 
 void Fail(const std::string &why) {
     g_req.error = why;
@@ -359,7 +376,11 @@ std::string Lower(std::string s) {
 std::vector<std::pair<int, std::string>> Rows(uintptr_t menu) {
     std::vector<std::pair<int, std::string>> out;
     try {
+#ifdef MML_ENGINE_PORT
+        json d = NativeDescription(menu);
+#else
         json d = json::parse(MenuDescribe(menu));
+#endif
         for (auto &c : d["controls"])
             if (c.value("kind", "") == "item" || c.value("kind", "") == "butt") out.push_back({c.value("id", 0), c.value("text", "")});
     } catch (...) {}
@@ -369,6 +390,7 @@ std::vector<std::pair<int, std::string>> Rows(uintptr_t menu) {
 // The saves the load menu lists: G_LoadSaveClass + 0x14 / + 0x18, records of 24 bytes ({?, 16, number, ?, ?, text
 // id}: SaveGameEnumFiles 0x605B20 reads them from savegame\mafiaNNN.<number>); the menu shows them newest first,
 // the k-th record as the row 100 + (count - 1 - k) (its command handler 0x5E2840 selects count + 99 - row).
+#ifndef MML_ENGINE_PORT
 const char *TextOrNull(unsigned id) {
     using GetFn = const char *(__fastcall *)(uintptr_t db, void *edx, unsigned id);
     const game::ExeBuild &e = game::Exe();
@@ -376,7 +398,6 @@ const char *TextOrNull(unsigned id) {
     __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
 }
 
-struct Save { int number; std::string name; };
 std::vector<Save> Saves() {
     std::vector<Save> out;
     uintptr_t ls = game::Exe().loadSave;
@@ -391,6 +412,7 @@ std::vector<Save> Saves() {
     return out;
 }
 
+#endif
 std::string SaveList(const std::vector<Save> &saves, size_t max) {
     std::string s;
     for (size_t i = saves.size(); i-- > 0 && saves.size() - i <= max;) s += (s.empty() ? "" : ", ") + std::to_string(saves[i].number) + " \"" + saves[i].name + "\"";
@@ -400,9 +422,23 @@ std::string SaveList(const std::vector<Save> &saves, size_t max) {
 void Step() {
     uintptr_t top = TopMenu();
     if (!top) return;
-    uintptr_t vt = MenuClassOf(top);
-    const game::ExeBuild &e = game::Exe();
-    if (vt == e.menuProfileVt && !g_req.profileDone && (g_req.profileNumber >= 0 || !g_req.profileName.empty())) {
+#ifdef MML_ENGINE_PORT
+    const auto current = WindowInfo(top);
+    if (!current.command || current.closing) return;
+    std::string kindName = NativeKind(MenuString(current.name, 128));
+    if (kindName == "main" && !g_req.profileDone && !g_req.mainDone) {
+        if (!g_req.profileName.empty() || (g_req.profileNumber >= 0 &&
+            engineMenus.profile() != static_cast<unsigned>(g_req.profileNumber))) {
+            if (g_req.state == "selecting profile") return;
+            g_req.state = "selecting profile";
+            if (!SafeCommand(top, 990112)) Fail("cannot open the profile menu");
+            return;
+        }
+    }
+#else
+    std::string kindName = MenuName(MenuClassOf(top));
+#endif
+    if (kindName == "profile" && !g_req.profileDone && (g_req.profileNumber >= 0 || !g_req.profileName.empty())) {
         std::vector<Profile> list = Profiles();
         int idx = -1;
         for (size_t i = 0; i < list.size(); i++)
@@ -416,7 +452,7 @@ void Step() {
         if (!SafeCommand(top, 100 + idx)) Fail("the profile menu's command faulted");
         return;
     }
-    if (vt == e.menuMainVt && !g_req.mainDone) {
+    if (kindName == "main" && !g_req.mainDone) {
         // the main menu's commands (its handler 0x5E06E0): 990105 the freeride menu, 990104 the load menu, 990103 a
         // new game (MafiaEntryPoint plays the intro mission, then mise01), 990106 the freeride extreme (27)
         static const struct { const char *go; int command; } kMain[] = {{"freeride", 990105}, {"load", 990104}, {"new", 990103}, {"extreme", 990106}};
@@ -431,7 +467,7 @@ void Step() {
         }
         return Done("in the main menu");
     }
-    if (vt == e.menuFreerideVt && g_req.go == "freeride" && !g_req.freerideDone) {
+    if (kindName == "freeride" && g_req.go == "freeride" && !g_req.freerideDone) {
         if (g_req.kind && !g_req.kindAsked) {   // the kind menu first (the freeride menu's command 100)
             g_req.kindAsked = true;
             g_req.state = "freeride";
@@ -446,10 +482,10 @@ void Step() {
             if (g_req.density[i] < 0) continue;
             if (!SafeSetValue(top, 21 + i, g_req.density[i])) return Fail(std::string("the freeride menu's ") + kDensity[i] + " slider cannot be set");
             HLOG("start: freeride menu: %s %.2f", kDensity[i], g_req.density[i]);
-            if (Rd(e.loadSave + 0x1F0) < 3)
+            if (RideLevel() < 3)
                 HWARN("start: this profile has not opened the freeride's settings: the game will not use the %s density", kDensity[i]);
         }
-        uint32_t kind = Rd(top + e.freerideKind);
+        uint32_t kind = RideTrack(top);
         if (g_req.kind && kind != static_cast<uint32_t>(g_req.kind->result))
             return Fail("the freeride menu's kind is " + std::to_string(kind) + " after the kind menu, not " + std::to_string(g_req.kind->result));
         HLOG("start: freeride menu -> start (kind %u)", kind);
@@ -463,7 +499,7 @@ void Step() {
         // the kind menu (OnCreate 0x5E1DD0 hides the rows the profile's progress has not opened; a command reaches its
         // handler all the same: said in the log and in start.state)
         g_req.kindChosen = true;
-        uint32_t level = Rd(e.loadSave + 0x1F0);
+        uint32_t level = RideLevel();
         if (static_cast<int>(level) < g_req.kind->unlock) {
             g_req.note = std::string("the profile has not opened the freeride '") + g_req.kind->name + "' (its menu hides the row): started all the same";
             HWARN("start: %s", g_req.note.c_str());
@@ -524,6 +560,9 @@ json MenuState() {
     if (!g_menuOk) return out;
     json stack = json::array();
     for (uintptr_t m = TopMenu(), n = 0; m && n < 16; m = UnderMenu(m), n++) {
+#ifdef MML_ENGINE_PORT
+        stack.push_back(NativeDescription(m));
+#else
         uintptr_t vt = MenuClassOf(m);   // (the menu's own class: the loader may have put a copy of its vtable there)
         char a[16], v[16];
         snprintf(a, sizeof a, "0x%08X", static_cast<unsigned>(m));
@@ -538,6 +577,7 @@ json MenuState() {
             if (d.contains("page_of")) entry["page_of"] = d["page_of"];
         } catch (...) {}
         stack.push_back(entry);
+#endif
     }
     out["menus"] = stack;   // the active one first
     json profiles = json::array();
@@ -548,6 +588,9 @@ json MenuState() {
 
 } // namespace
 
+#ifdef MML_ENGINE_PORT
+std::string MenuDefName(uintptr_t menu) { return MenuString(WindowInfo(menu).name, 128); }
+#else
 bool StartActivateWindow(HWND window) {
     // Explicit bridge action. Ordinary game calls remain subject to KeepInBackground, whose
     // SetForegroundWindow detour intentionally returns TRUE without forwarding an own-window request.
@@ -557,16 +600,30 @@ bool StartActivateWindow(HWND window) {
     return (oSetForeground ? oSetForeground : SetForegroundWindow)(window) != FALSE;
 }
 
+#endif
 void StartInit() {
+#ifdef MML_ENGINE_PORT
+    if (!engineMenus.current) return;
+#else
     if (!game::g_exe || !game::Exe().menuTop || !game::Exe().menuProfileVt) return;
+#endif
     g_menuOk = true;
+#ifdef MML_ENGINE_PORT
+    // Native startup is private to the child, including a failed launch.
+    const DWORD n = GetEnvironmentVariableW(L"MML_ENGINE_START", nullptr, 0);
+    if (!n || n > 32768) return;
+    std::vector<wchar_t> text(n);
+    if (GetEnvironmentVariableW(L"MML_ENGINE_START", text.data(), n) != n - 1) return;
+    json r = json::parse(Utf8Of(text.data()), nullptr, false);
+#else
     std::string path = MmlDir() + "start.json";
     std::ifstream f(Wide(path));
     if (!f) return;
     json r;
     try { r = json::parse(f, nullptr, true, true); } catch (const std::exception &ex) { HWARN("start.json: %s", ex.what()); }
     f.close();
-    PathDelete(path);   // asked for once: the next launch is the usual one
+    PathDelete(path);
+#endif   // asked for once: the next launch is the usual one
     if (!r.is_object()) return;
     g_req.active = true;
     g_req.started = GetTickCount();
@@ -577,6 +634,9 @@ void StartInit() {
         else if (r["profile"].is_string()) g_req.profileName = r["profile"].get<std::string>();
     }
     g_req.go = r.value("go", "");
+#ifdef MML_ENGINE_PORT
+    if (!g_req.go.empty() && g_req.profileNumber < 0 && g_req.profileName.empty()) g_req.profileNumber = 0;
+#else
     if (r.value("background", false)) KeepInBackground();
     if (r.contains("resolution")) {
         const json &res = r["resolution"];
@@ -594,6 +654,7 @@ void StartInit() {
         if (r["adapter"].is_number_unsigned() && r["adapter"].get<unsigned>() < 16 && TakeSetupRead()) g_adapterAsked = r["adapter"].get<int>();
         else if (!r["adapter"].is_number_unsigned() || r["adapter"].get<unsigned>() >= 16) HWARN("start.json: adapter: Direct3D's ordinal, 0 to 15");
     }
+#endif
     if (r.contains("kind") && r["kind"].is_string()) {
         std::string k = Lower(r["kind"].get<std::string>());
         for (const Kind &kd : kKinds) if (k == kd.name || k == kd.alias || k == kd.mission) g_req.kind = &kd;
@@ -617,6 +678,7 @@ void StartInit() {
             float v = r[kDensity[i]].get<float>();
             g_req.density[i] = v < 0 ? 0 : v > 1 ? 1 : v;
         }
+#ifndef MML_ENGINE_PORT
     if (g_req.skipLogos && game::Exe().playVideo) {
         std::string err;
         if (!HookAdd(nullptr, game::Exe().playVideo, reinterpret_cast<void *>(&PlayVideoHook), reinterpret_cast<void **>(&g_playVideo), &err))
@@ -627,6 +689,7 @@ void StartInit() {
         if (!HookAdd(nullptr, game::Exe().m10CdFind, reinterpret_cast<void *>(&CdFindHook), reinterpret_cast<void **>(&g_cdFind), &err))
             HWARN("start: cannot hook cd_find_game_file: %s", err.c_str());
     }
+#endif
     HLOG("start asked: skip_logos %d, profile %s, go '%s'", g_req.skipLogos,
          g_req.profileName.empty() ? std::to_string(g_req.profileNumber).c_str() : g_req.profileName.c_str(), g_req.go.c_str());
 }
@@ -637,7 +700,11 @@ void StartFrame() {
 
 // menu.state, menu.command {command}, menu.value {id, value}, start.state; game thread. False: not one of these.
 bool StartMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok) {
-    if (method != "menu.state" && method != "menu.command" && method != "menu.value" && method != "start.state") return false;
+    if (method != "menu.state" && method != "menu.command" && method != "menu.value" && method != "start.state"
+#ifdef MML_ENGINE_PORT
+        && method != "menu.click"
+#endif
+    ) return false;
     *ok = true;
     if (method == "start.state") {
         json s = {{"state", g_req.state}, {"error", g_req.error}, {"active", g_req.active}, {"go", g_req.go}};
@@ -652,25 +719,37 @@ bool StartMethod(const std::string &method, const std::string &paramsJson, std::
     try { p = json::parse(paramsJson.empty() ? "{}" : paramsJson); } catch (...) {}
     uintptr_t top = TopMenu();
     if (!top) { *ok = false; *reply = "no menu is open"; return true; }
+#ifdef MML_ENGINE_PORT
+    if (method == "menu.click") {
+        *ok = NativeClick(top, p, reply);
+        return true;
+    }
+#endif
     if (method == "menu.value") {
         if (!p.is_object() || !p.contains("id") || !p["id"].is_number_integer()) { *ok = false; *reply = "id: a component's id (an integer); value: to set it"; return true; }
         int id = p["id"].get<int>();
         float value = 0;
         if (p.contains("value")) {
             if (!p["value"].is_number()) { *ok = false; *reply = "value: a number"; return true; }
-            HLOG("menu.value %d = %g in the menu '%s' 0x%08X", id, p["value"].get<float>(), MenuDefName(top).c_str(), static_cast<unsigned>(top));
+            HLOG("menu.value %d = %g in the menu '%s' 0x%p", id, p["value"].get<float>(), MenuDefName(top).c_str(), reinterpret_cast<void *>(top));
             if (!SafeSetValue(top, id, p["value"].get<float>())) { *ok = false; *reply = "the component's setter is not known for this build, or faulted"; return true; }
         }
-        if (!MenuControlValue(top, id, &value) && !SafeGetValue(top, id, &value)) { *ok = false; *reply = "the component's getter is not known for this build, or faulted"; return true; }
+        if (
+#ifndef MML_ENGINE_PORT
+            !MenuControlValue(top, id, &value) &&
+#endif
+            !SafeGetValue(top, id, &value)) { *ok = false; *reply = "the component's getter is not known for this build, or faulted"; return true; }
         *reply = json{{"id", id}, {"value", value}}.dump(-1, ' ', false, json::error_handler_t::replace);
         return true;
     }
     if (!p.is_object() || !p.contains("command") || !p["command"].is_number_integer()) { *ok = false; *reply = "command: an integer"; return true; }
     int cmd = p["command"].get<int>();
-    HLOG("menu.command %d to the %s menu 0x%08X", cmd, MenuName(MenuClassOf(top)), static_cast<unsigned>(top));
+    HLOG("menu.command %d to the %s menu 0x%p", cmd, MenuDefName(top).c_str(), reinterpret_cast<void *>(top));
     if (!SafeCommand(top, cmd)) { *ok = false; *reply = "the menu's command faulted"; return true; }
     json state = MenuState();
+#ifndef MML_ENGINE_PORT
     if (m10::Known()) state["note"] = "1.0: the command is the screen's next tick's answer (as a click there): menu.state shows what it did";
+#endif
     *reply = state.dump(-1, ' ', false, json::error_handler_t::replace);
     return true;
 }

@@ -33,11 +33,8 @@
 //! `panic = "unwind"` (Cargo's default): with `panic = "abort"` a panic ends the game.
 #![allow(clippy::missing_safety_doc)]
 
-#[cfg(not(all(target_arch = "x86", target_os = "windows")))]
-compile_error!(
-    "mml: a mod is a 32-bit Windows DLL: build it for i686-pc-windows-msvc (`--target i686-pc-windows-msvc`, or a \
-     .cargo/config.toml with [build] target = \"i686-pc-windows-msvc\" as tools/new_mod.py --rust writes)"
-);
+#[cfg(not(all(any(target_arch = "x86", target_arch = "x86_64"), target_os = "windows")))]
+compile_error!("mml needs Windows x86 (retail or embedded) or x86_64 (native engine port)");
 
 #[allow(non_camel_case_types, non_upper_case_globals, non_snake_case, dead_code, clippy::all)]
 pub mod sys;
@@ -272,6 +269,15 @@ macro_rules! host_fn {
         #[allow(unused_unsafe)]
         let member = unsafe { if (*raw).size as usize >= end { ::core::ptr::addr_of!((*raw).$member).read() } else { None } };
         member
+    }};
+}
+
+/// Whether all of these functions are available on this host. Supports older and partial tables.
+#[macro_export]
+macro_rules! host_has {
+    ($host:expr, $($member:ident),+ $(,)?) => {{
+        let host = &$host;
+        $($crate::host_fn!(host, $member).is_some())&&+
     }};
 }
 
@@ -547,6 +553,10 @@ macro_rules! as_c {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
+unsafe extern "C-unwind" fn on_mid64<F: Fn(&mut sys::MmlMidContext64)>(c: *mut sys::MmlMidContext, user: *mut c_void) {
+    guard("a native x64 mid hook", || (*(user as *const F))(&mut *c.cast::<sys::MmlMidContext64>()))
+}
 unsafe extern "C-unwind" fn on_mid<F: Fn(&mut MidContext)>(c: *mut sys::MmlMidContext, user: *mut c_void) {
     guard("a hook in the middle of a function", || (*(user as *const F))(&mut *c))
 }
@@ -782,6 +792,14 @@ impl Host {
     pub fn hook_mid<F: Fn(&mut MidContext) + 'static>(&self, at: usize, f: F) -> bool {
         let user = keep(f);
         unsafe { f!(self, hook_mid)(self.module, at, as_c!(on_mid::<F>, *mut sys::MmlMidContext, *mut c_void), user) != 0 }
+    }
+    /// Native AMD64 registers at a verified instruction boundary. The stack pointer is read only.
+    /// The callback may run on any thread that reaches this instruction.
+    #[cfg(target_arch = "x86_64")]
+    pub unsafe fn hook_mid64<F: Fn(&mut sys::MmlMidContext64) + Send + Sync + 'static>(&self, at: usize, f: F) -> bool {
+        if !host_has!(self, hook_mid) { return false; }
+        let user = keep(f);
+        f!(self, hook_mid)(self.module, at, as_c!(on_mid64::<F>, *mut sys::MmlMidContext, *mut c_void), user) != 0
     }
     /// `bytes` over the game's code at `at` when what is there is `expect` (None: whatever it is); put back at the
     /// unload or by `code_unpatch`. False: refused (the log says why: the bytes found, a hook or a patch there).
@@ -1225,13 +1243,15 @@ impl Host {
 
 pub mod control;
 pub mod data;
+// This module contains retail addresses, fixed-width layouts and x86 thiscall.
+#[cfg(target_arch = "x86")]
 pub mod game;
 pub mod gfx;
 pub mod media;
 pub mod people;
 pub mod world;
 
-pub use control::{CarDynamics, CarInteraction, RailwayMotionState, RoadSeat, TransportOccupant, TransportShot,
+pub use control::{CarDriveState, CarDynamics, CarInteraction, RailwayMotionState, RoadSeat, TransportOccupant, TransportShot,
     VehicleBody, VehicleStep, WheelContact, VehicleTelemetry, WheelTelemetry, FfbState, FfbDevice};
 pub use data::{Model, ModelMesh, Progress, Stats};
 pub use gfx::{AtmosphereSettings, AtmosphereState, GeomCapture, GfxFrame, MeshPiece, ShaderRule, ViewCamera};

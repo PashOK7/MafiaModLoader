@@ -16,10 +16,19 @@ and signals the input fence. The sidecar acknowledges a frame after
 queuing its output fence. The game's graphics device waits on that
 acknowledged value and composites the same frame. If acknowledgement
 misses its deadline, the host displays its fallback and FSR resets
-history before accepting the next frame. Switching presets, camera cuts
+history before accepting the next frame. The submission budget tracks
+the last frame interval, bounded to 5–33 ms. The wait ends as soon as
+the matching setup and frame arrive. An unrelated reply cannot extend
+the deadline. The state command reports the current budget, peak
+acknowledgement and worker submission times in microseconds, the number
+of successful waits over 5 ms, and actual submission timeouts.
+Switching presets, camera cuts
 and mission transitions also reset history. A sidecar restart invalidates
 its old frame requests and fence values. The client restores native
-rendering until the replacement publishes its textures. Off releases
+rendering until the replacement publishes its textures. A cold startup
+taking over ten seconds releases the upscaling slot and continues at
+native size. A later reply resumes the matching setup automatically.
+Changing method or quality cancels the previous request. Off releases
 jitter, motion capture and the AMD context.
 
 To build the two halves and the Windows package:

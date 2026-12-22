@@ -97,7 +97,7 @@ SDK_FIELDS = {
     'humanParts': ('C_human', 'parts', 'u8'), 'humanActs': ('C_human', 'actions', 'u8'),
     'humanActIndex': ('C_human', 'action_index', 'i32'), 'humanState': ('C_human', 'state', 'i32'),
     'humanAnimMachine': ('C_human', 'anim_machine', 'C_animations_machine_de_luxe'),
-    'missionName': ('C_mission', 'name', 'chars[32]'), 'gameCamera': ('C_game', 'camera', 'G_Camera'),
+    'missionName': ('C_mission', 'name', 'str'), 'gameCamera': ('C_game', 'camera', 'G_Camera'),
 }
 # The SDK's sizes (game_build.h): struct -> member.
 SDK_SIZES = {'C_car': 'carSize', 'C_public_physics': 'physSize'}
@@ -116,7 +116,8 @@ SDK_EXTRA = [
     ('G_Camera', 0x0C, 'car', 'ptr:C_car', 'game_build.h gameCamera'),
     ('G_Camera', 0x10, 'mode', 'i32', 'game_build.h gameCamera'),
 ]
-SDK_STRUCTS = {'S_GameItem': 0x10, 'G_Inventory': 0xE0, 'S_shot': 0x5C, 'S_wheel': 0x1D4}
+# Both builds read the flag at inventory+0xE0. The next C_human field is at 0x564.
+SDK_STRUCTS = {'S_GameItem': 0x10, 'G_Inventory': 0xE4, 'S_shot': 0x5C, 'S_wheel': 0x1D4}
 
 
 def config_labs():

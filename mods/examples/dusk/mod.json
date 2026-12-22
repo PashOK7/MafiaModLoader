@@ -5,7 +5,9 @@
   "type": "native",
   "entry": "dusk.dll",
   "enabled": false,
-  "builds": ["1.2", "1.0"],
+  "builds": ["1.2", "1.0", "mafia-re-x86", "mafia-re-x64"],
+  "requires_sdk": ["scene_lights", "light_set", "scene_sun", "mission_state", "config_number", "command", "reply_append", "log", "subscribe"],
+  "requires_events": ["CONFIG_CHANGED", "MISSION_LOADED", "MISSION_CLOSE"],
   "load_order": 100,
   "depends": []
 }

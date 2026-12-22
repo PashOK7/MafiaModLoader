@@ -1,0 +1,44 @@
+// Access the native script base and current chase record. The private
+// vector and script flags are visible only in this generated translation unit.
+#include "mml/engine_orders.h"
+#include "ai/C_driver.h"
+#include "ai/C_sledovacka.h"
+#include "ai/jp_ai_entity.h"
+
+struct MmlSourceOrders {
+    static void *__cdecl program(void *entity) { return (C_program *)(C_entity *)entity; }
+    static unsigned __cdecl flags(void *entity) { return ((C_entity *)entity)->script_flags; }
+    static unsigned __cdecl aiState(void *entity) { return ((C_entity *)entity)->ai_state; }
+    static int __cdecl ended(void *entity) { return ((C_entity *)entity)->GetActState() == ACTSTATE_NONE; }
+    static int __cdecl force(void *entity) { return ((C_entity *)entity)->ForceScript(false); }
+    static int __cdecl drive(void *car, MmlEngineDrive *view)
+    {
+        C_game *g = act_mission ? act_mission->GetGame() : NULL;
+        C_sledovacka *s = g ? g->GetSledovacka() : NULL;
+        if (!s || !car) return 0;
+        for (int i = s->elements.size(); i--;) {
+            C_sledovacka::S_ELEMENT &e = s->elements[i];
+            if (e.car != car) continue;
+            C_driver *d = e.driver;
+            if (!d) return 0;
+            view->driver = d;
+            view->flags = &e.flags;
+            view->timer = &e.timer;
+            view->cursor = &d->next_node;
+            view->resume = &d->inserted_node;
+            view->state = &d->state;
+            view->roadSpeeds = (unsigned char *)&d->road_speeds;
+            view->nodes = d->path.empty() ? NULL : &d->path[0];
+            view->count = d->path.size();
+            view->stride = sizeof(S_car_node);
+            view->speed = offsetof(S_car_node, speed);
+            return 1;
+        }
+        return 0;
+    }
+    static void bind()
+    {
+        const MmlEngineOrders bindings = { sizeof(MmlEngineOrders), program, flags, aiState, ended, force, drive };
+        mml_engine_bind_orders(&bindings);
+    }
+};

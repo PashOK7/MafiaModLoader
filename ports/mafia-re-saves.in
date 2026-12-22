@@ -1,0 +1,38 @@
+// Compiled beside the upstream save manager in the private source build.
+#include "mml/engine_saves.h"
+namespace {
+int __cdecl mmlProfile() { return mafiaLoadSave.GetProfile().number; }
+int __cdecl mmlProgress(MmlEngineProgress *p)
+{
+    if (!p || mmlProfile() < 0) return 0;
+    memcpy(p->name, mafiaLoadSave.GetProfile().name, sizeof p->name);
+    mafiaLoadSave.MmlProgress(p->raceCars, p->stealCars, p->freeCars, p->freeLevel, p->garage);
+    return 1;
+}
+int __cdecl mmlSlot() { return mafiaLoadSave.SaveGameGetSelectedNumber(); }
+void __cdecl mmlSelectSlot(int value) { mafiaLoadSave.MmlSlot(value); }
+void __cdecl mmlWriteFull() { mafiaLoadSave.SaveGameSave(true); }
+int __cdecl mmlLoadState(int request)
+{
+    C_game *g = act_mission ? act_mission->GetGame() : NULL;
+    if (!g) return -1;
+    int old = g->GetMissionEnd();
+    if (!old && request) g->SetMissionEnd(MISSION_END_RETRY);
+    return old;
+}
+void __cdecl mmlResumeSaving() { mafiaLoadSave.MmlResumeSaving(); }
+struct MmlSaveScope {
+    int op, profile, slot;
+    MmlSaveScope(int event) : op(event), profile(mmlProfile()), slot(mmlSlot())
+    {
+        mml_engine_save_event(op, profile, slot, NULL);
+    }
+    ~MmlSaveScope() { mml_engine_save_event(op + 1, profile, slot, NULL); }
+};
+}
+void mmlBindSaves()
+{
+    MmlEngineSaves s = { sizeof s, mmlProfile, mmlSlot, mmlSelectSlot,
+        mmlWriteFull, mmlLoadState, mmlResumeSaving, mmlProgress };
+    mml_engine_bind_saves(&s);
+}

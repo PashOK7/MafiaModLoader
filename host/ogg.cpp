@@ -2,7 +2,11 @@
 // Keep the native refill/backend and notification semantics, but give the worker a stop event and join it
 // before native Close releases anything. See knowledge/notes/hang-20261114.md for the controlled reproducer.
 #include "host.h"
+#ifdef MML_ENGINE_PORT
+#include "../ports/hf1_audio.h"
+#else
 #include "mml/game/game_build.h"
+#endif
 #include <mmsystem.h>
 #include <dsound.h>
 #include <atomic>
@@ -18,7 +22,9 @@ using FillFn = int(__thiscall *)(void *, bool);
 CloseFn oClose;
 void *oWorker; // HookAdd's trampoline; never call the original infinite, non-cooperative worker.
 FillFn g_fill;
+#ifndef MML_ENGINE_PORT
 bool g_hooked;
+#endif
 int g_flags, g_event, g_buffer, g_count, g_threshold;
 std::atomic<unsigned> g_started{}, g_exited{}, g_joined{}, g_failures{};
 
@@ -76,9 +82,10 @@ DWORD WINAPI OggWorker(void *show) {
     return 0;
 }
 
-int __stdcall CloseShow(void *show) {
+HANDLE JoinWorker(void *show) {
+    constexpr int handleBytes = static_cast<int>(sizeof(HANDLE));
     HANDLE notify = nullptr;
-    HANDLE thread = Field<HANDLE>(show, g_event - 4);
+    HANDLE thread = Field<HANDLE>(show, g_event - handleBytes);
     if (Field<HANDLE>(show, g_event) && thread) {
         const auto state = GetWorker(show);
         SetEvent(state->stop);
@@ -98,16 +105,43 @@ int __stdcall CloseShow(void *show) {
         // Hide the joined worker/event from native TerminateThread entirely. We now own both handles.
         notify = Field<HANDLE>(show, g_event);
         Field<HANDLE>(show, g_event) = nullptr;
-        Field<HANDLE>(show, g_event - 4) = nullptr;
-        Field<DWORD>(show, g_event - 8) = 0;
+        Field<HANDLE>(show, g_event - handleBytes) = nullptr;
+        Field<DWORD>(show, g_event - handleBytes - 4) = 0;
         CloseHandle(thread);
     }
+    return notify;
+}
+int __stdcall CloseShow(void *show) {
+    HANDLE notify = JoinWorker(show);
     const int result = oClose(show);
     if (notify) CloseHandle(notify);
     return result;
 }
+#ifdef MML_ENGINE_PORT
+void (*oDestroy)(void *);
+void DestroyShow(void *show) {
+    // Hf1 inlines the Ogg cleanup in the IShow destructor.
+    HANDLE notify = JoinWorker(show);
+    oDestroy(show);
+    if (notify) CloseHandle(notify);
+}
+#endif
 } // namespace
 
+#ifdef MML_ENGINE_PORT
+hf1::WorkerHooks EngineOggHooks(const hf1::OggSites &s) {
+    static_assert(sizeof(HANDLE) == 8);
+    g_flags = 0x48;
+    g_event = 0x98;
+    g_buffer = 0xa8;
+    g_count = 0xb0;
+    g_threshold = 11;
+    g_fill = reinterpret_cast<FillFn>(s.fill);
+    return {{{s.worker, reinterpret_cast<void *>(&OggWorker), &oWorker},
+             {s.close, reinterpret_cast<void *>(&CloseShow), reinterpret_cast<void **>(&oClose)},
+             {s.destroy, reinterpret_cast<void *>(&DestroyShow), reinterpret_cast<void **>(&oDestroy)}}};
+}
+#else
 void OggFixInit() {
     if (!game::g_ls3d) return;
     const auto &l = game::Ls3d();
@@ -144,7 +178,11 @@ void OggFixInit() {
     HLOG("fixes: native Ogg readers exit cooperatively before decoder/archive close");
 }
 
+#endif
 std::string OggFixState() {
+#ifdef MML_ENGINE_PORT
+    const bool g_hooked = hf1::musicReady();
+#endif
     unsigned states;
     { std::lock_guard<std::mutex> lock(g_mutex); states = static_cast<unsigned>(g_workers.size()); }
     char text[256];

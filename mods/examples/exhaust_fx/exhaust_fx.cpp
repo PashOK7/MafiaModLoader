@@ -122,7 +122,7 @@ void OnEvent(const MmlEvent *ev, void *) {
 }
 
 int Status(const char *, MmlReply *r, void *) {
-    MmlExhaust e;
+    MmlExhaust e{};
     int have = g_lastTold.car && H->car_exhaust(M, g_lastTold.car, &e);   // (read again now)
     char out[320];
     snprintf(out, sizeof out, "{\"replace\":%s,\"puffs\":%u,\"made\":%u,\"told\":%u,\"car\":%s,\"type\":%d,\"emitting\":%d,\"pipes\":%d,\"jet\":%.2f}",

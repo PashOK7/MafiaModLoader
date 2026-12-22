@@ -271,19 +271,23 @@ bool ParseSettings(MmlMod *mod, Settings *out, std::string *why) {
                              [id](const std::string &key) { return ConfigDefaultJson(id, key.c_str()); }, out, why);
 }
 // The loader's own (settings.cpp)
+#ifndef MML_ENGINE_PORT
 bool ParseLoaderSettings(Settings *out, std::string *why) {
     return ParseSettingsJson(json::parse(SettingsBlockJson(), nullptr, false), kLoaderSettings, "MafiaModLoader",
                              [](const std::string &key) { return ConfigDefaultJson(kLoaderSettings, key.c_str()); }, out, why);
 }
+#endif
 
 std::vector<Settings> AllSettings() {
     std::vector<Settings> all;
+#ifndef MML_ENGINE_PORT
     {
         Settings s;
         std::string why;
         if (ParseLoaderSettings(&s, &why)) all.push_back(std::move(s));
         else Log(MML_LOG_WARN, "host", "settings: the loader's own: %s", why.c_str());
     }
+#endif
     for (MmlMod *mod : ModsLoaded()) {
         Settings s;
         std::string why;
@@ -296,7 +300,9 @@ std::vector<Settings> AllSettings() {
 // A mod's settings (a loaded one's) or the loader's own, by the id
 bool Find(const std::string &id, Settings *out) {
     std::string why;
+#ifndef MML_ENGINE_PORT
     if (id == kLoaderSettings) return ParseLoaderSettings(out, &why);
+#endif
     MmlMod *mod = ModById(id);
     return mod && ParseSettings(mod, out, &why);
 }

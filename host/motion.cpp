@@ -33,8 +33,15 @@
 #include <vector>
 #include <intrin.h>
 #include <smmintrin.h>
+#ifdef MML_ENGINE_PORT
+#include "../ports/scene.h"
+#include "../ports/services.h"
+#include "mml/engine_surface.h"
+#include "mml/engine_geometry.h"
+#else
 #include "mml/game/game_build.h"
 #include "mml/game/game.h"
+#endif
 #include "shaders/VsMotion.h"
 #include "shaders/VsMotionSkin.h"
 #include "shaders/PsMotion.h"
@@ -112,12 +119,15 @@ struct Skin {
     unsigned seen = 0;                 // copied or drawn last (g_frame): an entry not seen for a while goes
 };
 std::unordered_map<SkinKey, Skin, SkinKeyHash> g_skins;
+#ifndef MML_ENGINE_PORT
+constexpr int kData = 0x08, kRigidCount = 0x0C;
 constexpr int kSmFlags = 0x1D8, kSmMesh = 0x1E0, kSmLods = 0x1E4;
 constexpr int kLodFirst = 0x18, kLodRigid = 0x30, kLodCache = 0x34, kLodCacheFirst = 0x3C;   // a LOD's record
 constexpr int kMeshLods = 0x0C, kMeshLodCount = 0x08, kMeshLodBuffer = 0x0C, kMeshLodFirst = 0x14;   // the I3D_mesh's
-constexpr int kMaxLods = 8;
 using CopyFn = void(__fastcall *)(void *mesh, void *edx, uint8_t *dest, int stride, int lod);
 CopyFn oCopySkinned;
+#endif
+constexpr int kMaxLods = 8;
 bool g_skinHookTried, g_skinHooked;
 std::string g_skinHookWhy;
 
@@ -280,10 +290,21 @@ const uint8_t *ReadLocked(const uint8_t *src, size_t n) {
 // range in the drawn buffer is what will be drawn, kept here (the cur before it, if the world drew that one, as drawn).
 void KeepCopy(const void *mesh, const uint8_t *dest, int stride, int lod) {
     if (lod < 0 || lod >= kMaxLods || stride < 12 || !dest) return;
+#ifdef MML_ENGINE_PORT
+    const auto &v = EngineGroups();
+    const auto &g = *engine::world.geometry;
+    const auto kData = v.visualData, kRigidCount = v.defRigid;
+    const auto kSmFlags = g.objectFlags, kSmMesh = g.visualMesh, kSmLods = v.visualLods;
+    const auto kLodFirst = v.lodFirst, kLodRigid = v.lodDef, kLodCache = v.lodCache, kLodCacheFirst = v.lodCacheFirst;
+    const auto kMeshLods = g.meshLod0, kMeshLodCount = g.lodVerts, kMeshLodBuffer = g.lodVb, kMeshLodFirst = g.lodFirstVert;
+    const int vbStride = g.vbStride;
+#else
+    const int vbStride = game::Ls3d().vbStride;
+#endif
     const void *m = mesh;   // (an instance shares its mesh's LODs: walked up as the copy does)
-    for (int i = 0; i < 8 && (At<uint32_t>(m, kSmFlags) & 0x10000); i++) m = At<const void *>(m, 0x08);
-    const void *rec = At<const void *>(m, kSmLods + 4 * lod), *data = At<const void *>(m, kSmMesh);
-    const void *lodData = data ? At<const void *>(data, kMeshLods + 4 * lod) : nullptr;
+    for (int i = 0; i < 8 && (At<uint32_t>(m, kSmFlags) & 0x10000); i++) m = At<const void *>(m, kData);
+    const void *rec = At<const void *>(m, kSmLods + static_cast<int>(sizeof(void *)) * lod), *data = At<const void *>(m, kSmMesh);
+    const void *lodData = data ? At<const void *>(data, kMeshLods + static_cast<int>(sizeof(void *)) * lod) : nullptr;
     if (!rec || !lodData) return;
     unsigned count = At<uint32_t>(lodData, kMeshLodCount);
     if (!count || count > kRingVerts) return;
@@ -295,10 +316,9 @@ void KeepCopy(const void *mesh, const uint8_t *dest, int stride, int lod) {
     s.cur.resize(count * 3);
     // read where the copies read (the cache the CPU skinned into, the mesh's own buffer: both system memory the game
     // reads itself), not the drawn buffer (video memory the CPU reads uncached: 1.8 ms a person)
-    const int vbStride = game::Ls3d().vbStride;
     const void *rigidPart = At<const void *>(rec, kLodRigid), *cache = At<const void *>(rec, kLodCache);
     const void *own = At<const void *>(lodData, kMeshLodBuffer);
-    unsigned rigid = rigidPart ? At<uint32_t>(rigidPart, 0x0C) : 0, skinned = count - std::min(rigid, count);
+    unsigned rigid = rigidPart ? At<uint32_t>(rigidPart, kRigidCount) : 0, skinned = count - std::min(rigid, count);
     const uint8_t *cacheAt = cache ? At<const uint8_t *>(cache, 0) : nullptr, *ownAt = own ? At<const uint8_t *>(own, 0) : nullptr;
     int cacheStride = cache ? At<int>(cache, vbStride) : 0, ownStride = own ? At<int>(own, vbStride) : 0;
     if (rigid <= count && (!skinned || (cacheAt && cacheStride >= 12)) && (!rigid || (ownAt && ownStride >= 12))) {
@@ -315,9 +335,14 @@ void KeepCopy(const void *mesh, const uint8_t *dest, int stride, int lod) {
     s.seen = g_frame;
 }
 
+#ifdef MML_ENGINE_PORT
+void CopyFromEngine(void *mesh, uint8_t *dest, unsigned stride, int lod) {
+    if (g_asks.empty()) return;
+#else
 void __fastcall hkCopySkinned(void *mesh, void *edx, uint8_t *dest, int stride, int lod) {
     oCopySkinned(mesh, edx, dest, stride, lod);
     if (g_asks.empty() || SkinGpuDrawsLod(mesh, lod)) return;   // (a LOD the GPU skins: its draw has both palettes)
+#endif
     double t0 = NowMs();
     __try {
         KeepCopy(mesh, dest, stride, lod);
@@ -328,6 +353,10 @@ void __fastcall hkCopySkinned(void *mesh, void *edx, uint8_t *dest, int stride, 
 }
 
 bool EnsureSkinHook() {
+#ifdef MML_ENGINE_PORT
+    g_skinHookTried = g_skinHooked = EngineGroupsReady();
+    return g_skinHooked;
+#else
     if (g_skinHookTried) return g_skinHooked;
     if (!game::g_ls3d) { g_skinHookWhy = "no game known"; return false; }
     g_skinHookTried = true;
@@ -341,6 +370,7 @@ bool EnsureSkinHook() {
     }
     g_skinHooked = true;
     return true;
+#endif
 }
 
 // The skinned LOD a draw of the visual is (LS3D's draw gives the LOD's first vertex as its base), its positions now and
@@ -393,9 +423,16 @@ void DrawAgain(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, INT base, UINT minIndex,
     D3DMATRIX track = world;
     if (g_shadow) {
         g_shadowsSeen++;
+#ifdef MML_ENGINE_PORT
+        void *owner = At<void *>(g_visual, EngineGroups().shadowOwner);
+        const float *matrix = owner ? engine::world.matrix(owner) : nullptr;
+        if (!matrix) return;
+        std::memcpy(&track, matrix, sizeof track);
+#else
         const uint8_t *owner = At<const uint8_t *>(g_visual, kShadowOwner);
         if (!owner) return;
         std::memcpy(&track, owner + game::kFrameWorld, sizeof track);
+#endif
     }
     const Key key{g_visual, g_group, g_occurrence << 8 | (g_drawInGroup & 0xFF)};
     auto it = g_seen.find(key);
@@ -410,8 +447,12 @@ void DrawAgain(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, INT base, UINT minIndex,
     }
     if (!s->haveBefore) return;   // new: its motion is not known
     bool moved = !Same(track, s->before);
+#if defined(MML_ENGINE_PORT) && !defined(_WIN64)
+    constexpr bool gpuSkin = false;
+#else
     SkinGpuDraw gpu;
     const bool gpuSkin = !g_shadow && SkinGpuFor(d, g_visual, base, &gpu);   // (a person the GPU skins: both palettes in his shader)
+#endif
     Skin *skin = gpuSkin || g_shadow ? nullptr : SkinOf(base, moved);   // (a person: his limbs' own motion)
     if (skin && !skin->ringed) skin = nullptr;
     if (!moved && !skin && !gpuSkin) return;   // still
@@ -490,6 +531,7 @@ void DrawAgain(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, INT base, UINT minIndex,
     d->SetPixelShaderConstantF(0, size, 1);
     d->SetPixelShaderConstantF(2, cut, 1);
     d->SetPixelShaderConstantF(3, drawn, 1);
+#if !defined(MML_ENGINE_PORT) || defined(_WIN64)
     if (gpuSkin) {
         SkinGpuSaved k{};
         SkinGpuBind(d, gpu, &k);
@@ -502,7 +544,9 @@ void DrawAgain(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, INT base, UINT minIndex,
         dip(d, t, 0, minIndex, verts, start, n);   // (the LOD's vertices from 0 in the skin's buffers)
         SkinGpuUnbind(d, k);
         g_skinnedAgain++;
-    } else {
+    } else
+#endif
+    {
         dip(d, t, skin ? static_cast<INT>(skin->ringAt) : base, minIndex, verts, start, n);   // (the LOD's vertices in the ring)
     }
     g_drawsAgain++;
@@ -521,19 +565,32 @@ void DrawAgain(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, INT base, UINT minIndex,
 }
 } // namespace
 
+#ifdef MML_ENGINE_PORT
+bool MotionFrameActive() { return g_on; }
+void MotionSkinCopy(void *mesh, unsigned char *dest, unsigned stride, int lod) {
+    CopyFromEngine(mesh, dest, stride, lod);
+}
+#endif
 bool MotionWanted() {
     for (MmlMod *m : g_asks) if (ModAlive(m)) return true;
     return false;
 }
 
 int MotionAsk(MmlMod *mod, bool on) {
+#ifdef MML_ENGINE_PORT
+    if (on && !EngineGroupsReady()) return 0;
+#endif
     const bool had=!g_asks.empty();
     g_asks.erase(std::remove(g_asks.begin(), g_asks.end(), mod), g_asks.end());
     if (on) g_asks.push_back(mod);
     if(had!=!g_asks.empty())MirrorUse(!g_asks.empty());
-    std::string why;   // (LS3D's face groups and the device's draws: geom.cpp; again at each frame while they are not)
     if (on) EnsureSkinHook();
+#ifdef MML_ENGINE_PORT
+    return 1;
+#else
+    std::string why;
     return on && !(GeomEnsureHooks(&why) && GeomEnsureDip(&why)) ? 0 : 1;
+#endif
 }
 
 void MotionRemove(MmlMod *mod) { MotionAsk(mod, false); }

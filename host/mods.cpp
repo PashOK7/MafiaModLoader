@@ -9,6 +9,28 @@
 // callbacks is unloaded at the next frame and logged; the game goes on. A load whose code a thread still runs after
 // its unload is not freed (that would crash the game) until the thread has left it.
 #include "host.h"
+#include "loading.h"
+#include "pacing.h"
+#include "scene_owned.h"
+#ifdef MML_ENGINE_PORT
+#include "../ports/services.h"
+#include "../ports/transport.h"
+#include "../ports/animals.h"
+#include "../ports/bullets.h"
+#include "../ports/vehicle_support.h"
+#include "../ports/recovery.h"
+#include "../ports/frame_stats.h"
+#ifdef _WIN64
+#define MML_COMPAT32
+#include "../ports/optics.h"
+#include "../ports/force_feedback.h"
+#include "../ports/city.h"
+#include "../ports/hf1_sources.h"
+#include "../ports/hf1_skin.h"
+#include "../ports/hf1_prop_dynamics.h"
+#include "../compat32/server.h"
+#endif
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -30,6 +52,10 @@ struct MmlMod {             // one load of a mod (a reload makes a new one; old 
     ModEntry *entry;
     bool alive;
     float contactThreshold = 1.0f;
+    bool unloading = false;
+#ifdef MML_ENGINE_PORT
+    mutable host::PortCost frameCost{};
+#endif
 };
 struct MmlReply { std::string text; bool error = false; };
 
@@ -39,6 +65,7 @@ struct ModEntry {
     bool enabled = true;
     int order = 100;
     std::vector<std::string> depends;
+    std::vector<std::string> requiredSdk, requiredEvents;
     std::vector<std::string> builds;  // the game's builds it is made for ("1.2", "1.0"); empty: every build
     bool gfx = false;                 // "gfx": true: it draws through the graphics bridge (the device made without multisampling)
     json settings;                    // "settings": its page in the game's Options > Mods (panel.cpp); null: none
@@ -51,6 +78,10 @@ struct ModEntry {
     json lastUnload;                  // what the last unload found (mods.list)
     bool faulted = false;            // a callback faulted: unloaded at the next frame
     std::map<std::string, std::vector<uint8_t>> state;
+#ifdef MML_COMPAT32
+    bool win32 = false;
+    compat32::Worker worker;
+#endif
 };
 
 namespace host {
@@ -72,6 +103,66 @@ struct Posted { MmlMod *mod; void (*fn)(void *); void *user; };
 std::mutex g_postMx;
 std::vector<Posted> g_posted;
 MmlHost g_host;
+struct SdkSurface {
+    std::vector<std::string> functions, missing, events, missingEvents;
+    uint32_t bytes = 8;
+    void function(const char *name, bool available, size_t end) {
+        (available ? functions : missing).emplace_back(name);
+        if (available) bytes = static_cast<uint32_t>(end);
+    }
+    void event(const char *name, MmlEventType type) {
+#ifdef MML_ENGINE_PORT
+        (EngineSupportsEvent(type) ? events : missingEvents).emplace_back(name);
+#else
+        (void)type;
+        events.emplace_back(name);
+#endif
+    }
+    void init() {
+        *this = SdkSurface{};
+#define MML_FUNCTION(member) function(#member, g_host.member != nullptr, offsetof(MmlHost, member) + sizeof g_host.member);
+#define MML_EVENT(kind) event(#kind, MML_EVENT_##kind);
+#include "sdk_members.inc"
+#undef MML_EVENT
+#undef MML_FUNCTION
+#ifdef MML_ENGINE_PORT
+        // The size covers the highest installed function. Holes stay null.
+        g_host.size = bytes;
+#endif
+    }
+    bool accepts(const ModEntry &entry, std::string *err) const {
+        std::string absent;
+        auto need = [&](const auto &required, const auto &have, const char *prefix) {
+            for (const auto &name : required) {
+                if (std::find(have.begin(), have.end(), name) != have.end()) continue;
+                if (!absent.empty()) absent += ", ";
+                absent += prefix;
+                absent += name.empty() ? "(empty)" : name;
+            }
+        };
+#ifdef MML_COMPAT32
+        if (entry.win32) need(entry.requiredSdk, compat32::surface(g_host), "");
+        else
+#endif
+        need(entry.requiredSdk, functions, "");
+        need(entry.requiredEvents, events, "MML_EVENT_");
+        if (absent.empty()) return true;
+        *err = "SDK requirements unavailable on " + std::string(GameBuild()) + ": " + absent;
+        return false;
+    }
+    std::string describe() const {
+        json result{{"build", GameBuild()}, {"api", g_host.api_version}, {"pointer_bytes", sizeof(void *)},
+                    {"host_bytes", g_host.size}, {"functions", functions}, {"missing", missing},
+                    {"events", events}, {"missing_events", missingEvents}};
+#ifdef MML_COMPAT32
+        bool installed = compat32::available();
+        result["compat32"] = {{"installed", installed}, {"pointer_bytes", 4},
+                              {"functions", installed ? compat32::surface(g_host) : std::vector<std::string>{}}};
+#endif
+        return result.dump(-1, ' ', false, json::error_handler_t::replace);
+    }
+};
+SdkSurface g_sdk;
 struct Kept { std::string id; unsigned generation; HMODULE dll; std::string liveDir; };
 std::vector<Kept> g_kept;   // loads unloaded but not freed: a thread was still in their code
 
@@ -164,16 +255,31 @@ int NoteFault(EXCEPTION_POINTERS *x) {
 void Faulted(MmlMod *m, const char *where, DWORD code) {
     if (!m || m->entry->faulted) return;
     m->entry->faulted = true;
+    if (GetCurrentThreadId() == MainThread()) {
+        loading::service.release(m);
+        pacing::service.release(m);
+#if !defined(MML_ENGINE_PORT) || defined(_WIN64)
+        ScopeLensModGone(m);
+        FfbMute(m, false);
+        SceneResidencyModGone(m);
+#endif
+    }
+#ifdef MML_ENGINE_PORT
+    if (GetCurrentThreadId() == MainThread()) { AtmosphereModGone(m); HitsModGone(m); StateModGone(m); GripModGone(m); SceneWireframeModGone(m); ControlKinematicModGone(m); }
+#else
     if (GetCurrentThreadId() == MainThread()) { // other-thread faults unload at the next frame
         AtmosphereModGone(m);
-        ScopeLensModGone(m);
         SceneWireframeModGone(m);
         ControlKinematicModGone(m);
-        FfbMute(m, false);
     }
+#endif
     char touched[48] = "";
     if (code == EXCEPTION_ACCESS_VIOLATION)
+#ifdef _WIN64
+        snprintf(touched, sizeof touched, ", touching 0x%016llX", static_cast<unsigned long long>(t_faultData));
+#else
         snprintf(touched, sizeof touched, ", touching 0x%08X", static_cast<unsigned>(t_faultData));
+#endif
     Log(MML_LOG_ERROR, "host", "mod %s faulted (exception %08X at %s%s) in %s: unloaded at the next frame", Who(m),
         static_cast<unsigned>(code), DescribeAddress(t_faultAt).c_str(), touched, where);
     char code8[16];
@@ -232,73 +338,46 @@ DWORD SafePosted(void (*fn)(void *), void *user) {
     return r;
 }
 
-struct SceneOwnedJob {
-    PTP_WORK work=nullptr;
-    std::atomic<bool> claimed{true};
-    uint64_t ticket=0;
-    void (*fn)(void *)=nullptr;
-    void *user=nullptr;
-    DWORD exception=0;
-    uintptr_t faultAt=0,faultData=0,faultStack[16]{};
-    int faultDepth=0;
-    ~SceneOwnedJob(){if(work)CloseThreadpoolWork(work);}
-    bool RunIfWaiting(){
-        if(claimed.exchange(true,std::memory_order_acq_rel))return false;
-        const unsigned sse=_mm_getcsr();
-        exception=SafePosted(fn,user);
-        _mm_setcsr(sse);
-        if(exception){
-            faultAt=t_faultAt;faultData=t_faultData;faultDepth=t_faultDepth;
-            std::copy_n(t_faultStack,faultDepth,faultStack);
+struct SceneOwnedRunner {
+    uintptr_t faultAt = 0, faultData = 0, faultStack[16]{};
+    int faultDepth = 0;
+    DWORD execute(void (*fn)(void *), void *user) {
+        DWORD code = SafePosted(fn, user);
+        if (code) {
+            faultAt = t_faultAt;
+            faultData = t_faultData;
+            faultDepth = t_faultDepth;
+            std::copy_n(t_faultStack, faultDepth, faultStack);
         }
-        return true;
-    }
-    static void CALLBACK Run(PTP_CALLBACK_INSTANCE,void *context,PTP_WORK){
-        static_cast<SceneOwnedJob *>(context)->RunIfWaiting();
+        return code;
     }
 };
-std::map<MmlMod *,std::unique_ptr<SceneOwnedJob>> g_sceneOwnedJobs;
+using SceneOwnedJob = OwnedSceneJob<SceneOwnedRunner>;
+std::map<MmlMod *, std::unique_ptr<SceneOwnedJob>> g_sceneOwnedJobs;
 uint64_t g_sceneOwnedTicket;
 
-uint64_t SceneOwnedSubmit(MmlMod *m,void (*fn)(void *),void *user){
-    if(GetCurrentThreadId()!=MainThread()||!Alive(m)||m->entry->faulted||!fn)return 0;
-    try{
-        auto &slot=g_sceneOwnedJobs[m];
-        if(!slot){
-            auto job=std::make_unique<SceneOwnedJob>();
-            job->work=CreateThreadpoolWork(SceneOwnedJob::Run,job.get(),nullptr);
-            if(!job->work)return 0;
-            slot=std::move(job);
-        }
-        if(slot->ticket)return 0;
-        if(++g_sceneOwnedTicket==0)++g_sceneOwnedTicket;
-        slot->ticket=g_sceneOwnedTicket;slot->fn=fn;slot->user=user;slot->exception=0;
-        slot->claimed.store(false,std::memory_order_release);SubmitThreadpoolWork(slot->work);
-        return slot->ticket;
-    }catch(...){return 0;}
+uint64_t SceneOwnedSubmit(MmlMod *m, void (*fn)(void *), void *user) {
+    if (GetCurrentThreadId() != MainThread() || !Alive(m) || m->unloading || m->entry->faulted || !fn) return 0;
+    try {
+        auto &slot = g_sceneOwnedJobs[m];
+        if (!slot) slot = std::make_unique<SceneOwnedJob>();
+        return slot->submit(fn, user, g_sceneOwnedTicket);
+    } catch (...) { return 0; }
 }
-void FinishSceneOwnedJob(SceneOwnedJob &job,bool cancel){
-    const bool claimed=cancel?!job.claimed.exchange(true,std::memory_order_acq_rel):job.RunIfWaiting();
-    WaitForThreadpoolWorkCallbacks(job.work,claimed?TRUE:FALSE);
-    job.ticket=0;job.fn=nullptr;job.user=nullptr;
-}
-int SceneOwnedJoin(MmlMod *m,uint64_t ticket,int cancel){
-    if(GetCurrentThreadId()!=MainThread()||!ticket)return 0;
-    const auto found=g_sceneOwnedJobs.find(m);
-    if(found==g_sceneOwnedJobs.end()||!found->second||found->second->ticket!=ticket)return 0;
-    auto &job=*found->second;
-    FinishSceneOwnedJob(job,cancel!=0);
-    if(!cancel&&job.exception){
-        t_faultAt=job.faultAt;t_faultData=job.faultData;t_faultDepth=job.faultDepth;
-        std::copy_n(job.faultStack,job.faultDepth,t_faultStack);
-        Faulted(m,"owned scene preparation",job.exception);
+int SceneOwnedJoin(MmlMod *m, uint64_t ticket, int cancel) {
+    if (GetCurrentThreadId() != MainThread() || !ticket) return 0;
+    const auto found = g_sceneOwnedJobs.find(m);
+    if (found == g_sceneOwnedJobs.end() || !found->second || found->second->ticket != ticket) return 0;
+    auto &job = *found->second;
+    bool ok = job.finish(ticket, cancel != 0);
+    if (!cancel && job.exception) {
+        t_faultAt = job.faultAt;
+        t_faultData = job.faultData;
+        t_faultDepth = job.faultDepth;
+        std::copy_n(job.faultStack, job.faultDepth, t_faultStack);
+        Faulted(m, "owned scene preparation", job.exception);
     }
-    return !cancel&&!job.exception;
-}
-void SceneOwnedRemove(MmlMod *m){
-    const auto found=g_sceneOwnedJobs.find(m);if(found==g_sceneOwnedJobs.end())return;
-    if(found->second&&found->second->ticket)FinishSceneOwnedJob(*found->second,true);
-    g_sceneOwnedJobs.erase(found);
+    return ok;
 }
 
 void ServicesChanged(const std::string &name) {
@@ -348,21 +427,29 @@ int H_CodePatch(MmlMod *m, uintptr_t at, const void *expect, const void *bytes, 
 }
 int H_Subscribe(MmlMod *m, MmlEventType type, MmlEventFn fn, void *user) {
     if (!Alive(m) || !fn || type <= 0 || type >= MML_EVENT_COUNT_) return 0;
+#ifdef MML_ENGINE_PORT
+    if (!EngineSupportsEvent(type)) return 0;
+#endif
     if (type == MML_EVENT_VEHICLE_PHYSICS_STEP || type == MML_EVENT_VEHICLE_CONTACT) {
         if (GetCurrentThreadId() != MainThread() || m->entry->faulted) return 0;
         if (type == MML_EVENT_VEHICLE_PHYSICS_STEP) {
+#ifndef MML_ENGINE_PORT
             std::string error;
             if (!EnsureVehicleTelemetry(&error)) {
                 Log(MML_LOG_WARN, Who(m), "vehicle telemetry: %s", error.c_str());
                 return 0;
             }
+#endif
             g_physicsSteps.push_back({m, type, fn, user});
         } else {
+#ifndef MML_ENGINE_PORT
             if (!VehicleContactAvailable()) return 0;
+#endif
             g_vehicleContacts.push_back({m, type, fn, user});
         }
         return 1;
     }
+#ifndef MML_ENGINE_PORT
     if (type == MML_EVENT_DOG_HIT) {
         std::string error;
         if (!EnsureDogHooks(&error)) {
@@ -378,6 +465,7 @@ int H_Subscribe(MmlMod *m, MmlEventType type, MmlEventFn fn, void *user) {
             return 0;
         }
     }
+#endif
     g_subs.push_back(Sub{m, type, fn, user});
     return 1;
 }
@@ -464,16 +552,19 @@ int H_MenuSetValue(MmlMod *m, int id, float value) { return Alive(m) ? MenuPageV
 int H_MenuValue(MmlMod *m, int id, float *value) { return Alive(m) ? MenuPageGetValue(m, id, value) : 0; }
 int H_MenuSetRange(MmlMod *m, int id, int lo, int hi) { return Alive(m) ? MenuPageRange(m, id, lo, hi) : 0; }
 int H_MenuText(MmlMod *m, int id, char *buf, int size) { return Alive(m) ? MenuPageGetText(m, id, buf, size) : 0; }
+bool CanUseScripts(MmlMod *m) {
+    return Alive(m) && MainThread() == GetCurrentThreadId();
+}
 int H_ScriptRun(MmlMod *m, const char *code, void *owner, void *const *acts, int nacts, const float *flts, int nflts, uint32_t timeout,
                 MmlScriptFn fn, void *user) {
-    if (!Alive(m)) return 0;
+    if (!CanUseScripts(m)) return 0;
     std::string err;
     int h = ScriptRun(m, code, owner, acts, nacts, flts, nflts, timeout, fn, user, &err);
     if (!h) Log(MML_LOG_WARN, Who(m), "script_run: %s", err.c_str());
     return h;
 }
-void H_ScriptStop(MmlMod *m, int handle) { if (Alive(m)) ScriptStop(m, handle); }
-int H_ScriptState(MmlMod *m, int handle) { return Alive(m) ? ScriptState(m, handle) : -1; }
+void H_ScriptStop(MmlMod *m, int handle) { if (CanUseScripts(m)) ScriptStop(m, handle); }
+int H_ScriptState(MmlMod *m, int handle) { return CanUseScripts(m) ? ScriptState(m, handle) : -1; }
 void *H_ActorSpawn(MmlMod *m, int kind, const char *model, const MmlVec3 *pos, const MmlVec3 *dir) {
     if (!Alive(m)) return nullptr;
     std::string err;
@@ -495,6 +586,7 @@ int H_ActorTeleport(MmlMod *m, void *actor, const MmlVec3 *pos, const MmlVec3 *d
     Log(MML_LOG_WARN, Who(m), "actor_teleport: %s", err.c_str());
     return 0;
 }
+#ifndef MML_ENGINE_PORT
 int H_ItemId(const char *name) {
     std::string err;
     return WorldItemId(name, &err);
@@ -506,6 +598,7 @@ int H_GiveItem(MmlMod *m, void *human, int item, int loaded, int reserve) {
     Log(MML_LOG_WARN, Who(m), "give_item: %s", err.c_str());
     return 0;
 }
+#endif
 int H_ActorSeat(MmlMod *m, void *human, void *car, int seat) {
     if (!Alive(m)) return 0;
     std::string err;
@@ -523,9 +616,11 @@ int H_GfxPass(MmlMod *m, int order, MmlGfxPassFn fn, void *user) {
     return h;
 }
 void H_GfxPassRemove(MmlMod *m, int handle) { if (m && handle > 0) GfxPassRemove(m, handle); }
+int H_GfxMotion(MmlMod *m, int on) { return Alive(m) ? MotionAsk(m, on != 0) : 0; }
 void H_GfxUi(MmlMod *m, int mode) { if (Alive(m)) GfxUiAsk(m, mode); }
 int H_GfxPassViews(MmlMod *m, int pass, int on) { return Alive(m) && GfxPassViews(m, pass, on != 0) ? 1 : 0; }
-int H_GfxMotion(MmlMod *m, int on) { return Alive(m) ? MotionAsk(m, on != 0) : 0; }
+#if !defined(MML_ENGINE_PORT) || defined(_WIN64)
+
 int H_SkinSet(MmlMod *m, const char *model, const char *mesh, const MmlSkinLod *lods, int count, char *error, int cap) {
     if (!Alive(m)) return 0;
     std::string err;
@@ -539,6 +634,7 @@ int H_SkinSet(MmlMod *m, const char *model, const char *mesh, const MmlSkinLod *
     return r;
 }
 int H_SkinGpu(MmlMod *m, int on) { return Alive(m) ? SkinGpuAsk(m, on != 0) : 0; }
+#endif
 int H_ShaderConstants(MmlMod *m, int handle, int reg, const float *values, int count, char *error, int cap) {
     if (!Alive(m)) return 0;
     std::string err;
@@ -589,6 +685,7 @@ int H_SceneView(MmlMod *m, int w, int h, MmlViewFn fn, void *user) {
     return handle;
 }
 void H_SceneViewRemove(MmlMod *m, int handle) { if (m && handle > 0) ViewRemove(m, handle); }
+
 int H_GeomHide(MmlMod *m, const char *pattern, int where) {
     if (!Alive(m)) return 0;
     std::string err;
@@ -598,6 +695,7 @@ int H_GeomHide(MmlMod *m, const char *pattern, int where) {
 }
 void H_GeomShow(MmlMod *m, int handle) { if (m && handle >= 0) GeomShow(m, handle); }
 int H_FrameStats(MmlMod *m, MmlFrameStats *out) { return Alive(m) && ProfFrameStats(m, out) ? 1 : 0; }
+#ifndef MML_ENGINE_PORT
 int H_HumansList(MmlMod *m, void **out, int max) { return Alive(m) ? HumansList(out, max) : 0; }
 int H_HumanSkeleton(MmlMod *m, void *human, MmlBone *out, int max) {
     return Alive(m) && out && max >= MML_BONE_COUNT ? HumanSkeleton(human, out, max) : 0;
@@ -609,12 +707,6 @@ int H_CameraProvider(MmlMod *m, int priority, MmlViewFn fn, void *user) { return
 int H_CameraActionCapture(MmlMod *m, int slot, int on) { return Alive(m) ? CameraActionCapture(m, slot, on != 0) : 0; }
 int H_CameraProject(MmlMod *m, const float w[3], float s[3]) { return Alive(m) && w && s ? RenderProject(w, s) : 0; }
 int H_CameraRay(MmlMod *m, float x, float y, float o[3], float d[3]) { return Alive(m) && o && d ? RenderRay(x, y, o, d) : 0; }
-int H_WorldRay(MmlMod *m, const float f[3], const float t[3], uint32_t what, void *ignore, MmlHit *hit) {
-    return Alive(m) && f && t && hit ? WorldRay(f, t, what, ignore, hit) : 0;
-}
-int H_WorldSweep(MmlMod *m, const float f[3], const float t[3], float r, uint32_t what, void *ignore, MmlHit *hit) {
-    return Alive(m) && f && t && hit ? WorldSweep(f, t, r, what, ignore, hit) : 0;
-}
 int H_WorldNear(MmlMod *m, const float at[3], float radius, int type, void **out, int max) {
     return Alive(m) && at ? WorldNear(at, radius, type, out, out ? max : 0) : 0;
 }
@@ -649,6 +741,7 @@ int H_HumanTakeItem(MmlMod *m, void *h, int item) {
     Log(MML_LOG_WARN, Who(m), "human_take_item: %s", err.c_str());
     return 0;
 }
+#endif
 int H_SceneLights(MmlMod *m, MmlLight *out, int max) { return Alive(m) ? SceneLights(out, out ? max : 0) : 0; }
 int H_LightSet(MmlMod *m, void *light, const float color[3], float power, float rn, float rf, int on) {
     if (!Alive(m)) return 0;
@@ -667,35 +760,6 @@ int H_ParticleHook(MmlMod *m, MmlParticleFn fn, void *user) { return Alive(m) ? 
 int H_WeatherGet(MmlMod *m, int param, double *v) { return Alive(m) ? WeatherGet(param, v) : 0; }
 int H_WeatherSet(MmlMod *m, int param, double v) { return Alive(m) ? WeatherSet(param, v) : 0; }
 int H_WeatherReset(MmlMod *m) { return Alive(m) ? WeatherReset() : 0; }
-void *H_PropCreate(MmlMod *m, const char *model, void *parent, const float pos[3], const float rot[4], float scale) {
-    if (!Alive(m)) return nullptr;
-    std::string err;
-    void *p = PropCreate(m, model, parent, pos, rot, scale, &err);
-    if (!p) Log(MML_LOG_WARN, Who(m), "prop_create: %s", err.c_str());
-    return p;
-}
-int H_PropPlace(MmlMod *m, void *prop, const float pos[3], const float rot[4], float scale) {
-    std::string err;
-    return Alive(m) && PropPlace(prop, pos, rot, scale, &err) ? 1 : 0;
-}
-int H_PropAttach(MmlMod *m, void *prop, void *parent, int keep) {
-    if (!Alive(m)) return 0;
-    std::string err;
-    if (PropAttach(prop, parent, keep != 0, &err)) return 1;
-    Log(MML_LOG_WARN, Who(m), "prop_attach: %s", err.c_str());
-    return 0;
-}
-int H_PropShow(MmlMod *m, void *prop, int on) { std::string err; return Alive(m) && PropShow(prop, on != 0, &err) ? 1 : 0; }
-int H_PropRemove(MmlMod *m, void *prop) { std::string err; return Alive(m) && PropRemove(prop, &err) ? 1 : 0; }
-int H_PropAnimPlay(MmlMod *m, void *prop, const char *anim, uint32_t flags, float weight) {
-    if (!Alive(m)) return -1;
-    std::string err;
-    int n = PropAnimPlay(prop, anim, flags, weight, &err);
-    if (n <= 0) Log(MML_LOG_WARN, Who(m), "prop_anim_play: %s", err.c_str());
-    return n;
-}
-int H_PropAnimStop(MmlMod *m, void *prop) { std::string err; return Alive(m) && PropAnimStop(prop, &err) ? 1 : 0; }
-int H_PropAnimState(MmlMod *m, void *prop, MmlPropAnim *out) { return Alive(m) ? PropAnimState(prop, out) : 0; }
 int H_PropPhysics(MmlMod *m, void *prop, const MmlPropPhysics *p) {
     if (!Alive(m)) return 0;
     std::string err;
@@ -734,6 +798,285 @@ void H_ModelClose(MmlMod *m, int model) { if (Alive(m)) ModelClose(m, model); }
 int H_SceneFocus(MmlMod *m, const float lo[3], const float hi[3]) { return Alive(m) && SceneFocus(m, lo && hi ? lo : nullptr, hi) ? 1 : 0; }
 int H_ScenePieces(MmlMod *m, MmlMeshPiece *out, int max) { return Alive(m) ? ScenePieces(m, out, max) : 0; }
 int H_ActorMeshes(MmlMod *m, void *actor, MmlMeshPiece *out, int max) { return Alive(m) && actor ? ActorMeshes(actor, out, max) : -1; }
+int H_SceneReady(MmlMod *m, const float lo[3], const float hi[3]) { return Alive(m) && SceneReady(m, lo, hi) ? 1 : 0; }
+int H_WorldRay(MmlMod *m, const float f[3], const float t[3], uint32_t what, void *ignore, MmlHit *hit) {
+    return Alive(m) && f && t && hit ? WorldRay(f, t, what, ignore, hit) : 0;
+}
+int H_WorldSweep(MmlMod *m, const float f[3], const float t[3], float r, uint32_t what, void *ignore, MmlHit *hit) {
+    return Alive(m) && f && t && hit ? WorldSweep(f, t, r, what, ignore, hit) : 0;
+}
+const char *H_MaterialName(int material) { return MaterialName(material); }
+int H_WorldWater(MmlMod *m, const float at[3], MmlWater *out) { return Alive(m) && at && out ? WorldWater(at, out) : 0; }
+int H_WorldShapes(MmlMod *m, const float lo[3], const float hi[3], uint32_t what, MmlShape *out, int max) {
+    return Alive(m) && lo && hi ? WorldShapes(lo, hi, what, out, out ? max : 0) : 0;
+}
+void InstallContactThreshold() {
+    g_host.vehicle_contact_threshold = [](MmlMod *m, float threshold) -> int {
+        if (GetCurrentThreadId() != MainThread() || !Alive(m) || m->entry->faulted ||
+            !std::isfinite(threshold) || threshold < 0) return 0;
+        m->contactThreshold = threshold;
+        return 1;
+    };
+}
+
+void InstallCars() {
+    g_host.player_car = [](MmlMod *m) -> void * {
+        if (!Alive(m) || GetCurrentThreadId() != MainThread()) return nullptr;
+        void *car = nullptr;
+        std::string why;
+        if (!ParseActor("car", &car, &why) || !car) return nullptr;
+        MmlActorState st{sizeof st};
+        return g_host.actor_state && g_host.actor_state(m, car, &st) && st.kind == MML_ACTOR_CAR ? car : nullptr;
+    };
+    g_host.vehicle_body = [](MmlMod *m, void *car, MmlVehicleBody *read, const MmlVehicleBody *write) -> int {
+        return Alive(m) && VehicleBody(car, read, write);
+    };
+    g_host.car_dynamics = [](MmlMod *m, void *car, MmlCarDynamics *state) -> int { return Alive(m) && CarDynamics(car, state); };
+    g_host.car_drive_state = [](MmlMod *m, void *car, MmlCarDriveState *state) -> int { return Alive(m) && CarDriveState(car, state); };
+    g_host.car_add_velocity = [](MmlMod *m, void *car, const MmlVec3 *linear, const MmlVec3 *angular) -> int {
+        return Alive(m) && CarAddVelocity(car, linear, angular);
+    };
+    g_host.car_wheel_index = [](MmlMod *m, void *car, void *visual) -> int { return Alive(m) ? CarWheelIndex(car, visual) : -1; };
+    g_host.car_wheel_contact = [](MmlMod *m, void *car, int wheel, MmlWheelContact *out) -> int {
+        return Alive(m) && !m->entry->faulted && CarWheelContact(car, wheel, out);
+    };
+}
+
+void InstallCollision() {
+    g_host.world_ray = H_WorldRay;
+    g_host.world_sweep = H_WorldSweep;
+    g_host.world_shapes = H_WorldShapes;
+    g_host.world_water = H_WorldWater;
+    g_host.material_name = H_MaterialName;
+}
+void *H_PropCreate(MmlMod *m, const char *model, void *parent, const float pos[3], const float rot[4], float scale) {
+    if (!Alive(m)) return nullptr;
+    std::string err;
+    void *p = PropCreate(m, model, parent, pos, rot, scale, &err);
+    if (!p) Log(MML_LOG_WARN, Who(m), "prop_create: %s", err.c_str());
+    return p;
+}
+int H_PropPlace(MmlMod *m, void *prop, const float pos[3], const float rot[4], float scale) {
+    std::string err;
+    return Alive(m) && PropPlace(prop, pos, rot, scale, &err) ? 1 : 0;
+}
+int H_PropAttach(MmlMod *m, void *prop, void *parent, int keep) {
+    if (!Alive(m)) return 0;
+    std::string err;
+    if (PropAttach(prop, parent, keep != 0, &err)) return 1;
+    Log(MML_LOG_WARN, Who(m), "prop_attach: %s", err.c_str());
+    return 0;
+}
+int H_PropShow(MmlMod *m, void *prop, int on) { std::string err; return Alive(m) && PropShow(prop, on != 0, &err) ? 1 : 0; }
+int H_PropRemove(MmlMod *m, void *prop) { std::string err; return Alive(m) && PropRemove(prop, &err) ? 1 : 0; }
+int H_PropAnimPlay(MmlMod *m, void *prop, const char *anim, uint32_t flags, float weight) {
+    if (!Alive(m)) return -1;
+    std::string err;
+    int n = PropAnimPlay(prop, anim, flags, weight, &err);
+    if (n <= 0) Log(MML_LOG_WARN, Who(m), "prop_anim_play: %s", err.c_str());
+    return n;
+}
+int H_PropAnimStop(MmlMod *m, void *prop) { std::string err; return Alive(m) && PropAnimStop(prop, &err) ? 1 : 0; }
+int H_PropAnimState(MmlMod *m, void *prop, MmlPropAnim *out) { return Alive(m) ? PropAnimState(prop, out) : 0; }
+int H_SoundPlay(MmlMod *m, const char *file, void *frame, const float pos[3], float volume, float pitch, float rangeNear, float rangeFar, uint32_t flags) {
+    if (!Alive(m)) return 0;
+    std::string err;
+    int id = SoundPlay(m, file, frame, pos, volume, pitch, rangeNear, rangeFar, flags, &err);
+    if (!id) Log(MML_LOG_WARN, Who(m), "sound_play: %s", err.c_str());
+    return id;
+}
+int H_SoundSet(MmlMod *m, int sound, float volume, float pitch) { std::string err; return Alive(m) && SoundSet(sound, volume, pitch, &err) ? 1 : 0; }
+int H_SoundMove(MmlMod *m, int sound, void *frame, const float pos[3]) { std::string err; return Alive(m) && SoundMove(sound, frame, pos, &err) ? 1 : 0; }
+int H_SoundStop(MmlMod *m, int sound) { std::string err; return Alive(m) && SoundStop(sound, &err) ? 1 : 0; }
+int H_SoundState(MmlMod *m, int sound, MmlSoundState *out) { return Alive(m) ? SoundState(sound, out) : 0; }
+int H_MusicPlay(MmlMod *m, const char *file, float volume, uint32_t flags) {
+    if (!Alive(m)) return 0;
+    std::string err;
+    int id = MusicPlay(m, file, volume, flags, &err);
+    if (!id) Log(MML_LOG_WARN, Who(m), "music_play: %s", err.c_str());
+    return id;
+}
+int H_MusicSet(MmlMod *m, int music, float volume) { std::string err; return Alive(m) && MusicSet(music, volume, &err) ? 1 : 0; }
+int H_MusicStop(MmlMod *m, int music) { std::string err; return Alive(m) && MusicStop(music, &err) ? 1 : 0; }
+int H_MusicGame(MmlMod *m, int on) { return Alive(m) ? MusicGame(m, on) : -1; }
+void InstallSound() {
+    g_host.sound_play = H_SoundPlay;
+    g_host.sound_set = H_SoundSet;
+    g_host.sound_move = H_SoundMove;
+    g_host.sound_stop = H_SoundStop;
+    g_host.sound_state = H_SoundState;
+}
+void InstallMusic() {
+    g_host.music_play = H_MusicPlay;
+    g_host.music_set = H_MusicSet;
+    g_host.music_stop = H_MusicStop;
+    g_host.music_game = H_MusicGame;
+}
+void InstallProjectiles() {
+    g_host.bullet_shape = [](MmlMod *m, void *person, const MmlCapsule *parts, int count) -> int {
+        if (!Alive(m) || m->entry->faulted || GetCurrentThreadId() != MainThread()) return 0;
+        std::string err;
+        int r = BulletShapeSet(m, person, parts, count, &err);
+        if (!r) Log(MML_LOG_WARN, Who(m), "bullet_shape: %s", err.c_str());
+        return r;
+    };
+    g_host.projectile_trace = [](MmlMod *m, const MmlProjectileProvider *provider, void *user) -> int {
+        if (!Alive(m) || m->entry->faulted || GetCurrentThreadId() != MainThread()) return 0;
+        std::string error;
+        if (ProjectileTrace(m, provider, user, &error)) return 1;
+        Log(MML_LOG_WARN, Who(m), "projectile_trace: %s", error.c_str());
+        return 0;
+    };
+    g_host.projectile_human_hit = [](MmlMod *m, const MmlProjectileSegment *segment, void *person,
+                                    int shape, MmlHumanHit *hit) -> int {
+        return Alive(m) && !m->entry->faulted ? ProjectileHumanHit(m, segment, person, shape, hit) : -1;
+    };
+}
+
+void InstallBodyCollision() {
+    g_host.human_corpse_collision = [](MmlMod *m, void *person, int suppress) -> int {
+        return Alive(m) && !m->entry->faulted && HumanCorpseCollision(m, person, suppress != 0);
+    };
+}
+
+void InstallAnimals() {
+    g_host.dog_ai_filter = [](MmlMod *m, MmlDogAiFn filter, void *user) -> int {
+        if (!Alive(m)) return 0;
+        std::string error;
+        if (DogAiFilter(m, filter, user, &error)) return 1;
+        Log(MML_LOG_WARN, Who(m), "dog_ai_filter: %s", error.c_str());
+        return 0;
+    };
+    g_host.dog_state = [](MmlMod *m, void *actor, MmlDogState *state) -> int {
+        return Alive(m) && DogState(actor, state);
+    };
+    g_host.dog_place = [](MmlMod *m, void *actor, const MmlVec3 *position, const MmlVec3 *facing) -> int {
+        return Alive(m) && DogPlace(actor, position, facing);
+    };
+    g_host.dog_resume = [](MmlMod *m, void *actor) -> int { return Alive(m) && DogResume(actor); };
+    g_host.dog_bullet_hit = [](MmlMod *m, void *actor, const MmlVec3 *origin, const MmlVec3 *direction,
+                               float damage, void *attacker) -> int {
+        return Alive(m) && DogBulletHit(actor, origin, direction, damage, attacker);
+    };
+    g_host.blood_impact = [](MmlMod *m, const MmlVec3 *position, const MmlVec3 *velocity, float amount) -> int {
+        return Alive(m) && BloodImpact(position, velocity, amount);
+    };
+}
+
+void InstallTransport() {
+    g_host.transport_occupant_flags = [](MmlMod *m, const MmlTransportOccupant *occupant) -> uint32_t {
+        return Alive(m) ? TransportOccupantFlags(occupant) : 0;
+    };
+}
+void InstallCarEntry() {
+    g_host.car_interaction_hook = [](MmlMod *m, MmlCarInteractionFn fn, void *user) -> int {
+        return Alive(m) && CarInteractionHook(m, fn, user);
+    };
+    g_host.car_entry_can = [](MmlMod *m, void *human, void *car, int seat) -> int {
+        return Alive(m) && CarEntryCan(human, car, seat);
+    };
+    g_host.car_entry_resume = [](MmlMod *m, void *human, void *car, int seat, int alternate) -> int {
+        return Alive(m) && CarEntryResume(human, car, seat, alternate);
+    };
+    g_host.car_pull_occupant = [](MmlMod *m, void *human, void *car, int seat) -> int {
+        return Alive(m) && CarPullOccupant(human, car, seat);
+    };
+    g_host.car_entry_reserved = [](MmlMod *m, void *human, void *car, int seat) -> int {
+        return Alive(m) && CarEntryReserved(human, car, seat);
+    };
+    g_host.car_entry_cancel = [](MmlMod *m, void *human, void *car, int seat) -> int {
+        return Alive(m) && CarEntryCancel(human, car, seat);
+    };
+}
+void InstallRoadSeats() {
+    g_host.road_car_flags = [](MmlMod *m, void *car) -> uint32_t { return Alive(m) ? RoadCarFlags(car) : 0; };
+    g_host.road_seats = [](MmlMod *m, void *car, MmlRoadSeat *out, int capacity) -> int {
+        return Alive(m) ? RoadSeats(car, out, capacity) : 0;
+    };
+    g_host.road_seat_of = [](MmlMod *m, void *human, int *seat) -> void * {
+        return Alive(m) ? RoadSeatOf(human, seat) : nullptr;
+    };
+    g_host.road_seat_attach = [](MmlMod *m, void *human, void *car, int seat) -> int {
+        return Alive(m) && RoadSeatAttach(human, car, seat);
+    };
+    g_host.road_seat_move = [](MmlMod *m, void *human, void *car, int source, int destination) -> int {
+        return Alive(m) && RoadSeatMove(human, car, source, destination);
+    };
+    g_host.road_seat_detach = [](MmlMod *m, void *human, void *car) -> int { return Alive(m) && RoadSeatDetach(human, car); };
+}
+void InstallDroppedItems() {
+    g_host.dropped_items = [](MmlMod *m, MmlDroppedItem *out, int capacity) {
+        return Alive(m) && !m->entry->faulted ? DroppedItems(out, capacity) : -1;
+    };
+    g_host.dropped_item_state = [](MmlMod *m, uint32_t id, MmlDroppedItem *out) -> int {
+        return Alive(m) && !m->entry->faulted && DroppedItemState(id, out);
+    };
+    g_host.dropped_item_control = [](MmlMod *m, uint32_t id, int enabled) -> int {
+        return Alive(m) && (!enabled || !m->entry->faulted) && DroppedItemControl(m, id, enabled != 0);
+    };
+    g_host.dropped_item_pose = [](MmlMod *m, uint32_t id, const MmlVec3 *pos, const float rot[4]) -> int {
+        return Alive(m) && !m->entry->faulted && DroppedItemPose(m, id, pos, rot);
+    };
+    g_host.dropped_item_grab = [](MmlMod *m, uint32_t id, int held, const MmlVec3 *velocity) -> int {
+        return Alive(m) && (!held || !m->entry->faulted) && DroppedItemGrab(m, id, held != 0, velocity);
+    };
+    g_host.dropped_item_pickup = [](MmlMod *m, uint32_t id) -> int {
+        return Alive(m) && !m->entry->faulted && DroppedItemPickup(m, id);
+    };
+}
+void InstallPropBodies() {
+    g_host.prop_physics = H_PropPhysics;
+    g_host.prop_push = H_PropPush;
+    g_host.prop_body = H_PropBody;
+    g_host.prop_disable_shadow_receivers = [](MmlMod *m, void *prop) -> int {
+        return Alive(m) && PropDisableShadowReceivers(m, prop);
+    };
+    g_host.prop_physics_provider = [](MmlMod *m, MmlPropPhysicsFn fn, void *user) -> int {
+        return Alive(m) && !m->entry->faulted && PropPhysicsProvider(m, fn, user);
+    };
+    g_host.prop_physics_pose = [](MmlMod *m, void *prop, const MmlVec3 *pos, const float rot[4]) -> int {
+        return Alive(m) && !m->entry->faulted && PropPhysicsPose(m, prop, pos, rot);
+    };
+}
+#if !defined(MML_ENGINE_PORT) || defined(_WIN64)
+void InstallAdvancedProps() {
+    g_host.prop_physics_provider_ex = [](MmlMod *m, MmlPropPhysicsFn fn, void *user, uint32_t flags) -> int {
+        return Alive(m) && !m->entry->faulted && PropPhysicsProvider(m, fn, user, flags);
+    };
+    g_host.prop_physics_motion = [](MmlMod *m, void *frame, const MmlVec3 *linear, const MmlVec3 *angular) -> int {
+        return Alive(m) && !m->entry->faulted && PropPhysicsMotion(m, frame, linear, angular);
+    };
+    g_host.prop_physics_contact = [](MmlMod *m, void *frame, const MmlVec3 *point, const MmlVec3 *normal) -> int {
+        return Alive(m) && !m->entry->faulted && PropPhysicsContact(m, frame, point, normal);
+    };
+    g_host.prop_spawn_casings = [](MmlMod *m, const MmlVec3 *positions, int count) -> int {
+        return Alive(m) && !m->entry->faulted ? PropSpawnCasings(m, positions, count) : 0;
+    };
+}
+#endif
+void InstallProps() {
+    g_host.prop_create = H_PropCreate;
+    g_host.prop_place = H_PropPlace;
+    g_host.prop_attach = H_PropAttach;
+    g_host.prop_show = H_PropShow;
+    g_host.prop_remove = H_PropRemove;
+    g_host.prop_anim_play = H_PropAnimPlay;
+    g_host.prop_anim_stop = H_PropAnimStop;
+    g_host.prop_anim_state = H_PropAnimState;
+}
+void InstallMeshes() {
+    g_host.scene_focus = H_SceneFocus;
+    g_host.scene_pieces = H_ScenePieces;
+    g_host.actor_meshes = H_ActorMeshes;
+    g_host.actor_meshes_ex = [](MmlMod *m, void *actor, uint32_t flags, MmlMeshPiece *out, int max) -> int {
+        return Alive(m) && actor ? ActorMeshes(actor, out, max, flags) : -1;
+    };
+    g_host.frame_meshes = [](MmlMod *m, void *root, MmlMeshPiece *out, int cap, uint32_t flags) {
+        return Alive(m) && !m->entry->faulted && GetCurrentThreadId() == MainThread()
+            ? FrameMeshes(root, out, cap, flags) : -1;
+    };
+    g_host.scene_ready = H_SceneReady;
+}
 int H_ShaderAdd(MmlMod *m, const MmlShaderRule *rule, char *error, int cap) {
     if (!Alive(m)) return 0;
     std::string err;
@@ -758,38 +1101,19 @@ int H_ShaderShadowsFit(MmlMod *m, const MmlShadowSettings *s, int source, float 
 int H_ShaderShadowSurface(MmlMod *m, const MmlShadowSettings *s, int source, const float *tris, unsigned count, float displacement) {
     return Alive(m) && ShaderShadowSurface(m, s, source, tris, count, displacement) ? 1 : 0;
 }
+#ifndef MML_ENGINE_PORT
 int H_GameCamera(MmlMod *m, MmlGameCamera *out) { return Alive(m) ? GameCamera(out) : 0; }
 int H_GameCameraMode(MmlMod *m, int mode) { return Alive(m) ? GameCameraMode(m, mode) : 0; }
 int H_GameCameraFov(MmlMod *m, float fov) { return Alive(m) ? GameCameraFov(m, fov) : 0; }
 void *H_ActorFrame(MmlMod *m, void *actor) { return Alive(m) ? ActorFrame(actor) : nullptr; }
 int H_FrameWorld(MmlMod *m, void *frame, float out[16]) { return Alive(m) && out ? FrameWorld(frame, out) : 0; }
-int H_SoundPlay(MmlMod *m, const char *file, void *frame, const float pos[3], float volume, float pitch, float rangeNear, float rangeFar, uint32_t flags) {
-    if (!Alive(m)) return 0;
-    std::string err;
-    int id = SoundPlay(m, file, frame, pos, volume, pitch, rangeNear, rangeFar, flags, &err);
-    if (!id) Log(MML_LOG_WARN, Who(m), "sound_play: %s", err.c_str());
-    return id;
-}
-int H_SoundSet(MmlMod *m, int sound, float volume, float pitch) { std::string err; return Alive(m) && SoundSet(sound, volume, pitch, &err) ? 1 : 0; }
-int H_SoundMove(MmlMod *m, int sound, void *frame, const float pos[3]) { std::string err; return Alive(m) && SoundMove(sound, frame, pos, &err) ? 1 : 0; }
-int H_SoundStop(MmlMod *m, int sound) { std::string err; return Alive(m) && SoundStop(sound, &err) ? 1 : 0; }
-int H_SoundState(MmlMod *m, int sound, MmlSoundState *out) { return Alive(m) ? SoundState(sound, out) : 0; }
-int H_MusicPlay(MmlMod *m, const char *file, float volume, uint32_t flags) {
-    if (!Alive(m)) return 0;
-    std::string err;
-    int id = MusicPlay(m, file, volume, flags, &err);
-    if (!id) Log(MML_LOG_WARN, Who(m), "music_play: %s", err.c_str());
-    return id;
-}
-int H_MusicSet(MmlMod *m, int music, float volume) { std::string err; return Alive(m) && MusicSet(music, volume, &err) ? 1 : 0; }
-int H_MusicStop(MmlMod *m, int music) { std::string err; return Alive(m) && MusicStop(music, &err) ? 1 : 0; }
-int H_MusicGame(MmlMod *m, int on) { return Alive(m) ? MusicGame(m, on) : -1; }
+
 int H_KeyCapture(MmlMod *m, int key, int on) { return Alive(m) && KeyCapture(m, key, on != 0) ? 1 : 0; }
 int H_ActionCapture(MmlMod *m, int slot, int on) { return Alive(m) && ActionCapture(m, slot, on != 0) ? 1 : 0; }
 int H_PlayerLock(MmlMod *m, int on) { return Alive(m) ? PlayerLock(m, on) : 0; }
 int H_VehicleHook(MmlMod *m, MmlVehicleFn fn, void *user) { return Alive(m) ? VehicleHook(m, fn, user) : 0; }
-int H_VehicleBody(MmlMod *m, void *car, MmlVehicleBody *read, const MmlVehicleBody *write) { return Alive(m) ? VehicleBody(car, read, write) : 0; }
 int H_VehicleKinds(MmlMod *m, unsigned kinds) { return Alive(m) ? VehicleKinds(m, kinds) : 0; }
+#endif
 int H_HumanOrder(MmlMod *m, void *human, const char *code, void *const *acts, int nacts, const float *flts, int nflts, const float *points,
                  int npoints) {
     if (!Alive(m)) return 0;
@@ -807,6 +1131,7 @@ int H_RoadNear(MmlMod *m, const float at[3], float out[3]) {
     if (out) for (int i = 0; i < 3; i++) out[i] = p[i];
     return id + 1;
 }
+#ifndef MML_ENGINE_PORT
 int H_HumanInvulnerable(MmlMod *m, void *human, int on) {
     if (!Alive(m)) return -1;
     std::string err;
@@ -814,17 +1139,10 @@ int H_HumanInvulnerable(MmlMod *m, void *human, int on) {
     if (r < 0) Log(MML_LOG_WARN, ModIdOf(m), "human_invulnerable: %s", err.c_str());
     return r;
 }
-int H_HudGame(MmlMod *m, int show) {
-    if (!Alive(m)) return -1;
-    std::string err;
-    int r = HudGame(m, show < 0 ? -1 : show ? 1 : 0, &err);
-    if (r < 0) Log(MML_LOG_WARN, ModIdOf(m), "hud_game: %s", err.c_str());
-    return r;
-}
+#endif
 int H_WebNodes(MmlMod *m, const float at[3], float radius, MmlWebNode *out, int max) {
     return Alive(m) && at ? WebNodes(at, radius, out, out ? max : 0) : 0;
 }
-const char *H_MaterialName(int material) { return MaterialName(material); }
 MmlChannel *H_ChannelOpen(MmlMod *m, const char *name, uint32_t size) {
     if (!Alive(m) || !name || !*name) return nullptr;
     std::string err;
@@ -840,6 +1158,58 @@ int H_GfxSharedFence(MmlMod *m, const char *name, MmlSharedFence *out) { return 
 int H_GfxShow(MmlMod *m, MmlGfxShowFn fn, void *user) { return Alive(m) ? GfxShowSet(m, fn, user) : 0; }
 int H_GfxJitter(MmlMod *m, int on, float x, float y) { return Alive(m) ? GfxJitterSet(m, on, x, y) : 0; }
 int H_GfxUpscale(MmlMod *m, unsigned w, unsigned h, MmlGfxUpscaleFn fn, void *user) { return Alive(m) ? GfxUpscaleSet(m, w, h, fn, user) : 0; }
+
+void InstallViews() {
+    g_host.scene_view = H_SceneView;
+    g_host.scene_view_remove = H_SceneViewRemove;
+    g_host.gfx_pass_views = H_GfxPassViews;
+    g_host.scene_view_features = [](MmlMod *m) -> uint32_t {
+        return Alive(m) ? MML_VIEW_CLIP | MML_VIEW_OWN_SECTOR | MML_VIEW_SKY_ONLY : 0;
+    };
+#ifdef MML_ENGINE_PORT
+    if (!EngineLifetimeReady()) return;
+#endif
+    g_host.frame_view_on = [](MmlMod *m, void *frame, int view, int state) -> int {
+        if (!Alive(m)) return 0;
+        std::string error;
+        if (FrameViewOn(m, frame, view, state, &error)) return 1;
+        Log(MML_LOG_WARN, Who(m), "frame_view_on: %s", error.c_str());
+        return 0;
+    };
+}
+
+void InstallGfx() {
+    g_host.gfx_show_stats = H_GfxShowStats;
+    g_host.gfx_pass = H_GfxPass;
+    g_host.gfx_pass_remove = H_GfxPassRemove;
+    g_host.gfx_shared_texture = H_GfxSharedTexture;
+    g_host.gfx_state = H_GfxState;
+    g_host.gfx_shared_fence = H_GfxSharedFence;
+    g_host.gfx_show = H_GfxShow;
+    g_host.gfx_show_limited = [](MmlMod *m, int extra, MmlGfxShowFn fn, void *user) -> int {
+        return Alive(m) ? GfxShowSet(m, fn, user, extra) : 0;
+    };
+    g_host.gfx_jitter = H_GfxJitter;
+    g_host.gfx_upscale = H_GfxUpscale;
+#ifdef MML_ENGINE_PORT
+    if (EngineGroupsReady()) g_host.gfx_motion = H_GfxMotion;
+    if (EngineUiReady()) g_host.gfx_ui = H_GfxUi;
+    if (!EngineFogReady()) return;
+#else
+    g_host.gfx_ui = H_GfxUi;
+#endif
+    g_host.scene_atmosphere = [](MmlMod *m, const MmlAtmosphereSettings *s) -> int {
+        if (!Alive(m)) return 0;
+        std::string err;
+        if (AtmosphereSet(m,s,&err)) return 1;
+        Log(MML_LOG_WARN,Who(m),"scene_atmosphere: %s",err.c_str());
+        return 0;
+    };
+    g_host.scene_atmosphere_state = [](MmlMod *m, MmlAtmosphereState *out) -> int {
+        return Alive(m) && AtmosphereState(m,out) ? 1 : 0;
+    };
+}
+
 int H_ZoneAdd(MmlMod *m, const float pos[3], float radius, void *frame, MmlZoneFn fn, void *user) {
     std::string err;
     int id = Alive(m) && fn ? ZoneAdd(m, pos, radius, frame, fn, user, &err) : 0;
@@ -853,7 +1223,6 @@ int H_ZoneWatch(MmlMod *m, int zone, uint32_t who, void *actor) {
     Log(MML_LOG_WARN, Who(m), "zone_watch: %s", err.c_str());
     return 0;
 }
-int H_WorldWater(MmlMod *m, const float at[3], MmlWater *out) { return Alive(m) && at && out ? WorldWater(at, out) : 0; }
 int H_UseAdd(MmlMod *m, const float pos[3], float radius, void *frame, const char *label, MmlUseFn fn, void *user) {
     std::string err;
     int id = Alive(m) && fn ? UseAdd(m, pos, radius, frame, label, fn, user, &err) : 0;
@@ -865,6 +1234,13 @@ int H_TimerAdd(MmlMod *m, int ms, int repeat, MmlTimerFn fn, void *user) {
     return Alive(m) && fn ? TimerAdd(m, ms, repeat != 0, fn, user, &err) : 0;
 }
 int H_InteractRemove(MmlMod *m, int id) { return Alive(m) && InteractRemove(m, id) ? 1 : 0; }
+int H_HudGame(MmlMod *m, int show) {
+    if (!Alive(m)) return -1;
+    std::string err;
+    int r = HudGame(m, show < 0 ? -1 : show ? 1 : 0, &err);
+    if (r < 0) Log(MML_LOG_WARN, ModIdOf(m), "hud_game: %s", err.c_str());
+    return r;
+}
 int H_PictureLoad(MmlMod *m, const char *file, const char *alpha) {
     if (!Alive(m)) return 0;
     std::string err;
@@ -900,6 +1276,18 @@ int H_HudMarkerSet(MmlMod *m, int id, const MmlHudMarker *marker) {
     return 0;
 }
 int H_HudMarkerRemove(MmlMod *m, int id) { return Alive(m) && HudMarkerRemove(m, id) ? 1 : 0; }
+void InstallHud() {
+    g_host.picture_load = H_PictureLoad;
+    g_host.picture_size = H_PictureSize;
+    g_host.picture_free = H_PictureFree;
+    g_host.draw_picture = H_DrawPicture;
+    g_host.hud_console = H_HudConsole;
+    g_host.hud_help = H_HudHelp;
+    g_host.hud_marker_add = H_HudMarkerAdd;
+    g_host.hud_marker_set = H_HudMarkerSet;
+    g_host.hud_marker_remove = H_HudMarkerRemove;
+    g_host.hud_game = H_HudGame;
+}
 int H_SavePut(MmlMod *m, int scope, const char *key, const void *data, size_t n) {
     if (!Alive(m)) return 0;
     std::string err;
@@ -908,6 +1296,7 @@ int H_SavePut(MmlMod *m, int scope, const char *key, const void *data, size_t n)
     return 0;
 }
 size_t H_SaveGet(MmlMod *m, int scope, const char *key, void *data, size_t cap) { return Alive(m) ? SaveGet(m, scope, key, data, cap) : 0; }
+int H_ProfileSaves(MmlMod *m, int *slots, int max) { return Alive(m) ? ProfileSaves(slots, slots ? max : 0) : 0; }
 int H_HumanAnimPlay(MmlMod *m, void *human, const char *anim, int flags) {
     if (!Alive(m)) return -1;
     std::string err;
@@ -937,7 +1326,7 @@ int H_ItemDefine(MmlMod *m, const MmlItemDef *def) {
 int H_ItemFind(MmlMod *m, const char *name) { return Alive(m) && name ? ItemFind(ModIdOf(m), name) : 0; }
 int H_StatsGet(MmlMod *m, int scope, MmlStats *out) { return Alive(m) ? StatsGet(m, scope, out) : 0; }
 int H_ProfileProgress(MmlMod *m, MmlProgress *out) { return Alive(m) ? ProfileProgress(out) : 0; }
-int H_ProfileSaves(MmlMod *m, int *slots, int max) { return Alive(m) ? ProfileSaves(slots, slots ? max : 0) : 0; }
+
 int H_HumanGetUp(MmlMod *m, void *human, int blend_ms) {
     if (!Alive(m)) return 0;
     std::string err;
@@ -945,6 +1334,7 @@ int H_HumanGetUp(MmlMod *m, void *human, int blend_ms) {
     if (!r) Log(MML_LOG_WARN, Who(m), "human_get_up: %s", err.c_str());
     return r ? 1 : 0;
 }
+#ifndef MML_ENGINE_PORT
 int H_HitFilter(MmlMod *m, MmlHitFilterFn fn, void *user) { return Alive(m) ? HitFilterSet(m, fn, user) : 0; }
 int H_HumanHit(MmlMod *m, void *person, const MmlHumanHit *hit) {
     if (!Alive(m)) return 0;
@@ -953,19 +1343,34 @@ int H_HumanHit(MmlMod *m, void *person, const MmlHumanHit *hit) {
     if (!r) Log(MML_LOG_WARN, Who(m), "human_hit: %s", err.c_str());
     return r;
 }
-int H_BulletShape(MmlMod *m, void *person, const MmlCapsule *parts, int count) {
-    if (!Alive(m)) return 0;
-    std::string err;
-    int r = BulletShapeSet(m, person, parts, count, &err);
-    if (!r) Log(MML_LOG_WARN, Who(m), "bullet_shape: %s", err.c_str());
-    return r;
-}
+#endif
 int H_FrameWatch(MmlMod *m, void *frame, MmlFrameGoneFn fn, void *user) {
     if (!Alive(m)) return 0;
     std::string err;
     int r = FrameWatch(m, frame, fn, user, false, &err);
     if (!r) Log(MML_LOG_WARN, Who(m), "frame_watch: %s", err.c_str());
     return r;
+}
+void InstallRailway() {
+    g_host.railway_carriage_at = [](MmlMod *m, void *railway, const MmlVec3 *world) {
+        return Alive(m) ? RailwayCarriageAt(railway, world) : -1;
+    };
+    g_host.railway_carriage_frame = [](MmlMod *m, void *railway, int carriage, float *speed) {
+        return Alive(m) ? RailwayCarriageFrame(railway, carriage, speed) : nullptr;
+    };
+    g_host.railway_cabin_ray = [](MmlMod *m, void *railway, int carriage, const MmlVec3 *from, const MmlVec3 *to,
+                               MmlVec3 *point, MmlVec3 *normal) {
+        return Alive(m) ? RailwayCabinRay(railway, carriage, from, to, point, normal) : 0;
+    };
+    g_host.railway_passenger = [](MmlMod *m, void *human, int *carriage) {
+        return Alive(m) ? RailwayPassenger(human, carriage) : nullptr;
+    };
+    g_host.railway_set_passenger = [](MmlMod *m, void *human, void *railway, int carriage) {
+        return Alive(m) ? RailwaySetPassenger(human, railway, carriage) : 0;
+    };
+    g_host.railway_motion_state = [](MmlMod *m, void *railway, MmlRailwayMotionState *state) -> int {
+        return Alive(m) && RailwayMotionState(railway, state);
+    };
 }
 int H_ActorScale(MmlMod *m, void *actor, const MmlActorScale *s) {
     if (!Alive(m)) return 0;
@@ -979,7 +1384,6 @@ int H_ScaleBeat(MmlMod *m) {
     ScaleBeat();
     return 1;
 }
-int H_SceneReady(MmlMod *m, const float lo[3], const float hi[3]) { return Alive(m) && SceneReady(m, lo, hi) ? 1 : 0; }
 int H_DrawWorld(MmlMod *m, const MmlDrawShape *shape) {
     if (!Alive(m)) return 0;
     std::string err;
@@ -998,15 +1402,42 @@ int H_PedestriansList(MmlMod *m, MmlPedestrian *out, int max) {
     }
     return count;
 }
-int H_WorldShapes(MmlMod *m, const float lo[3], const float hi[3], uint32_t what, MmlShape *out, int max) {
-    return Alive(m) && lo && hi ? WorldShapes(lo, hi, what, out, out ? max : 0) : 0;
-}
+
 int H_GeomCapture(MmlMod *m, const char *pattern, MmlGeomFn fn, void *user) {
     if (!Alive(m)) return 0;
     std::string err;
     if (GeomCapture(m, pattern, fn, user, &err)) return 1;
     Log(MML_LOG_WARN, Who(m), "geom_capture refused: %s", err.c_str());
     return 0;
+}
+
+void InstallShaders() {
+    g_host.shader_add = H_ShaderAdd;
+    g_host.shader_remove = H_ShaderRemove;
+    g_host.shader_constants = H_ShaderConstants;
+    g_host.shader_vertex_data = H_ShaderVertexData;
+#ifdef MML_ENGINE_PORT
+    if (!EngineShadowReady()) return;
+#endif
+    g_host.shader_shadows = H_ShaderShadows;
+    g_host.shader_shadows_from = H_ShaderShadowsFrom;
+    g_host.shader_shadows_fit = H_ShaderShadowsFit;
+    g_host.shader_shadows_surface = H_ShaderShadowSurface;
+}
+
+void InstallGeometry() {
+    g_host.geom_hide = H_GeomHide;
+    g_host.geom_show = H_GeomShow;
+    g_host.geom_capture = H_GeomCapture;
+    g_host.scene_draw_observe = [](MmlMod *m,MmlSceneDrawFn fn,void *user) -> int {
+        return Alive(m) && SceneDrawObserve(m,fn,user);
+    };
+    g_host.scene_draw_geometry = [](MmlMod *m,const MmlSceneDraw *draw,MmlSceneGeometry *out) -> int {
+        return Alive(m) && SceneDrawGeometry(m,draw,out);
+    };
+    g_host.scene_draw_billboard = [](MmlMod *m,const MmlSceneDraw *draw,MmlSceneBillboard *out) -> int {
+        return Alive(m) && SceneDrawBillboard(m,draw,out);
+    };
 }
 
 // ---- manifests
@@ -1029,6 +1460,8 @@ bool ReadManifest(const std::string &dir, const std::string &folder, ModEntry *e
         if (j.contains("depends") && j["depends"].is_array())
             for (auto &d : j["depends"]) if (d.is_string()) e->depends.push_back(d.get<std::string>());
         e->gfx = j.value("gfx", false);
+        e->requiredSdk = j.value("requires_sdk", std::vector<std::string>{});
+        e->requiredEvents = j.value("requires_events", std::vector<std::string>{});
         e->settings = j.contains("settings") && j["settings"].is_object() ? j["settings"] : json();
         e->builds.clear();
         if (j.contains("builds") && j["builds"].is_array())
@@ -1047,7 +1480,13 @@ bool UnloadMod(ModEntry *e, const char *why);
 // the tests) every mod is.
 bool ForThisBuild(const ModEntry &e) {
     std::string build = GameBuild();
+#ifndef MML_ENGINE_PORT
     if (e.builds.empty() || build == "unknown") return true;
+#elif defined(MML_COMPAT32)
+    if (e.win32 && (e.builds.empty() || std::any_of(e.builds.begin(), e.builds.end(),
+        [](const std::string &name) { return name == "1.0" || name == "1.2" || name == "mafia-re-x86"; })))
+        return true;
+#endif
     return std::find(e.builds.begin(), e.builds.end(), build) != e.builds.end();
 }
 std::string BuildsText(const ModEntry &e) {
@@ -1066,7 +1505,7 @@ bool LoadFilesOnly(ModEntry *e) {
     e->faulted = false;
     ++e->generation;
     Log(MML_LOG_INFO, "host", "mod %s %s loaded (%s: %zu files, generation %u)", e->id.c_str(), e->version.c_str(),
-        e->type == "files" ? "files only" : "no 32-bit DLL, its 64-bit half in the sidecar", FilesCount(e->id), e->generation);
+        e->type == "files" ? "files only" : "sidecar only", FilesCount(e->id), e->generation);
     MmlEvent ev{};
     ev.size = sizeof ev;
     ev.type = MML_EVENT_MOD_LOADED;
@@ -1074,33 +1513,90 @@ bool LoadFilesOnly(ModEntry *e) {
     Dispatch(ev);
     return true;
 }
-
 bool LoadModDll(ModEntry *e, std::string *err);
 
-// A mod's load: its files in the game first (its mml_mod_load may read them), then its DLL. keepFiles: a failed load
-// leaves its files in (LoadEnabled's passes: a mod whose dependency loads in a later pass; it takes out what failed
-// at the end).
-bool LoadMod(ModEntry *e, std::string *err, bool keepFiles = false) {
-    if (e->current) { *err = "already loaded"; return false; }
-    bool ok = true;
-    for (const std::string &d : e->depends) {
-        ModEntry *dep = ById(d);
-        if (!dep || !dep->current) { *err = "depends on " + d + ", which is not loaded"; ok = false; break; }
+// A mod's files enter the game before its DLL. Its mml_mod_load may read them.
+bool LoadInactiveMod(ModEntry *e, std::string *err) {
+#ifdef MML_ENGINE_PORT
+    // Scan keeps old records for reload state. Require a valid current manifest even
+    // when a malformed replacement was skipped during the scan.
+    ModEntry now;
+    if (!ReadManifest(e->dir, e->id, &now, err)) return false;
+    if (now.id != e->id || now.type != e->type || now.entry != e->entry || now.entry64 != e->entry64 ||
+        now.depends != e->depends || now.builds != e->builds || now.gfx != e->gfx ||
+        now.requiredSdk != e->requiredSdk || now.requiredEvents != e->requiredEvents) {
+        *err = "manifest changed during load";
+        return false;
     }
+#endif
+    bool ok = true;
     if (ok && e->type != "native" && e->type != "files") { *err = "type " + e->type + " has no runtime yet"; ok = false; }
+#ifdef MML_ENGINE_PORT
+#ifdef MML_COMPAT32
+    e->win32 = false;
+    if (ok && e->type == "native" && !e->entry.empty()) {
+        // Validate the leaf path before inspecting a candidate and recheck
+        // the actual live copy before executing any code from it.
+        if (!EngineCanLoad(e->dir, e->id, e->type, e->entry, e->entry64, e->gfx, err)) return false;
+        e->win32 = compat32::isWin32(e->dir + e->entry);
+    }
+    if (!e->win32 && ok && e->builds.empty()) {
+#else
+    if (ok && e->builds.empty()) {
+#endif
+        *err = "requires explicit builds opt-in for " + std::string(GameBuild());
+        return false;
+    }
+#endif
     if (ok && !ForThisBuild(*e)) {
         *err = "made for the game's build " + BuildsText(*e) + ", not " + GameBuild() + " (\"builds\" in its mod.json)";
         ok = false;
     }
     if (ok) {
-        FilesModOn(e->id, e->dir, e->order, false);
-        ok = e->type == "files" || e->entry.empty() ? LoadFilesOnly(e) : LoadModDll(e, err);
+        for (const std::string &d : e->depends) {
+#ifdef MML_COMPAT32
+            // core is reserved on engine ports. Its world queries are built in.
+            if (e->win32 && d == "core" && EngineWorldReady()) continue;
+#endif
+            ModEntry *dep = ById(d);
+            if (!dep || !dep->current) { *err = "depends on " + d + ", which is not loaded"; return false; }
+        }
+        ok = g_sdk.accepts(*e, err);
     }
-    if (!ok && !keepFiles) FilesModOff(e->id);
-    if (ok && !e->entry64.empty())   // its 64-bit half, with the 32-bit one (or alone): the sidecar loads it
+#ifdef MML_ENGINE_PORT
+#ifdef MML_COMPAT32
+    if (ok && e->win32 && !compat32::available()) {
+        *err = "Win32 mod needs mml/compat32/mml-compat32.exe";
+        return false;
+    }
+    if (e->type != "native" || e->entry.empty())
+#endif
+    if (ok) ok = EngineCanLoad(e->dir, e->id, e->type, e->entry, e->entry64, e->gfx, err);
+    if (ok && EngineFilesReady()) FilesModOn(e->id, e->dir, e->order, false);
+#else
+    if (ok) FilesModOn(e->id, e->dir, e->order, false);
+#endif
+    if (ok) ok = e->type == "files" || e->entry.empty() ? LoadFilesOnly(e) : LoadModDll(e, err);
+    if (ok && !e->entry64.empty())   // its 64-bit half, with the in-process one (or alone): the sidecar loads it
         SidecarModLoad(e->id, e->dir, e->entry64, ModDataDir(e->current), e->generation);
     return ok;
 }
+
+bool LoadMod(ModEntry *e, std::string *err, bool keepFiles = false) {
+    if (e->current) { *err = "already loaded"; return false; }
+    if (LoadInactiveMod(e, err)) return true;
+    // LoadEnabled retries dependencies and removes failed registrations at the end.
+    // A failed manual reload must drop its old overrides even if the manifest vanished.
+    if (!keepFiles) FilesModOff(e->id);
+    return false;
+}
+
+#ifdef MML_ENGINE_PORT
+bool SafeApi(MmlModApiFn api, uint32_t *version) {
+    __try { *version = api(); return true; }
+    __except (NoteFault(GetExceptionInformation())) { return false; }
+}
+#endif
 
 bool LoadModDll(ModEntry *e, std::string *err) {
     char tag[128];
@@ -1110,6 +1606,29 @@ bool LoadModDll(ModEntry *e, std::string *err) {
     e->atLoad = MeasureProcess();
     std::vector<std::string> libs;
     if (!LiveCopy(e->dir, e->entry, liveDir, path, &libs, err)) { LiveRemove(liveDir); return false; }
+#ifdef MML_COMPAT32
+    if (e->win32) {
+        auto *m = new MmlMod{e, true};
+        e->current = m;
+        e->liveDir = liveDir;
+        e->faulted = false;
+        {
+            ProfScope ps(m, "mml_mod_load");
+            if (!compat32::start(e->worker, g_host, m, path, err)) {
+                UnloadMod(e, "Win32 load failed");
+                return false;
+            }
+        }
+        Log(MML_LOG_INFO, "host", "mod %s %s loaded (Win32 worker %u, generation %u)",
+            e->id.c_str(), e->version.c_str(), compat32::pid(e->worker), e->generation);
+        MmlEvent ev{};
+        ev.size = sizeof ev;
+        ev.type = MML_EVENT_MOD_LOADED;
+        ev.name = e->id.c_str();
+        Dispatch(ev);
+        return true;
+    }
+#endif
     DllDirScope dllDir(liveDir);   // (a library loaded by a bare name in mml_mod_load is found in the load's folder)
     HMODULE dll = PathLoadLibrary(path, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!dll) {
@@ -1122,7 +1641,17 @@ bool LoadModDll(ModEntry *e, std::string *err) {
     auto load = reinterpret_cast<MmlModLoadFn>(GetProcAddress(dll, "mml_mod_load"));
     auto unload = reinterpret_cast<MmlModUnloadFn>(GetProcAddress(dll, "mml_mod_unload"));
     auto api = reinterpret_cast<MmlModApiFn>(GetProcAddress(dll, "mml_mod_api"));
+#ifdef MML_ENGINE_PORT
+    uint32_t want = MML_API_VERSION;
+    if (api && !SafeApi(api, &want)) {
+        *err = "mml_mod_api faulted at " + DescribeAddress(t_faultAt);
+        FreeLibrary(dll);
+        LiveRemove(liveDir);
+        return false;
+    }
+#else
     uint32_t want = api ? api() : MML_API_VERSION;
+#endif
     if (!load || want > MML_API_VERSION) {
         FreeLibrary(dll);
         LiveRemove(liveDir);
@@ -1163,10 +1692,14 @@ bool LoadModDll(ModEntry *e, std::string *err) {
 bool UnloadMod(ModEntry *e, const char *why) {
     MmlMod *m = e->current;
     if (!m) return false;
+    m->unloading = true;
+    g_sceneOwnedJobs.erase(m);
     GripModGone(m);
     DroppedItemsModGone(m);
-    SceneOwnedRemove(m);
     if (!e->entry64.empty()) SidecarModUnload(e->id, why);
+#ifdef MML_COMPAT32
+    if (e->worker) compat32::stop(e->worker, e->faulted);
+#endif
     if (e->unload && !e->faulted) {
         DWORD ex;
         {
@@ -1176,43 +1709,69 @@ bool UnloadMod(ModEntry *e, const char *why) {
         if (ex) Log(MML_LOG_ERROR, "host", "mod %s faulted in mml_mod_unload (%08X at %s)", e->id.c_str(), static_cast<unsigned>(ex), DescribeAddress(t_faultAt).c_str());
     }
     m->alive = false;
-    HookRemoveAll(m);
-    PatchRemoveAll(m);   // (after its hooks: the bytes under a patch are the game's again before anything else runs)
+    loading::service.release(m);
+    pacing::service.release(m);
+#ifdef MML_ENGINE_PORT
+    HitsModGone(m);
+    ControlModGone(m);
+    EffectsModGone(m);
+    StateModGone(m);
+    EngineCameraRemove(m);
+    SceneWireframeModGone(m);
+    SoundModGone(m);
+    PropsModGone(m);
+    MeshesModGone(m);
+    FrameLifeModGone(m);
+    InteractModGone(m);
+    HudModGone(m);
+    ModelsModGone(m);
+    CapturesRemove(m);
     HotkeysRemove(m);
-    MenusRemove(m);
     ScriptsRemove(m);
     DrawRemove(m);
+#endif
+    HookRemoveAll(m);
+    PatchRemoveAll(m);   // (after its hooks: the bytes under a patch are the game's again before anything else runs)
     GfxRemove(m);
     AtmosphereModGone(m);
+    MenusRemove(m);
+    GeomRemove(m);
+    ShadersModGone(m);
+    ShadowsModGone(m);
+    CarInteractionModGone(m);
+    DogModGone(m);
+#if !defined(MML_ENGINE_PORT) || defined(_WIN64)
     ScopeLensModGone(m);
+    FfbMute(m, false);
+    SceneResidencyModGone(m);
+    TexturePrefetchModGone(m);
+    SkinModGone(m);
+#endif
+#ifndef MML_ENGINE_PORT
+    HotkeysRemove(m);
+    ScriptsRemove(m);
+    DrawRemove(m);
     SceneWireframeModGone(m);
     ViewRemove(m, 0);
-    GeomRemove(m);
+
     EffectsModGone(m);
     PropsModGone(m);
     ModelsModGone(m);
     MeshesModGone(m);
-    SceneResidencyModGone(m);
-    TexturePrefetchModGone(m);
-    ShadersModGone(m);
-    SkinModGone(m);
-    ShadowsModGone(m);
     GameCameraModGone(m);
     SoundModGone(m);
     ControlModGone(m);
-    FfbMute(m, false);
-    CarInteractionModGone(m);
     InteractModGone(m);
     HudModGone(m);
     StateModGone(m);
-    AnimsModGone(m);
     HitsModGone(m);
-    DogModGone(m);
-    PedMotionModGone(m);
     FrameLifeModGone(m);
+    CapturesRemove(m);
+#endif
+    PedMotionModGone(m);
+    AnimsModGone(m);
     DrawWorldModGone(m);
     ScaleModGone(m);
-    CapturesRemove(m);
     SidecarChannelsForget(m);
     ConfigForget(m);
     for (auto *subs : {&g_subs, &g_physicsSteps, &g_vehicleContacts})
@@ -1231,7 +1790,14 @@ bool UnloadMod(ModEntry *e, const char *why) {
     // its files out of the game, but in a reload: the load that follows looks at them again (a name whose file did
     // not change is not told as changed)
     if (strcmp(why, "reload") != 0) FilesModOff(e->id);
-    if (!e->dll) {   // a mod of files alone
+#ifdef MML_COMPAT32
+    if (e->win32) {
+        e->worker.reset();
+        LiveRemove(e->liveDir);
+        e->liveDir.clear();
+    }
+#endif
+    if (!e->dll) {   // files, a sidecar, or a worker
         e->lastUnload = json{{"generation", e->generation}, {"why", why}};
         e->current = nullptr;
         Log(MML_LOG_INFO, "host", "mod %s unloaded (%s)", e->id.c_str(), why);
@@ -1310,6 +1876,8 @@ void Scan() {
         if (e->current) continue;
         e->name = tmp.name; e->version = tmp.version; e->type = tmp.type; e->entry = tmp.entry; e->entry64 = tmp.entry64; e->enabled = tmp.enabled;
         e->order = tmp.order; e->depends = tmp.depends; e->builds = tmp.builds; e->gfx = tmp.gfx; e->dir = tmp.dir;
+        e->requiredSdk = std::move(tmp.requiredSdk);
+        e->requiredEvents = std::move(tmp.requiredEvents);
     }
     std::stable_sort(g_mods.begin(), g_mods.end(), [](const std::unique_ptr<ModEntry> &a, const std::unique_ptr<ModEntry> &b) {
         return a->order != b->order ? a->order < b->order : a->id < b->id;
@@ -1318,13 +1886,26 @@ void Scan() {
 
 void LoadEnabled() {
     // in load order; a mod whose dependencies are not loaded yet waits for the next pass
+#ifdef MML_COMPAT32
+    std::vector<ModEntry *> failedWorkers;
+#endif
     for (int pass = 0; pass < 4; pass++) {
         bool any = false;
         for (auto &e : g_mods) {
             if (!e->enabled || e->current) continue;
             std::string err;
+#ifdef MML_COMPAT32
+            if (std::find(failedWorkers.begin(), failedWorkers.end(), e.get()) != failedWorkers.end()) continue;
+            const auto before = e->generation;
+#endif
             if (LoadMod(e.get(), &err, true)) { e->error.clear(); any = true; }
-            else e->error = err;
+            else {
+                e->error = err;
+#ifdef MML_COMPAT32
+                // Retry a dependency miss, never execute a failed DLL repeatedly in one rescan.
+                if (e->win32 && before != e->generation) failedWorkers.push_back(e.get());
+#endif
+            }
         }
         if (!any) break;
     }
@@ -1351,7 +1932,22 @@ json ModValue(const ModEntry &e) {
               {"loaded", e.current != nullptr}, {"generation", e.generation}, {"load_order", e.order}, {"dir", e.dir},
               {"depends", e.depends}};
     if (!e.builds.empty()) j["builds"] = e.builds;
+    if (!e.requiredSdk.empty()) j["requires_sdk"] = e.requiredSdk;
+    if (!e.requiredEvents.empty()) j["requires_events"] = e.requiredEvents;
     if (e.gfx) j["gfx"] = true;
+#ifdef MML_ENGINE_PORT
+    if (e.current) j["mod_ms"] = e.current->frameCost.mean;
+#endif
+#ifdef MML_COMPAT32
+    if (e.win32) {
+        j["runtime"] = "compat32";
+        if (e.worker) {
+            j["worker_pid"] = compat32::pid(e.worker);
+            j["worker_entries"] = compat32::entries(e.worker);
+            j["worker_requests"] = compat32::requests(e.worker);
+        }
+    }
+#endif
     if (!e.entry64.empty()) {
         std::string half = SidecarHalf(e.id);
         j["x64"] = half.empty() ? json({{"entry", e.entry64}, {"state", "not loaded"}}) : json::parse(half, nullptr, false);
@@ -1369,6 +1965,13 @@ std::string ModJson(const ModEntry &e) { return ModValue(e).dump(-1, ' ', false,
 } // namespace
 
 const char *ModIdOf(const MmlMod *mod) { return LoaderOwned(mod) ? "mml" : mod ? mod->entry->id.c_str() : "host"; }
+#ifdef MML_ENGINE_PORT
+PortCost &EngineOwnerCost(const MmlMod *owner) { return owner->frameCost; }
+void EngineOwnerCostsTick() {
+    for (const auto &entry : g_mods)
+        if (entry->current) mml_cost_tick(&entry->current->frameCost);
+}
+#endif
 bool ModAlive(const MmlMod *mod) { return Alive(mod); }
 MmlMod *ModById(const std::string &id) {
     ModEntry *e = ById(id);
@@ -1412,8 +2015,159 @@ bool ModCall(MmlMod *mod, void (*fn)(void *), void *user, const char *where) {
     return true;
 }
 
+static void InstallRecovery() {
+    g_host.human_get_up = H_HumanGetUp;
+    g_host.human_get_up_cancel = [](MmlMod *m, void *human) -> int { return Alive(m) && HumanGetUpCancel(m, human); };
+    g_host.human_vehicle_contact = [](MmlMod *m, void *human, void *vehicle, const float *v, const float *at) -> int {
+        return Alive(m) && HumanVehicleContact(human, vehicle, v, at);
+    };
+    g_host.human_get_up_pose = [](MmlMod *m, void *human, const MmlBone *pose, int count, int blend_ms) -> int {
+        if (!Alive(m) || !pose) return 0;
+        std::string err;
+        int result = HumanGetUp(human, blend_ms, &err, m, pose, count);
+        if (!result) Log(MML_LOG_WARN, Who(m), "human_get_up_pose: %s", err.c_str());
+        return result != 0;
+    };
+    g_host.ped_motion_provider = [](MmlMod *m, const MmlPedMotionProvider *provider) -> int {
+        if (!Alive(m)) return 0;
+        std::string error;
+        if (PedMotionProvider(m, provider, &error)) return 1;
+        Log(MML_LOG_WARN, Who(m), "ped_motion_provider: %s", error.c_str());
+        return 0;
+    };
+}
+
+static bool ServiceCaller(MmlMod *m) {
+    return GetCurrentThreadId() == MainThread() && Alive(m) && !m->entry->faulted;
+}
+static void PacingInstall(MmlHost &api) {
+    if (!pacing::service.sample.supported) return;
+    api.pacing_state = [](MmlMod *m, MmlPacingState *out) -> int {
+        return ServiceCaller(m) && pacing::service.state(m, out);
+    };
+    api.pacing_policy = [](MmlMod *m, const MmlPacingPolicy *p) -> int {
+        return ServiceCaller(m) && pacing::service.replace(m, p);
+    };
+}
+static std::string LoadingPath(const char *name) {
+    if (!name || !*name || strnlen(name, 512) >= 512) return {};
+    std::string path(name);
+    std::replace(path.begin(), path.end(), '/', '\\');
+    if (path.front() == '\\' || path.back() == '\\' || path.find_first_of(":*?\"<>|") != std::string::npos ||
+        path.find("..") != std::string::npos || path.find("\\\\") != std::string::npos ||
+        path.find(".\\") != std::string::npos) return {};
+    auto native = AcpOf(path);
+    if (native.size() >= MAX_PATH || AcpToUtf8(native.c_str()) != path ||
+        FilesSource(path.c_str(), nullptr, 0)) return {};
+    return native;
+}
+static void LoadingInstall(MmlHost &api) {
+    auto &provider = loading::service;
+    if (!provider.snapshot) return;
+    api.loading_state = [](MmlMod *m, MmlLoadingState *out) -> int {
+        return ServiceCaller(m) && loading::service.state(m, out);
+    };
+    api.loading_policy = [](MmlMod *m, const MmlLoadingPolicy *request) -> int {
+        return ServiceCaller(m) && loading::service.replace(m, request);
+    };
+    if (provider.read) api.loading_read = [](MmlMod *m, const char *path, uint32_t offset,
+                                             void *dst, uint32_t count, uint32_t *length) -> int {
+        if (!ServiceCaller(m) || !length || (count && !dst)) return 0;
+        try {
+            auto name = LoadingPath(path);
+            return !name.empty() && loading::service.read(name.c_str(), offset, dst, count, length);
+        } catch (...) { return 0; }
+    };
+    if (provider.model) api.loading_model = [](MmlMod *m, uint32_t index, MmlLoadingModel *out) -> int {
+        if (!ServiceCaller(m) || !out || out->size < sizeof(*out)) return 0;
+        try {
+            MmlLoadingModel model{};
+            model.size = sizeof model;
+            auto *name = loading::service.model(index, model);
+            if (!name) return 0;
+            auto path = AcpToUtf8(name);
+            if (path.empty() || path.size() >= sizeof model.path) return 0;
+            memcpy(model.path, path.c_str(), path.size() + 1);
+            *out = model;
+            return 1;
+        } catch (...) { return 0; }
+    };
+    if (provider.prioritize) api.loading_prioritize = [](MmlMod *m, const char *path) -> int {
+        if (!ServiceCaller(m)) return 0;
+        try {
+            auto name = LoadingPath(path);
+            return !name.empty() && loading::service.prioritize(name.c_str());
+        } catch (...) { return 0; }
+    };
+}
+
+#if !defined(MML_ENGINE_PORT) || defined(_WIN64)
+static void InstallSceneCollection() {
+    g_host.scene_draw_collect = [](MmlMod *m,const float lo[3],const float hi[3],MmlSceneCollection *out) -> int {
+        return Alive(m) && SceneDrawCollect(m,lo,hi,out);
+    };
+    g_host.scene_draw_collect_ex = [](MmlMod *m,const float lo[3],const float hi[3],uint32_t flags,MmlSceneCollection *out) -> int {
+        return Alive(m) && SceneDrawCollect(m,lo,hi,out,flags);
+    };
+    g_host.scene_draw_collect_features = [](MmlMod *m) -> uint32_t {
+        return Alive(m)?MML_SCENE_COLLECT_BILLBOARDS|MML_SCENE_COLLECT_XZ_DISK:0;
+    };
+}
+
+static void InstallTextures() {
+    g_host.scene_texture_prefetch = [](MmlMod *m, const MmlTexturePrefetchSettings *settings) -> int {
+        return Alive(m) && TexturePrefetchSet(m, settings);
+    };
+    g_host.scene_texture_prefetch_state = [](MmlMod *m, MmlTexturePrefetchState *out) -> int {
+        return Alive(m) && TexturePrefetchState(m, out);
+    };
+    g_host.scene_texture_audit = [](MmlMod *m, const MmlTextureAuditSettings *settings) -> int {
+        return Alive(m) && TextureAuditSet(m, settings);
+    };
+    g_host.scene_texture_audit_read = [](MmlMod *m, MmlTextureAuditEvent *out, uint32_t capacity, uint64_t *dropped) -> uint32_t {
+        return Alive(m) ? TextureAuditRead(m, out, capacity, dropped) : 0;
+    };
+    g_host.scene_texture_audit_features = [](MmlMod *m) -> uint32_t {
+        return Alive(m) ? MML_TEXTURE_AUDIT_CAMERA_RANGE | MML_TEXTURE_AUDIT_NATIVE_LOD : 0;
+    };
+}
+
+static void InstallResidency() {
+    g_host.scene_residency = [](MmlMod *m,const float lo[3],const float hi[3]) -> int {return Alive(m)&&SceneResidencySet(m,lo,hi);};
+    g_host.scene_residency_state = [](MmlMod *m,MmlSceneResidencyState *out) -> int {return Alive(m)&&SceneResidencyState(m,out);};
+    g_host.scene_residency_camera = [](MmlMod *m,float radius) -> int {return Alive(m)&&SceneResidencyCameraSet(m,radius);};
+}
+
+static void InstallFeedback() {
+    g_host.ffb_mute = [](MmlMod *m, int enabled) -> int {
+        return Alive(m) && !m->entry->faulted && FfbMute(m, enabled != 0);
+    };
+    g_host.ffb_state = [](MmlMod *m, MmlFfbState *out) -> int {
+        return Alive(m) && FfbState(m, out);
+    };
+    g_host.ffb_device = [](MmlMod *m, int index, MmlFfbDevice *out) -> int {
+        return Alive(m) && FfbDevice(index, out);
+    };
+}
+
+static void InstallScopeLens() {
+    g_host.scope_lens_set = [](MmlMod *m, const MmlScopeLensSettings *settings) -> int {
+        if (!Alive(m) || m->entry->faulted || GetCurrentThreadId() != MainThread()) return 0;
+        std::string error;
+        if (ScopeLensSet(m, settings, &error)) return 1;
+        Log(MML_LOG_WARN, Who(m), "scope_lens_set: %s", error.c_str());
+        return 0;
+    };
+    g_host.scope_lens_state = [](MmlMod *m, MmlScopeLensState *out) -> int {
+        return Alive(m) && GetCurrentThreadId() == MainThread() && ScopeLensState(m, out);
+    };
+}
+#endif
+
 void ModsInit() {
     g_host = MmlHost{};
+    LoadingInstall(g_host);
+    PacingInstall(g_host);
     g_host.size = sizeof g_host;
     g_host.api_version = MML_API_VERSION;
     g_host.game_build = H_GameBuild;
@@ -1428,64 +2182,175 @@ void ModsInit() {
     g_host.unhook = H_Unhook;
     g_host.hook_mid = H_HookMid;
     g_host.code_patch = H_CodePatch;
-    g_host.gfx_show_stats = H_GfxShowStats;
+    g_host.scene_owned_submit = SceneOwnedSubmit;
+    g_host.scene_owned_join = SceneOwnedJoin;
+    g_host.frame_stats = H_FrameStats;
+#ifndef MML_ENGINE_PORT
     g_host.scene_sun_seen = H_SceneSunSeen;
-    g_host.shader_shadows_from = H_ShaderShadowsFrom;
-    g_host.shader_shadows_fit = H_ShaderShadowsFit;
-    g_host.shader_shadows_surface = H_ShaderShadowSurface;
-    g_host.scene_atmosphere = [](MmlMod *m, const MmlAtmosphereSettings *s) -> int {
-        if (!Alive(m)) return 0;
-        std::string err;
-        if (AtmosphereSet(m,s,&err)) return 1;
-        Log(MML_LOG_WARN,Who(m),"scene_atmosphere: %s",err.c_str());
-        return 0;
-    };
-    g_host.scene_atmosphere_state = [](MmlMod *m, MmlAtmosphereState *out) -> int {
-        return Alive(m) && AtmosphereState(m,out) ? 1 : 0;
-    };
     g_host.camera_projection_state = [](MmlMod *m, const void *camera) -> int {
         return Alive(m) ? GameCameraProjection(camera) : 0;
     };
-    g_host.scene_view_features = [](MmlMod *m) -> uint32_t {
-        return Alive(m) ? MML_VIEW_CLIP | MML_VIEW_OWN_SECTOR | MML_VIEW_SKY_ONLY : 0;
-    };
-    g_host.scene_draw_observe = [](MmlMod *m,MmlSceneDrawFn fn,void *user) -> int {
-        return Alive(m) && SceneDrawObserve(m,fn,user);
-    };
-    g_host.scene_draw_geometry = [](MmlMod *m,const MmlSceneDraw *draw,MmlSceneGeometry *out) -> int {
-        return Alive(m) && SceneDrawGeometry(m,draw,out);
-    };
-    g_host.scene_draw_collect = [](MmlMod *m,const float lo[3],const float hi[3],MmlSceneCollection *out) -> int {
-        return Alive(m) && SceneDrawCollect(m,lo,hi,out);
-    };
-    g_host.scene_draw_collect_ex = [](MmlMod *m,const float lo[3],const float hi[3],uint32_t flags,MmlSceneCollection *out) -> int {
-        return Alive(m) && SceneDrawCollect(m,lo,hi,out,flags);
-    };
-    g_host.scene_draw_billboard = [](MmlMod *m,const MmlSceneDraw *draw,MmlSceneBillboard *out) -> int {
-        return Alive(m) && SceneDrawBillboard(m,draw,out);
-    };
-    g_host.scene_residency = [](MmlMod *m,const float lo[3],const float hi[3]) -> int {return Alive(m)&&SceneResidencySet(m,lo,hi);};
-    g_host.scene_residency_state = [](MmlMod *m,MmlSceneResidencyState *out) -> int {return Alive(m)&&SceneResidencyState(m,out);};
-    g_host.scene_residency_camera = [](MmlMod *m,float radius) -> int {return Alive(m)&&SceneResidencyCameraSet(m,radius);};
-    g_host.scene_draw_collect_features = [](MmlMod *m) -> uint32_t {
-        return Alive(m)?MML_SCENE_COLLECT_BILLBOARDS|MML_SCENE_COLLECT_XZ_DISK:0;
-    };
-    g_host.scene_owned_submit=SceneOwnedSubmit;
-    g_host.scene_owned_join=SceneOwnedJoin;
-    g_host.human_get_up_cancel = [](MmlMod *m, void *human) -> int { return Alive(m) && HumanGetUpCancel(m, human); };
+
+    InstallSceneCollection();
+    InstallResidency();
+    InstallRecovery();
     g_host.vehicle_support_hook = [](MmlMod *m, MmlVehicleSupportFn fn, void *user) -> int {
         return Alive(m) && VehicleSupportHook(m, fn, user);
     };
-    g_host.human_vehicle_contact = [](MmlMod *m, void *human, void *vehicle, const float *v, const float *at) -> int {
-        return Alive(m) && HumanVehicleContact(human, vehicle, v, at);
-    };
-    g_host.human_get_up_pose = [](MmlMod *m, void *human, const MmlBone *pose, int count, int blend_ms) -> int {
-        if (!Alive(m) || !pose) return 0;
-        std::string err;
-        int result = HumanGetUp(human, blend_ms, &err, m, pose, count);
-        if (!result) Log(MML_LOG_WARN, Who(m), "human_get_up_pose: %s", err.c_str());
-        return result != 0;
-    };
+
+#else
+    // Optional members stay null where the selected adapter lacks the service.
+    EngineWorldInstall(g_host);
+    if (EngineEffectsReady()) {
+        g_host.car_exhaust = H_CarExhaust;
+        g_host.exhaust_hook = H_ExhaustHook;
+        g_host.particle_def = H_ParticleDef;
+        g_host.particle_def_set = H_ParticleDefSet;
+        g_host.particle_hook = H_ParticleHook;
+        g_host.weather_get = H_WeatherGet;
+        g_host.weather_set = H_WeatherSet;
+        g_host.weather_reset = H_WeatherReset;
+    }
+    if (ItemsSupported() && g_host.give_item && GameTextsReady()) {
+        g_host.item_define = H_ItemDefine;
+        g_host.item_find = H_ItemFind;
+    }
+    if (EngineLifetimeReady()) g_host.frame_watch = H_FrameWatch;
+    if (EngineCarsReady()) InstallCars();
+    if (EngineRecoveryReady()) InstallRecovery();
+    if (EngineSupportsEvent(MML_EVENT_VEHICLE_CONTACT)) InstallContactThreshold();
+    if (EnginePlayerLockReady()) g_host.player_lock = [](MmlMod *m, int lock) -> int { return Alive(m) && PlayerLock(m, lock); };
+    if (EngineVehicleSupportReady())
+        g_host.vehicle_support_hook = [](MmlMod *m, MmlVehicleSupportFn fn, void *user) -> int {
+            return Alive(m) && VehicleSupportHook(m, fn, user);
+        };
+    if (EngineVehicleStepReady()) {
+        g_host.vehicle_wake = [](MmlMod *m, void *car) -> int { return Alive(m) && VehicleWake(car); };
+        g_host.vehicle_hook = [](MmlMod *m, MmlVehicleFn fn, void *u) -> int { return Alive(m) && VehicleHook(m, fn, u); };
+        g_host.vehicle_kinds = [](MmlMod *m, unsigned kinds) -> int { return Alive(m) && VehicleKinds(m, kinds); };
+    }
+    if (EngineCollisionReady()) InstallCollision();
+    if (EnginePropsReady()) InstallProps();
+    if (EnginePropBodiesReady()) InstallPropBodies();
+    if (EngineRoadReady()) InstallRoadSeats();
+    if (EngineEntryReady()) InstallCarEntry();
+    if (EngineTransportReady()) InstallTransport();
+    if (EngineAnimalsReady()) InstallAnimals();
+    if (EngineBodyCollisionReady()) InstallBodyCollision();
+    if (EngineBulletsReady()) InstallProjectiles();
+    if (EngineDropsReady()) InstallDroppedItems();
+    if (EngineSoundReady()) InstallSound();
+    if (EngineHudReady()) InstallHud();
+#ifdef _WIN64
+    if (ScopeLensReady() && EngineGameCameraReady() && EngineSupportsEvent(MML_EVENT_RENDER_WORLD)) InstallScopeLens();
+    if (EngineFeedbackReady()) InstallFeedback();
+    if (dynamics::ready()) InstallAdvancedProps();
+    if (EngineSkinReady()) {
+        g_host.skin_set = H_SkinSet;
+        g_host.skin_gpu = H_SkinGpu;
+    }
+    if (EngineCityReady()) InstallResidency();
+    if (hf1::sources::canCollect() && EngineSupportsEvent(MML_EVENT_RENDER_WORLD)) InstallSceneCollection();
+    if (EngineTextureIndexReady() && EngineSupportsEvent(MML_EVENT_RENDER_WORLD)) InstallTextures();
+#endif
+    if (EngineSupportsEvent(MML_EVENT_RENDER_WORLD)) {
+        InstallGfx();
+        if (EngineViewsReady()) InstallViews();
+        if (EngineGeometryReady()) InstallGeometry();
+    if (EngineGeometryReady() && EngineMeshesReady() && EngineLightsReady()) InstallShaders();
+        g_host.draw_world = H_DrawWorld;
+        g_host.scene_wireframe = [](MmlMod *m, int enabled) -> int {
+            return Alive(m) && !m->entry->faulted && SceneWireframe(m, enabled);
+        };
+    }
+    g_host.ragdoll_grip_provider = GripProviderSet;
+    g_host.ragdoll_grip = GripRequest;
+    if (EngineRailwayReady()) InstallRailway();
+    if (EngineKinematicReady()) {
+        g_host.human_kinematic = [](MmlMod *m, void *human, int enabled) -> int {
+            return Alive(m) && !m->entry->faulted && HumanKinematic(m, human, enabled != 0);
+        };
+        g_host.human_kinematic_move = [](MmlMod *m, void *human, const MmlVec3 *to) -> int {
+            return Alive(m) && !m->entry->faulted && HumanKinematicMove(m, human, to);
+        };
+    }
+    if (EngineScaleReady()) {
+        g_host.actor_scale = H_ActorScale;
+        g_host.scale_beat = H_ScaleBeat;
+    }
+    if (EnginePedestriansReady()) {
+        g_host.pedestrians_list = H_PedestriansList;
+        g_host.pedestrian_state = [](MmlMod *m, void *e, MmlPedestrianState *s) -> int {
+            return Alive(m) && PedestrianState(e, s);
+        };
+        g_host.pedestrian_sync_frame_position = [](MmlMod *m, void *e, const MmlVec3 *point) -> int {
+            return Alive(m) && PedestrianSyncFramePosition(e, point);
+        };
+        g_host.actor_sync_frame_position = [](MmlMod *m, void *a, const MmlVec3 *point) -> int {
+            return Alive(m) && ActorSyncFramePosition(a, point);
+        };
+    }
+    if (EngineAnimsReady()) {
+        g_host.human_anim_play = H_HumanAnimPlay;
+        g_host.human_anim_stop = H_HumanAnimStop;
+        g_host.human_anim_replace = H_HumanAnimReplace;
+        g_host.human_anim_state = H_HumanAnimState;
+    }
+    if (EngineOrdersReady()) {
+        g_host.human_order = H_HumanOrder;
+        g_host.human_order_state = H_HumanOrderState;
+    }
+    if (EngineNavigationReady()) {
+        g_host.road_near = H_RoadNear;
+        g_host.web_nodes = H_WebNodes;
+    }
+    if (EngineActorFactoryReady()) {
+        g_host.actor_spawn = H_ActorSpawn;
+        g_host.actor_remove = H_ActorRemove;
+        g_host.actor_teleport = H_ActorTeleport;
+        g_host.actor_seat = H_ActorSeat;
+    }
+    if (EngineScriptsReady()) {
+        g_host.script_run = H_ScriptRun;
+        g_host.script_stop = H_ScriptStop;
+        g_host.script_state = H_ScriptState;
+    }
+    if (EngineMusicReady()) InstallMusic();
+    if (EngineMeshesReady()) InstallMeshes();
+    if (EngineLightsReady()) {
+        g_host.scene_lights = H_SceneLights;
+        g_host.light_set = H_LightSet;
+        g_host.scene_sun = H_SceneSun;
+        g_host.scene_sun_seen = H_SceneSunSeen;
+    }
+    if (EngineModelFilesReady()) g_host.model_file = H_ModelFile;
+    if (EngineFilesReady()) {
+        g_host.game_files = H_GameFiles;
+        g_host.skin_get = H_SkinGet;
+        g_host.model_open = H_ModelOpen;
+        g_host.model_nodes = H_ModelNodes;
+        g_host.model_mesh = H_ModelMesh;
+        g_host.model_materials = H_ModelMaterials;
+        g_host.model_close = H_ModelClose;
+    }
+    if (EngineSupportsEvent(MML_EVENT_MISSION_TICK)) {
+        g_host.timer_add = H_TimerAdd;
+        g_host.interact_remove = H_InteractRemove;
+        if (EngineUseReady()) g_host.use_point_add = H_UseAdd;
+        if (EngineZonesReady()) {
+            g_host.zone_add = H_ZoneAdd;
+            g_host.zone_watch = H_ZoneWatch;
+        }
+    }
+    if (EngineSavesReady()) {
+        g_host.save_put = H_SavePut;
+        g_host.save_get = H_SaveGet;
+        g_host.profile_saves = H_ProfileSaves;
+        if (EngineWorldReady()) g_host.stats_get = H_StatsGet;
+        if (EngineProgressReady() && EngineMenusReady()) g_host.profile_progress = H_ProfileProgress;
+    }
+    EngineRenderInstall(g_host);
+#endif
     g_host.subscribe = H_Subscribe;
     g_host.command = H_Command;
     g_host.reply_append = H_ReplyAppend;
@@ -1495,17 +2360,32 @@ void ModsInit() {
     g_host.service_publish = H_ServicePublish;
     g_host.service_find = H_ServiceFind;
     g_host.post = H_Post;
-    g_host.draw_text = H_DrawText;
-    g_host.draw_text_width = H_DrawTextWidth;
-    g_host.draw_line = H_DrawLine;
-    g_host.draw_rect = H_DrawRect;
-    g_host.key_code = H_KeyCode;
-    g_host.key_down = H_KeyDown;
-    g_host.key_pressed = H_KeyPressed;
-    g_host.action_slot = H_ActionSlot;
-    g_host.action_held = H_ActionHeld;
-    g_host.action_pressed = H_ActionPressed;
-    g_host.hotkey = H_Hotkey;
+    g_host.channel_open = H_ChannelOpen;
+    g_host.channel_write = H_ChannelWrite;
+    g_host.channel_read = H_ChannelRead;
+    g_host.channel_wait = H_ChannelWait;
+#ifdef MML_ENGINE_PORT
+    if (EngineDrawReady())
+#endif
+    {
+        g_host.draw_text = H_DrawText;
+        g_host.draw_text_width = H_DrawTextWidth;
+        g_host.draw_line = H_DrawLine;
+        g_host.draw_rect = H_DrawRect;
+    }
+#ifdef MML_ENGINE_PORT
+    EngineInputInstall(g_host);
+    if (EngineInputReady())
+#endif
+    {
+        g_host.key_code = H_KeyCode;
+        g_host.key_down = H_KeyDown;
+        g_host.key_pressed = H_KeyPressed;
+        g_host.action_slot = H_ActionSlot;
+        g_host.action_held = H_ActionHeld;
+        g_host.action_pressed = H_ActionPressed;
+        g_host.hotkey = H_Hotkey;
+    }
     g_host.mission_name = H_MissionName;
     g_host.mission_state = H_MissionState;
     g_host.mod_data_dir = H_ModDataDir;
@@ -1513,14 +2393,20 @@ void ModsInit() {
     g_host.config_string = H_ConfigString;
     g_host.config_json = H_ConfigJson;
     g_host.config_set = H_ConfigSet;
-    g_host.menu_item = H_MenuItem;
-    g_host.menu_open = H_MenuOpen;
-    g_host.menu_close = H_MenuClose;
-    g_host.menu_set_text = H_MenuSetText;
-    g_host.menu_set_value = H_MenuSetValue;
-    g_host.menu_value = H_MenuValue;
-    g_host.menu_set_range = H_MenuSetRange;
-    g_host.menu_text = H_MenuText;
+#ifdef MML_ENGINE_PORT
+    if (EngineMenusReady())
+#endif
+    {
+        g_host.menu_item = H_MenuItem;
+        g_host.menu_open = H_MenuOpen;
+        g_host.menu_close = H_MenuClose;
+        g_host.menu_set_text = H_MenuSetText;
+        g_host.menu_set_value = H_MenuSetValue;
+        g_host.menu_value = H_MenuValue;
+        g_host.menu_set_range = H_MenuSetRange;
+        g_host.menu_text = H_MenuText;
+    }
+#ifndef MML_ENGINE_PORT
     g_host.script_run = H_ScriptRun;
     g_host.script_stop = H_ScriptStop;
     g_host.script_state = H_ScriptState;
@@ -1530,20 +2416,21 @@ void ModsInit() {
     g_host.item_id = H_ItemId;
     g_host.give_item = H_GiveItem;
     g_host.actor_seat = H_ActorSeat;
-    g_host.file_add = H_FileAdd;
-    g_host.file_source = H_FileSource;
-    g_host.file_read = H_FileRead;
+#else
+    if (EngineFilesReady())
+#endif
+    {
+        g_host.file_add = H_FileAdd;
+        g_host.file_source = H_FileSource;
+        g_host.file_read = H_FileRead;
+    }
+#ifndef MML_ENGINE_PORT
+    InstallGfx();
+    InstallViews();
     g_host.render_device = RenderDevice;
     g_host.render_camera = RenderCamera;
-    g_host.gfx_pass = H_GfxPass;
-    g_host.gfx_pass_remove = H_GfxPassRemove;
-    g_host.gfx_ui = H_GfxUi;
-    g_host.scene_view = H_SceneView;
-    g_host.scene_view_remove = H_SceneViewRemove;
-    g_host.geom_hide = H_GeomHide;
-    g_host.geom_show = H_GeomShow;
-    g_host.geom_capture = H_GeomCapture;
-    g_host.frame_stats = H_FrameStats;
+    InstallGeometry();
+    InstallShaders();
     g_host.humans_list = H_HumansList;
     g_host.human_skeleton = H_HumanSkeleton;
     g_host.bone_set = H_BoneSet;
@@ -1551,49 +2438,12 @@ void ModsInit() {
     g_host.camera_override = H_CameraOverride;
     g_host.camera_provider = H_CameraProvider;
     g_host.camera_action_capture = H_CameraActionCapture;
-    g_host.car_interaction_hook = [](MmlMod *m, MmlCarInteractionFn fn, void *user) -> int {
-        return Alive(m) && CarInteractionHook(m, fn, user);
-    };
-    g_host.car_entry_can = [](MmlMod *m, void *human, void *car, int seat) -> int {
-        return Alive(m) && CarEntryCan(human, car, seat);
-    };
-    g_host.car_entry_resume = [](MmlMod *m, void *human, void *car, int seat, int alternate) -> int {
-        return Alive(m) && CarEntryResume(human, car, seat, alternate);
-    };
-    g_host.car_pull_occupant = [](MmlMod *m, void *human, void *car, int seat) -> int {
-        return Alive(m) && CarPullOccupant(human, car, seat);
-    };
-    g_host.car_entry_reserved = [](MmlMod *m, void *human, void *car, int seat) -> int {
-        return Alive(m) && CarEntryReserved(human, car, seat);
-    };
-    g_host.car_entry_cancel = [](MmlMod *m, void *human, void *car, int seat) -> int {
-        return Alive(m) && CarEntryCancel(human, car, seat);
-    };
-    g_host.transport_occupant_flags = [](MmlMod *m, const MmlTransportOccupant *occupant) -> uint32_t {
-        return Alive(m) ? TransportOccupantFlags(occupant) : 0;
-    };
-    g_host.railway_carriage_at = [](MmlMod *m, void *railway, const MmlVec3 *world) {
-        return Alive(m) ? RailwayCarriageAt(railway, world) : -1;
-    };
-    g_host.railway_carriage_frame = [](MmlMod *m, void *railway, int carriage, float *speed) {
-        return Alive(m) ? RailwayCarriageFrame(railway, carriage, speed) : nullptr;
-    };
-    g_host.railway_cabin_ray = [](MmlMod *m, void *railway, int carriage, const MmlVec3 *from, const MmlVec3 *to,
-                               MmlVec3 *point, MmlVec3 *normal) {
-        return Alive(m) ? RailwayCabinRay(railway, carriage, from, to, point, normal) : 0;
-    };
-    g_host.railway_passenger = [](MmlMod *m, void *human, int *carriage) {
-        return Alive(m) ? RailwayPassenger(human, carriage) : nullptr;
-    };
-    g_host.railway_set_passenger = [](MmlMod *m, void *human, void *railway, int carriage) {
-        return Alive(m) ? RailwaySetPassenger(human, railway, carriage) : 0;
-    };
+    InstallCarEntry();
+    InstallTransport();
+    InstallRailway();
     g_host.camera_project = H_CameraProject;
     g_host.camera_ray = H_CameraRay;
-    g_host.world_ray = H_WorldRay;
-    g_host.world_sweep = H_WorldSweep;
     g_host.world_near = H_WorldNear;
-    g_host.world_shapes = H_WorldShapes;
     g_host.money = H_Money;
     g_host.money_set = H_MoneySet;
     g_host.human_health = H_HumanHealth;
@@ -1612,60 +2462,35 @@ void ModsInit() {
     g_host.weather_get = H_WeatherGet;
     g_host.weather_set = H_WeatherSet;
     g_host.weather_reset = H_WeatherReset;
-    g_host.prop_create = H_PropCreate;
-    g_host.prop_place = H_PropPlace;
-    g_host.prop_attach = H_PropAttach;
-    g_host.prop_show = H_PropShow;
-    g_host.prop_remove = H_PropRemove;
     g_host.actor_frame = H_ActorFrame;
     g_host.frame_world = H_FrameWorld;
-    g_host.sound_play = H_SoundPlay;
-    g_host.sound_set = H_SoundSet;
-    g_host.sound_move = H_SoundMove;
-    g_host.sound_stop = H_SoundStop;
-    g_host.sound_state = H_SoundState;
-    g_host.music_play = H_MusicPlay;
-    g_host.music_set = H_MusicSet;
-    g_host.music_stop = H_MusicStop;
-    g_host.music_game = H_MusicGame;
+    InstallSound();
+    InstallMusic();
     g_host.key_capture = H_KeyCapture;
     g_host.action_capture = H_ActionCapture;
     g_host.player_lock = H_PlayerLock;
     g_host.vehicle_hook = H_VehicleHook;
-    g_host.vehicle_body = H_VehicleBody;
+    g_host.vehicle_wake = [](MmlMod *m, void *car) -> int { return Alive(m) && VehicleWake(car); };
+    InstallCars();
     g_host.zone_add = H_ZoneAdd;
     g_host.use_point_add = H_UseAdd;
     g_host.timer_add = H_TimerAdd;
     g_host.interact_remove = H_InteractRemove;
-    g_host.picture_load = H_PictureLoad;
-    g_host.picture_size = H_PictureSize;
-    g_host.picture_free = H_PictureFree;
-    g_host.draw_picture = H_DrawPicture;
-    g_host.hud_console = H_HudConsole;
-    g_host.hud_help = H_HudHelp;
-    g_host.hud_marker_add = H_HudMarkerAdd;
-    g_host.hud_marker_set = H_HudMarkerSet;
-    g_host.hud_marker_remove = H_HudMarkerRemove;
+    InstallHud();
     g_host.save_put = H_SavePut;
     g_host.save_get = H_SaveGet;
     g_host.human_anim_play = H_HumanAnimPlay;
     g_host.human_anim_stop = H_HumanAnimStop;
     g_host.human_anim_replace = H_HumanAnimReplace;
     g_host.human_anim_state = H_HumanAnimState;
-    g_host.human_get_up = H_HumanGetUp;
+
     g_host.item_define = H_ItemDefine;
     g_host.item_find = H_ItemFind;
     g_host.stats_get = H_StatsGet;
     g_host.profile_progress = H_ProfileProgress;
     g_host.profile_saves = H_ProfileSaves;
-    g_host.world_water = H_WorldWater;
     g_host.zone_watch = H_ZoneWatch;
-    g_host.prop_anim_play = H_PropAnimPlay;
-    g_host.prop_anim_stop = H_PropAnimStop;
-    g_host.prop_anim_state = H_PropAnimState;
-    g_host.prop_physics = H_PropPhysics;
-    g_host.prop_push = H_PropPush;
-    g_host.prop_body = H_PropBody;
+    InstallPropBodies();
     g_host.game_files = H_GameFiles;
     g_host.model_file = H_ModelFile;
     g_host.model_open = H_ModelOpen;
@@ -1673,15 +2498,9 @@ void ModsInit() {
     g_host.model_mesh = H_ModelMesh;
     g_host.model_materials = H_ModelMaterials;
     g_host.model_close = H_ModelClose;
-    g_host.scene_focus = H_SceneFocus;
-    g_host.scene_pieces = H_ScenePieces;
-    g_host.actor_meshes = H_ActorMeshes;
-    g_host.actor_meshes_ex = [](MmlMod *m, void *actor, uint32_t flags, MmlMeshPiece *out, int max) -> int {
-        return Alive(m) && actor ? ActorMeshes(actor, out, max, flags) : -1;
-    };
-    g_host.shader_add = H_ShaderAdd;
-    g_host.shader_remove = H_ShaderRemove;
-    g_host.shader_shadows = H_ShaderShadows;
+    InstallCollision();
+    InstallProps();
+    InstallMeshes();
     g_host.game_camera = H_GameCamera;
     g_host.game_camera_mode = H_GameCameraMode;
     g_host.game_camera_fov = H_GameCameraFov;
@@ -1689,55 +2508,17 @@ void ModsInit() {
     g_host.human_order = H_HumanOrder;
     g_host.human_order_state = H_HumanOrderState;
     g_host.road_near = H_RoadNear;
-    g_host.channel_open = H_ChannelOpen;
-    g_host.channel_write = H_ChannelWrite;
-    g_host.channel_read = H_ChannelRead;
-    g_host.gfx_shared_texture = H_GfxSharedTexture;
-    g_host.channel_wait = H_ChannelWait;
     g_host.human_invulnerable = H_HumanInvulnerable;
-    g_host.hud_game = H_HudGame;
     g_host.web_nodes = H_WebNodes;
-    g_host.material_name = H_MaterialName;
-    g_host.gfx_state = H_GfxState;
     g_host.gfx_motion = H_GfxMotion;
     g_host.skin_set = H_SkinSet;
     g_host.skin_get = H_SkinGet;
     g_host.skin_gpu = H_SkinGpu;
-    g_host.shader_constants = H_ShaderConstants;
-    g_host.shader_vertex_data = H_ShaderVertexData;
-    g_host.gfx_pass_views = H_GfxPassViews;
     g_host.hit_filter = H_HitFilter;
     g_host.human_hit = H_HumanHit;
     g_host.pedestrians_list = H_PedestriansList;
-    g_host.bullet_shape = H_BulletShape;
-    g_host.projectile_trace = [](MmlMod *m, const MmlProjectileProvider *provider, void *user) -> int {
-        if (!Alive(m)) return 0;
-        std::string error;
-        if (ProjectileTrace(m, provider, user, &error)) return 1;
-        Log(MML_LOG_WARN, Who(m), "projectile_trace: %s", error.c_str());
-        return 0;
-    };
-    g_host.dog_ai_filter = [](MmlMod *m, MmlDogAiFn filter, void *user) -> int {
-        if (!Alive(m)) return 0;
-        std::string error;
-        if (DogAiFilter(m, filter, user, &error)) return 1;
-        Log(MML_LOG_WARN, Who(m), "dog_ai_filter: %s", error.c_str());
-        return 0;
-    };
-    g_host.dog_state = [](MmlMod *m, void *actor, MmlDogState *state) -> int {
-        return Alive(m) && DogState(actor, state);
-    };
-    g_host.dog_place = [](MmlMod *m, void *actor, const MmlVec3 *position, const MmlVec3 *facing) -> int {
-        return Alive(m) && DogPlace(actor, position, facing);
-    };
-    g_host.dog_resume = [](MmlMod *m, void *actor) -> int { return Alive(m) && DogResume(actor); };
-    g_host.dog_bullet_hit = [](MmlMod *m, void *actor, const MmlVec3 *origin, const MmlVec3 *direction,
-                               float damage, void *attacker) -> int {
-        return Alive(m) && DogBulletHit(actor, origin, direction, damage, attacker);
-    };
-    g_host.blood_impact = [](MmlMod *m, const MmlVec3 *position, const MmlVec3 *velocity, float amount) -> int {
-        return Alive(m) && BloodImpact(position, velocity, amount);
-    };
+    InstallProjectiles();
+    InstallAnimals();
     g_host.frame_parent = [](MmlMod *m, void *frame) { return Alive(m) ? FrameParent(frame) : nullptr; };
     g_host.frame_local_pose = [](MmlMod *m, void *frame, MmlFrameLocalPose *pose) -> int {
         return Alive(m) && FrameLocalPose(frame, pose);
@@ -1748,20 +2529,7 @@ void ModsInit() {
     g_host.frame_refresh = [](MmlMod *m, void *frame, int changed) -> int { return Alive(m) && FrameRefresh(frame, changed != 0); };
     g_host.frame_is_on = [](MmlMod *m, void *frame) { return Alive(m) ? FrameIsOn(frame) : -1; };
     g_host.frame_set_on = [](MmlMod *m, void *frame, int on) -> int { return Alive(m) && FrameSetOn(frame, on != 0); };
-    g_host.road_car_flags = [](MmlMod *m, void *car) -> uint32_t { return Alive(m) ? RoadCarFlags(car) : 0; };
-    g_host.road_seats = [](MmlMod *m, void *car, MmlRoadSeat *out, int capacity) -> int {
-        return Alive(m) ? RoadSeats(car, out, capacity) : 0;
-    };
-    g_host.road_seat_of = [](MmlMod *m, void *human, int *seat) -> void * {
-        return Alive(m) ? RoadSeatOf(human, seat) : nullptr;
-    };
-    g_host.road_seat_attach = [](MmlMod *m, void *human, void *car, int seat) -> int {
-        return Alive(m) && RoadSeatAttach(human, car, seat);
-    };
-    g_host.road_seat_move = [](MmlMod *m, void *human, void *car, int source, int destination) -> int {
-        return Alive(m) && RoadSeatMove(human, car, source, destination);
-    };
-    g_host.road_seat_detach = [](MmlMod *m, void *human, void *car) -> int { return Alive(m) && RoadSeatDetach(human, car); };
+    InstallRoadSeats();
     g_host.actor_sync_frame_position = [](MmlMod *m, void *actor, const MmlVec3 *world) -> int {
         return Alive(m) && ActorSyncFramePosition(actor, world);
     };
@@ -1793,33 +2561,13 @@ void ModsInit() {
     g_host.pedestrian_sync_frame_position = [](MmlMod *m, void *element, const MmlVec3 *world) -> int {
         return Alive(m) && PedestrianSyncFramePosition(element, world);
     };
-    g_host.car_dynamics = [](MmlMod *m, void *car, MmlCarDynamics *state) -> int { return Alive(m) && CarDynamics(car, state); };
-    g_host.car_add_velocity = [](MmlMod *m, void *car, const MmlVec3 *linear, const MmlVec3 *angular) -> int {
-        return Alive(m) && CarAddVelocity(car, linear, angular);
-    };
-    g_host.car_wheel_index = [](MmlMod *m, void *car, void *visual) -> int { return Alive(m) ? CarWheelIndex(car, visual) : -1; };
     g_host.actors_list = [](MmlMod *m, int kind, void **out, int capacity) -> int {
         return Alive(m) ? ActorsList(kind, out, capacity) : 0;
     };
     g_host.frame_world_to_parent = [](MmlMod *m, void *frame, const MmlVec3 *world, MmlVec3 *local) -> int {
         return Alive(m) && FrameWorldToParent(frame, world, local);
     };
-    g_host.prop_disable_shadow_receivers = [](MmlMod *m, void *prop) -> int {
-        return Alive(m) && PropDisableShadowReceivers(m, prop);
-    };
-    g_host.railway_motion_state = [](MmlMod *m, void *railway, MmlRailwayMotionState *state) -> int {
-        return Alive(m) && RailwayMotionState(railway, state);
-    };
-    g_host.scope_lens_set = [](MmlMod *m, const MmlScopeLensSettings *settings) -> int {
-        if (!Alive(m) || m->entry->faulted || GetCurrentThreadId() != MainThread()) return 0;
-        std::string error;
-        if (ScopeLensSet(m, settings, &error)) return 1;
-        Log(MML_LOG_WARN, Who(m), "scope_lens_set: %s", error.c_str());
-        return 0;
-    };
-    g_host.scope_lens_state = [](MmlMod *m, MmlScopeLensState *out) -> int {
-        return Alive(m) && GetCurrentThreadId() == MainThread() && ScopeLensState(m, out);
-    };
+    InstallScopeLens();
     g_host.scene_wireframe = [](MmlMod *m, int enabled) -> int {
         return Alive(m) && !m->entry->faulted && SceneWireframe(m, enabled);
     };
@@ -1834,124 +2582,34 @@ void ModsInit() {
     g_host.camera_action_send = [](MmlMod *m, int slot, float held, float pressed) -> int {
         return Alive(m) && !m->entry->faulted && CameraActionSend(m, slot, held, pressed);
     };
-    g_host.car_wheel_contact = [](MmlMod *m, void *car, int wheel, MmlWheelContact *out) -> int {
-        return Alive(m) && !m->entry->faulted && CarWheelContact(car, wheel, out);
-    };
     g_host.ragdoll_grip_provider = GripProviderSet;
     g_host.ragdoll_grip = GripRequest;
-    g_host.dropped_items = [](MmlMod *m, MmlDroppedItem *out, int capacity) {
-        return Alive(m) && !m->entry->faulted ? DroppedItems(out, capacity) : -1;
-    };
-    g_host.dropped_item_state = [](MmlMod *m, uint32_t id, MmlDroppedItem *out) -> int {
-        return Alive(m) && !m->entry->faulted && DroppedItemState(id, out);
-    };
-    g_host.dropped_item_control = [](MmlMod *m, uint32_t id, int enabled) -> int {
-        return Alive(m) && (!enabled || !m->entry->faulted) && DroppedItemControl(m, id, enabled != 0);
-    };
-    g_host.dropped_item_pose = [](MmlMod *m, uint32_t id, const MmlVec3 *pos, const float rot[4]) -> int {
-        return Alive(m) && !m->entry->faulted && DroppedItemPose(m, id, pos, rot);
-    };
-    g_host.dropped_item_grab = [](MmlMod *m, uint32_t id, int held, const MmlVec3 *velocity) -> int {
-        return Alive(m) && (!held || !m->entry->faulted) && DroppedItemGrab(m, id, held != 0, velocity);
-    };
-    g_host.dropped_item_pickup = [](MmlMod *m, uint32_t id) -> int {
-        return Alive(m) && !m->entry->faulted && DroppedItemPickup(m, id);
-    };
-    g_host.frame_meshes = [](MmlMod *m, void *root, MmlMeshPiece *out, int cap, uint32_t flags) {
-        return Alive(m) && !m->entry->faulted && GetCurrentThreadId() == MainThread()
-            ? FrameMeshes(root, out, cap, flags) : -1;
-    };
-    g_host.prop_physics_provider = [](MmlMod *m, MmlPropPhysicsFn fn, void *user) -> int {
-        return Alive(m) && !m->entry->faulted && PropPhysicsProvider(m, fn, user);
-    };
-    g_host.prop_physics_pose = [](MmlMod *m, void *prop, const MmlVec3 *pos, const float rot[4]) -> int {
-        return Alive(m) && !m->entry->faulted && PropPhysicsPose(m, prop, pos, rot);
-    };
-    g_host.prop_physics_provider_ex = [](MmlMod *m, MmlPropPhysicsFn fn, void *user, uint32_t flags) -> int {
-        return Alive(m) && !m->entry->faulted && PropPhysicsProvider(m, fn, user, flags);
-    };
-    g_host.prop_physics_motion = [](MmlMod *m, void *frame, const MmlVec3 *linear, const MmlVec3 *angular) -> int {
-        return Alive(m) && !m->entry->faulted && PropPhysicsMotion(m, frame, linear, angular);
-    };
-    g_host.prop_physics_contact = [](MmlMod *m, void *frame, const MmlVec3 *point, const MmlVec3 *normal) -> int {
-        return Alive(m) && !m->entry->faulted && PropPhysicsContact(m, frame, point, normal);
-    };
-    g_host.prop_spawn_casings = [](MmlMod *m, const MmlVec3 *positions, int count) -> int {
-        return Alive(m) && !m->entry->faulted ? PropSpawnCasings(m, positions, count) : 0;
-    };
-    g_host.projectile_human_hit = [](MmlMod *m, const MmlProjectileSegment *segment, void *person,
-                                    int shape, MmlHumanHit *hit) -> int {
-        return Alive(m) && !m->entry->faulted ? ProjectileHumanHit(m, segment, person, shape, hit) : -1;
-    };
-    g_host.human_corpse_collision = [](MmlMod *m, void *person, int suppress) -> int {
-        return Alive(m) && !m->entry->faulted && HumanCorpseCollision(m, person, suppress != 0);
-    };
-    g_host.ped_motion_provider = [](MmlMod *m, const MmlPedMotionProvider *provider) -> int {
-        if (!Alive(m)) return 0;
-        std::string error;
-        if (PedMotionProvider(m, provider, &error)) return 1;
-        Log(MML_LOG_WARN, Who(m), "ped_motion_provider: %s", error.c_str());
-        return 0;
-    };
-    g_host.frame_view_on = [](MmlMod *m, void *frame, int view, int state) -> int {
-        if (!Alive(m)) return 0;
-        std::string error;
-        if (FrameViewOn(m, frame, view, state, &error)) return 1;
-        Log(MML_LOG_WARN, Who(m), "frame_view_on: %s", error.c_str());
-        return 0;
-    };
+    InstallDroppedItems();
+    InstallAdvancedProps();
+    InstallBodyCollision();
+
     g_host.frame_watch = H_FrameWatch;
     g_host.draw_world = H_DrawWorld;
-    g_host.scene_ready = H_SceneReady;
     g_host.actor_scale = H_ActorScale;
     g_host.scale_beat = H_ScaleBeat;
-    g_host.gfx_shared_fence = H_GfxSharedFence;
-    g_host.gfx_show = H_GfxShow;
-    g_host.gfx_show_limited = [](MmlMod *m, int extra, MmlGfxShowFn fn, void *user) -> int {
-        return Alive(m) ? GfxShowSet(m, fn, user, extra) : 0;
-    };
-    g_host.scene_texture_prefetch = [](MmlMod *m, const MmlTexturePrefetchSettings *settings) -> int {
-        return Alive(m) && TexturePrefetchSet(m, settings);
-    };
-    g_host.scene_texture_prefetch_state = [](MmlMod *m, MmlTexturePrefetchState *out) -> int {
-        return Alive(m) && TexturePrefetchState(m, out);
-    };
-    g_host.scene_texture_audit = [](MmlMod *m, const MmlTextureAuditSettings *settings) -> int {
-        return Alive(m) && TextureAuditSet(m, settings);
-    };
-    g_host.scene_texture_audit_read = [](MmlMod *m, MmlTextureAuditEvent *out, uint32_t capacity, uint64_t *dropped) -> uint32_t {
-        return Alive(m) ? TextureAuditRead(m, out, capacity, dropped) : 0;
-    };
-    g_host.scene_texture_audit_features = [](MmlMod *m) -> uint32_t {
-        return Alive(m) ? MML_TEXTURE_AUDIT_CAMERA_RANGE | MML_TEXTURE_AUDIT_NATIVE_LOD : 0;
-    };
-    g_host.vehicle_contact_threshold = [](MmlMod *m, float threshold) -> int {
-        if (GetCurrentThreadId() != MainThread() || !Alive(m) || m->entry->faulted ||
-            !std::isfinite(threshold) || threshold < 0) return 0;
-        m->contactThreshold = threshold;
-        return 1;
-    };
-    g_host.ffb_mute = [](MmlMod *m, int enabled) -> int {
-        return Alive(m) && !m->entry->faulted && FfbMute(m, enabled != 0);
-    };
-    g_host.ffb_state = [](MmlMod *m, MmlFfbState *out) -> int {
-        return Alive(m) && FfbState(m, out);
-    };
-    g_host.ffb_device = [](MmlMod *m, int index, MmlFfbDevice *out) -> int {
-        return Alive(m) && FfbDevice(index, out);
-    };
-    g_host.gfx_jitter = H_GfxJitter;
-    g_host.gfx_upscale = H_GfxUpscale;
+    InstallTextures();
+    InstallContactThreshold();
+    InstallFeedback();
+#endif
+    g_sdk.init();
     LiveCleanAll();
     Scan();
     LoadEnabled();
 }
 
+#ifndef MML_ENGINE_PORT
 void ModsEarlyFiles() {
     Scan();
     for (auto &e : g_mods)
-        if (e->enabled && (e->type == "native" || e->type == "files") && ForThisBuild(*e)) FilesModOn(e->id, e->dir, e->order, true);
+        if (e->enabled && (e->type == "native" || e->type == "files") && ForThisBuild(*e) &&
+            e->requiredSdk.empty() && e->requiredEvents.empty()) FilesModOn(e->id, e->dir, e->order, true);
 }
+#endif
 
 std::vector<std::string> ModsWantingGfx() {
     std::vector<std::string> ids;
@@ -1984,7 +2642,9 @@ void DispatchVehicleSample(const MmlEvent &ev) {
 
 bool Subscribed(MmlEventType type) {
     if (type == MML_EVENT_VEHICLE_PHYSICS_STEP || type == MML_EVENT_VEHICLE_CONTACT) return VehicleSubscribers(type);
+#if !defined(MML_ENGINE_PORT) || defined(_WIN64)
     if (ScopeLensOwner() && (type == MML_EVENT_RENDER_BEGIN || type == MML_EVENT_RENDER_WORLD)) return true;
+#endif
     for (const Sub &s : g_subs)
         if (s.type == type && Alive(s.mod) && !s.mod->entry->faulted) return true;
     return false;
@@ -1992,23 +2652,30 @@ bool Subscribed(MmlEventType type) {
 
 void Dispatch(const MmlEvent &ev, void (*afterDrawing)(void *), void *drawingState) {
     if (ev.type == MML_EVENT_HUMAN_HIT || ev.type == MML_EVENT_PEDESTRIAN_HIT) TransportObserveHumanHit();
+#ifndef MML_ENGINE_PORT
     CarTraceEvent(ev);
+#endif
     EventsFromDispatch(ev);   // (events.cpp: kept for agents)
     StatsEvent(ev);           // (stats.cpp: what the player did)
     std::vector<Sub> subs = g_subs;   // a handler may subscribe; a faulted mod is unloaded only at the next frame
     for (const Sub &s : subs) {
         if (s.type != ev.type || !Alive(s.mod) || s.mod->entry->faulted) continue;
+#ifndef MML_ENGINE_PORT
         CarTraceMotion before{};
         if (ev.type == MML_EVENT_MISSION_TICK) before = CarTraceBeforeMod();
+#endif
         DWORD ex;
         {
             ProfScope ps(s.mod, ProfEventSite(ev.type));
             ex = SafeEvent(s.fn, &ev, s.user);
         }
         if (afterDrawing) afterDrawing(drawingState);
+#ifndef MML_ENGINE_PORT
         if (before.tick && Alive(s.mod)) CarTraceAfterMod(before, ModIdOf(s.mod));
+#endif
         if (ex) Faulted(s.mod, ("its handler of event " + std::to_string(ev.type)).c_str(), ex);
     }
+#if !defined(MML_ENGINE_PORT) || defined(_WIN64)
     if (ev.type == MML_EVENT_RENDER_BEGIN || ev.type == MML_EVENT_RENDER_WORLD ||
         ev.type == MML_EVENT_DEVICE_RESET_BEGIN || ev.type == MML_EVENT_MISSION_CLOSE) {
         MmlMod *owner = ScopeLensOwner();
@@ -2019,6 +2686,11 @@ void Dispatch(const MmlEvent &ev, void (*afterDrawing)(void *), void *drawingSta
             if (ex) Faulted(owner, "native scope lens", ex);
         }
     }
+#endif
+#ifdef MML_COMPAT32
+    if (ev.type == MML_EVENT_MISSION_CLOSE || ev.type == MML_EVENT_ACTOR_DESTROYED)
+        for (auto &entry : g_mods) if (entry->worker) compat32::retire(entry->worker, ev);
+#endif
 }
 
 void DispatchTo(MmlMod *mod, const MmlEvent &ev) {
@@ -2049,8 +2721,18 @@ void RunPosted() {
         }
         if (ex) Faulted(p.mod, "a posted call", ex);
     }
-    for (auto &e : g_mods)
+    for (auto &e : g_mods) {
+#ifdef MML_COMPAT32
+        if (e->worker && !e->faulted && !compat32::poll(e->worker, &e->error)) {
+            e->faulted = true;
+            Log(MML_LOG_ERROR, e->id.c_str(), "Win32 mod failed: %s", e->error.c_str());
+            json data = {{"name", e->id}, {"where", "compat32"}, {"worker_pid", compat32::pid(e->worker)},
+                         {"error", e->error}, {"generation", e->generation}};
+            EventsRecord("MOD_FAULTED", data.dump(-1, ' ', false, json::error_handler_t::replace));
+        }
+#endif
         if (e->current && e->faulted) UnloadMod(e.get(), "it faulted");
+    }
     static unsigned tick = 0;
     if (!g_kept.empty() && ++tick % 30 == 0) FreeKept();
 }
@@ -2060,6 +2742,7 @@ bool ExecCommand(const std::string &method, const std::string &paramsJson, std::
     try { params = paramsJson.empty() ? json() : json::parse(paramsJson); }
     catch (const std::exception &ex) { *reply = std::string("params: ") + ex.what(); return false; }
     auto idParam = [&]() -> std::string { return params.is_object() ? params.value("id", "") : std::string(); };
+#ifndef MML_ENGINE_PORT
     bool ok;
     if (method == "input.drive_exchange") {
         if (!params.is_object() || !params.contains("car") || !params["car"].is_string()) {
@@ -2147,11 +2830,79 @@ bool ExecCommand(const std::string &method, const std::string &paramsJson, std::
     if (OrdersMethod(method, paramsJson, reply, &ok)) return ok;
     if (WatchMethod(method, paramsJson, reply, &ok)) return ok;
     if (CameraMethod(method, paramsJson, reply, &ok)) return ok;
+#else
+    if (method == "render.state") { *reply = EngineRenderState(); return true; }
+    if (EngineEffectsReady()) {
+        bool success;
+        if (EffectsMethod(method, paramsJson, reply, &success)) return success;
+    }
+    bool captured;
+    if (ScreenshotMethod(method, paramsJson, reply, &captured)) return captured;
+    if (method == "engine.state") {
+        *reply = EngineState(g_host.size, g_sdk.functions.back().c_str());
+        return true;
+    }
+    bool ok;
+    if (CrashMethod(method, paramsJson, reply, &ok)) return ok;
+    if (InputMethod(method, paramsJson, reply, &ok)) return ok;
+    if (EngineSupportsEvent(MML_EVENT_RENDER_WORLD)) {
+        if (GfxMethod(method, paramsJson, reply, &ok)) return ok;
+        if (EngineGeometryReady()) {
+            if (GeomMethod(method, paramsJson, reply, &ok)) return ok;
+            if (g_host.shader_add && ShadersMethod(method, paramsJson, reply, &ok)) return ok;
+    if (RenderDevice(9) && VbRenameMethod(method, paramsJson, reply, &ok)) return ok;
+        }
+        if (EngineFogReady() && AtmosphereMethod(method, paramsJson, reply, &ok)) return ok;
+    }
+    try {
+        if (EngineViewsReady() && ViewMethod(method, paramsJson, reply, &ok)) return ok;
+    if (EngineGameCameraReady() && GameCameraMethod(method, paramsJson, reply, &ok)) return ok;
+        if (CameraMethod(method, paramsJson, reply, &ok)) return ok;
+    } catch (const std::exception &) { *reply = "invalid camera arguments"; return false; }
+    if (SavesMethod(method, paramsJson, reply, &ok)) return ok;
+    if (StartMethod(method, paramsJson, reply, &ok)) return ok;
+    if (EngineMenusReady() && (MenusMethod(method, paramsJson, reply, &ok) ||
+                               PanelMethod(method, paramsJson, reply, &ok))) return ok;
+    if (((method == "stats.state" && g_host.stats_get) ||
+         (method == "profile.progress" && g_host.profile_progress)) &&
+        StatsMethod(method, paramsJson, reply, &ok)) return ok;
+    if (((g_host.item_define && (method == "items.define" || method == "items.state")) ||
+         (g_host.dropped_items && (method == "items.dropped" || method == "items.pickup"))) &&
+        ItemsMethod(method, paramsJson, reply, &ok)) return ok;
+    if (EngineWorldMethod(method, paramsJson, reply, &ok)) return ok;
+    if (WorldMethod(method, paramsJson, reply, &ok)) return ok;
+    if (EngineSupportsEvent(MML_EVENT_RENDER_WORLD) && DrawWorldMethod(method, paramsJson, reply, &ok)) return ok;
+    if (EngineScaleReady() && ScaleMethod(method, paramsJson, reply, &ok)) return ok;
+    if (EnginePedestriansReady() && PedestriansMethod(method, paramsJson, reply, &ok)) return ok;
+    if (EngineAnimsReady() && AnimsMethod(method, paramsJson, reply, &ok)) return ok;
+    if (EngineOrdersReady() && OrdersMethod(method, paramsJson, reply, &ok)) return ok;
+    if (EngineScriptsReady() && ScriptMethod(method, paramsJson, reply, &ok)) return ok;
+    if (EngineCarMethod(method, paramsJson, reply, &ok)) return ok;
+    if (EngineHudReady() && HudMethod(method, paramsJson, reply, &ok)) return ok;
+    if (SoundMethod(method, paramsJson, reply, &ok)) return ok;
+    if (EngineCollisionReady() && CollideMethod(method, paramsJson, reply, &ok)) return ok;
+    if (EnginePropsReady() && PropsMethod(method, paramsJson, reply, &ok)) return ok;
+    if (EngineMeshesReady() && MeshesMethod(method, paramsJson, reply, &ok)) return ok;
+#ifdef _WIN64
+    if (EngineSkinReady() && SkinMethod(method, paramsJson, reply, &ok)) return ok;
+#endif
+    if (EngineLifetimeReady() && FrameLifeMethod(method, paramsJson, reply, &ok)) return ok;
+    if (EngineLightsReady() && LightsMethod(method, paramsJson, reply, &ok)) return ok;
+    if (ModelsMethod(method, paramsJson, reply, &ok)) return ok;
+    if (InteractMethod(method, paramsJson, reply, &ok)) return ok;
+    if (HitsMethod(method, paramsJson, reply, &ok)) return ok;
+    if (FilesMethod(method, paramsJson, reply, &ok)) return ok;
+    if (DrawMethod(method, paramsJson, reply, &ok)) return ok;
+    if (ConfigMethod(method, paramsJson, reply, &ok)) return ok;
+#endif
     if (SidecarMethod(method, paramsJson, reply, &ok)) return ok;
+    if (method == "sdk.capabilities") { *reply = g_sdk.describe(); return true; }
     if (method == "mods.list") { *reply = ModsList(); return true; }
     if (method == "commands.list") { *reply = CommandsList(); return true; }
+#ifndef MML_ENGINE_PORT
     if (method == "hooks.list") { *reply = HookList(); return true; }
     if (method == "patches.list") { *reply = PatchList(); return true; }
+#endif
     if (method == "mods.rescan") {
         Scan();
         LoadEnabled();

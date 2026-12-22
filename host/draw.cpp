@@ -36,7 +36,12 @@
 #include <cstdio>
 #include <cstring>
 #include "json.hpp"
+#ifdef MML_ENGINE_PORT
+#include "mml/engine_draw.h"
+#include "../ports/services.h"
+#else
 #include "mml/game/game_build.h"
+#endif
 
 using json = nlohmann::json;
 
@@ -66,8 +71,13 @@ uint64_t g_passes;                    // 2D passes seen
 std::string g_lastFault;
 constexpr size_t kMaxItems = 4096;
 
+#ifdef MML_ENGINE_PORT
+MmlEngineDraw g_engineDraw{};
+#else
 using Draw2dFn = int(__stdcall *)(int stage, int a, int b);
 Draw2dFn g_draw2d;
+#endif
+bool g_drawAllHooked;
 
 struct Vertex { float x, y, z, rhw; uint32_t diffuse, specular; float u, v; };   // the game's 2D vertex (FVF 0x1C4)
 struct Space { float sx, sy, ox; };
@@ -77,16 +87,26 @@ struct Space { float sx, sy, ox; };
 // that lays the HUD out at the screen's aspect (mods/fusion_fix) makes them square, 600 high and wider than 800 on a
 // wide screen, and the mods' 800 would end short of the screen's right edge. The screen's width in pixels is the
 // float before the HUD's scale (G_IndicatorsClass::ResolutionChanged writes both). False before the HUD is set up.
+#ifdef MML_ENGINE_PORT
+bool ModSpace(Space *s, void **ig, void **drv, float *pixels) {
+    float scale[2], ox, width;
+    if (!g_engineDraw.surface || !g_engineDraw.surface(ig, drv, &width, &scale[0], &scale[1], &ox) ||
+        !*ig || !*drv) return false;
+    if (pixels) *pixels = width;
+#else
 bool ModSpace(const game::ExeBuild &e, Space *s) {
     const float *scale = reinterpret_cast<const float *>(e.hud + e.hudScale);
     float ox = e.hudXOffset ? *reinterpret_cast<const float *>(e.hudXOffset) : 0.0f;
     float width = scale[-2];
+#endif
     if (!(scale[0] > 0.01f && scale[0] < 100.0f && scale[1] > 0.01f && scale[1] < 100.0f && width > 2.0f * ox + 1.0f)) return false;
     *s = Space{(width - 2.0f * ox) / 800.0f, scale[1], ox};
     return true;
 }
 
-template <class F> F Vt(void *obj, int off) { return *reinterpret_cast<F *>(*reinterpret_cast<uint8_t **>(obj) + off); }
+// Byte offsets here are the original 32-bit vtable slots. Hf1 uses the same
+// slots with native-width entries, including slot 22 for DrawPrimitiveList.
+template <class F> F Vt(void *obj, int off) { return (*reinterpret_cast<F **>(obj))[off / 4]; }
 using SetTextureFn = int(__stdcall *)(void *igraph, void *texture);
 using DrawPrimitiveFn = int(__stdcall *)(void *igraph, int type, int count, const void *vertices, int format);
 using SetStateFn = int(__stdcall *)(void *self, int id, int value);
@@ -100,6 +120,12 @@ bool Off(const MmlMod *mod) { return std::find(g_off.begin(), g_off.end(), mod) 
 Vertex V(float x, float y, uint32_t argb, float u = 0.0f, float v = 0.0f) { return Vertex{x, y, 0.0f, 1.0f, argb, 0xFF000000u, u, v}; }
 
 void DrawOne(const Item &it, void *ig, const Space &s) {
+#ifdef MML_ENGINE_PORT
+    if (it.kind == kText) {
+        g_engineDraw.text(it.text, it.a * s.sx + s.ox, it.b * s.sy, it.c * s.sy, it.argb, it.align, it.font);
+        return;
+    }
+#else
     const game::ExeBuild &e = game::Exe();
     if (it.kind == kText) {
         using OutTextFn = float(__fastcall *)(uintptr_t hud, void *edx, const char *text, float x, float y, float w, float h,
@@ -108,6 +134,7 @@ void DrawOne(const Item &it, void *ig, const Space &s) {
                                                   it.argb, it.align, it.font, nullptr);
         return;
     }
+#endif
     if (it.kind == kPicture) {
         void *tex = HudPictureTexture(it.picture);
         if (!tex) return;   // (freed since it was queued)
@@ -156,11 +183,16 @@ DWORD SafeDrawOwner(const Item *items, size_t n, const MmlMod *owner, void *ig, 
 DWORD SafeDrawAll(const Item *frame, size_t nFrame, const Item *pass, size_t nPass, const Item *held, size_t nHeld, MmlMod **owners,
                   size_t nOwners, DWORD *ownerFault, unsigned *drawn) {
     __try {
+        Space s;
+#ifdef MML_ENGINE_PORT
+        void *ig = nullptr, *drv = nullptr;
+        if (!ModSpace(&s, &ig, &drv, nullptr)) return 0;
+#else
         const game::ExeBuild &e = game::Exe();
         void *ig = *reinterpret_cast<void **>(e.igraph), *drv = *reinterpret_cast<void **>(e.i3dDriver);
         if (!ig || !drv) return 0;
-        Space s;
         if (!ModSpace(e, &s)) return 0;   // the HUD is not set up yet
+#endif
         int blend = Vt<GetStateFn>(ig, 0x48)(ig, 0), func = Vt<GetStateFn>(ig, 0x48)(ig, 1);
         int state3 = Vt<GetStateFn>(drv, 0x18)(drv, 3);
         Vt<SetStateFn>(drv, 0x14)(drv, 3, 0);
@@ -219,13 +251,14 @@ void DrawQueued() {
     }
 }
 
+#ifndef MML_ENGINE_PORT
 // The 2D pass's layers: the HUD, the mods' drawing (here, once a pass), the open menu, the console.
 bool g_inPass;      // inside a stage 2 of the frame's 2D callback
 bool g_drewPass;    // the queue was drawn in this pass (after the HUD)
 using DrawAllFn = int(__fastcall *)(void *hud, void *edx);
 DrawAllFn g_drawAll;
-bool g_drawAllHooked;
 int __fastcall DrawAllHook(void *hud, void *edx) {
+    HudPrepare();
     const int r = HudGameHidden() ? 0 : g_drawAll(hud, edx);   // (hud.cpp hud_game: the game's HUD hidden)
     if (g_inPass && !g_drewPass) {
         g_drewPass = true;
@@ -246,6 +279,7 @@ int __stdcall Draw2dHook(int stage, int a, int b) {
     RenderStage(stage);   // (render.cpp: stage 1, the 3D world drawn: MML_EVENT_RENDER_WORLD)
     return r;
 }
+#endif
 
 bool Queue(std::vector<Item> *to, const Item &it) {
     if (to->size() >= kMaxItems) return false;
@@ -324,12 +358,19 @@ Item ShapeItem(MmlMod *mod, int kind, float a, float b, float c, float d, uint32
 
 float SafeTextWidth(int font, float size, const char *text) {
     __try {
+#ifdef MML_ENGINE_PORT
+        Space s;
+        void *ig = nullptr, *drv = nullptr;
+        if (!ModSpace(&s, &ig, &drv, nullptr)) return 0.0f;
+        return g_engineDraw.width(text, size * s.sy, font) / s.sx;
+#else
         const game::ExeBuild &e = game::Exe();
         using TextSizeFn = float(__fastcall *)(uintptr_t hud, void *edx, const char *text, float size, int font, const char *end);
         Space s;
         if (!ModSpace(e, &s)) return 0.0f;
         float factor = *reinterpret_cast<const float *>(e.hud + e.hudFonts + font * e.hudFontSize + 8);
         return reinterpret_cast<TextSizeFn>(e.hudTextSize)(e.hud, nullptr, text, size * s.sy * factor, font, nullptr) / s.sx;
+#endif
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0.0f; }
 }
 
@@ -348,6 +389,25 @@ uint32_t Colour(const json &p, const char *key) {
 
 } // namespace
 
+#ifdef MML_ENGINE_PORT
+bool EngineDrawBind(const MmlEngineDraw *draw) {
+    if (g_hooked || !draw || draw->size != sizeof *draw || !draw->surface || !draw->text ||
+        !draw->width || !draw->language) return false;
+    g_engineDraw = *draw;
+    g_hooked = g_drawAllHooked = true;
+    return true;
+}
+std::string GameAnsi(const std::string &s) { return ForFont(s.c_str()); }
+bool EngineDrawReady() { return g_hooked; }
+void EngineDrawPass() { DrawQueued(); }
+unsigned EngineDrawLanguage() { return g_engineDraw.language ? g_engineDraw.language() : 0; }
+unsigned GameCodePage() {
+    unsigned lang = EngineDrawLanguage() | 0x2020u;
+    auto is = [&](const char *s) { return (lang & 0xffffu) == unsigned(s[0] | (s[1] << 8)); };
+    if (is("cz") || is("cs") || is("pl") || is("hu") || is("sk")) return 1250;
+    return is("ru") ? 1251 : 1252;
+}
+#else
 void DrawInit() {
     if (!game::g_exe || !game::Exe().draw2d) return;
     std::string err;
@@ -357,6 +417,7 @@ void DrawInit() {
     g_drawAllHooked = HookAdd(nullptr, game::Exe().hudDrawAll, reinterpret_cast<void *>(&DrawAllHook), reinterpret_cast<void **>(&g_drawAll), &err);
     if (!g_drawAllHooked) HWARN("draw: cannot hook the HUD's DrawAll (the mods' drawing goes over the menus): %s", err.c_str());
 }
+#endif
 
 void DrawFrame() {
     g_queuedLast = static_cast<unsigned>(g_frame.size());
@@ -414,10 +475,17 @@ void DrawPassQuad(MmlMod *owner, const float xy[8], uint32_t argb) {
 // area, the middle screen where the game adds an x offset: ModSpace); false before the HUD is set up.
 bool DrawUnitsFromScreen(float x, float y, float *ux, float *uy) {
     __try {
+#ifdef MML_ENGINE_PORT
+        Space s;
+        void *ig = nullptr, *drv = nullptr;
+        float width;
+        if (!ModSpace(&s, &ig, &drv, &width)) return false;
+#else
         const game::ExeBuild &e = game::Exe();
         Space s;
         if (!ModSpace(e, &s)) return false;
         float width = reinterpret_cast<const float *>(e.hud + e.hudScale)[-2];   // (the screen's pixels)
+#endif
         *ux = (x / 800.0f * width - s.ox) / s.sx;
         *uy = y;
         return true;
@@ -431,6 +499,10 @@ void DrawRemove(MmlMod *mod) {
 bool DrawMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok) {
     if (method.compare(0, 5, "draw.")) return false;
     *ok = false;
+#ifdef MML_ENGINE_PORT
+    if (!g_hooked && method != "draw.state") { *reply = "no draw bindings in this engine"; return true; }
+    if (method == "draw.picture" && !EngineHudReady()) { *reply = "no picture service in this engine"; return true; }
+#endif
     json p;
     try { p = json::parse(paramsJson.empty() || paramsJson == "null" ? "{}" : paramsJson); } catch (...) {}
     if (!p.is_object()) p = json::object();
@@ -479,7 +551,9 @@ bool DrawMethod(const std::string &method, const std::string &paramsJson, std::s
             it = PictureItem(nullptr, pic, p.value("x", 0.0f), p.value("y", 0.0f), p.value("w", static_cast<float>(pw)), p.value("h", static_cast<float>(ph)),
                              p.value("angle", 0.0f), Colour(p, "color"), uv);
         } else {
-            *reply = "unknown method '" + method + "' (draw.text, draw.rect, draw.line, draw.picture, draw.clear, draw.state)";
+            *reply = "unknown method '" + method + "' (draw.text, draw.rect, draw.line, "
+                     "draw.picture, "
+                     "draw.clear, draw.state)";
             return true;
         }
         it.until = GetTickCount() + static_cast<DWORD>(ms);

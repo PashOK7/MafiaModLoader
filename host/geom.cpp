@@ -26,14 +26,30 @@
 #include <vector>
 #include <wrl/client.h>
 #include "json.hpp"
+#ifdef MML_ENGINE_PORT
+#include "../ports/scene.h"
+#include "../ports/services.h"
+#ifdef _WIN64
+#include "../ports/hf1_sources.h"
+#include "../ports/hf1_skin.h"
+#endif
+#include "mml/engine_surface.h"
+#include "mml/engine_geometry.h"
+#else
 #include "mml/game/game_build.h"
 #include "mml/game/game.h"
+#endif
 
 using json = nlohmann::json;
 
 namespace host {
 namespace {
 
+#ifdef MML_ENGINE_PORT
+// Populated by the checked native binding before accepting any rule.
+unsigned kEntryGroup, kGroupMaterial, kGroupFaces, kMaterialFlags;
+unsigned kMaterialTexture, kTextureName, kVisualType;
+#else
 // The layouts (the same in 1.2 and 1.0: game_build.h fgRender*).
 constexpr int kEntryVisual = 0x00, kEntryGroup = 0x10;
 constexpr int kGroupMaterial = 0x04, kGroupFaces = 0x08;
@@ -41,6 +57,7 @@ constexpr int kMaterialFlags = 0x08, kMaterialTexture = 0x0C;
 constexpr int kTextureName = 0x1C;
 constexpr int kVisualType = 0x1D4;
 constexpr int kFrameName = 0x100;   // (game.h: an I3D_frame's name, a visual's too)
+#endif
 constexpr int kVtDrawIndexedPrimitive = 82;   // IDirect3DDevice9's
 constexpr size_t kMaxRules = 64;
 
@@ -272,7 +289,11 @@ uint64_t FrameMatchOf(const void *visual) {
     auto it = g_frameMatch.find(visual);
     if (it != g_frameMatch.end()) return it->second;
     uint64_t m = 0;
+#ifdef MML_ENGINE_PORT
+    const char *name = engine::world.name(const_cast<void *>(visual));
+#else
     const char *name = At<const char *>(visual, kFrameName);
+#endif
     if (name && *name)
         for (size_t i = 0; i < g_rules.size() && i < kMaxRules; i++)
             if (g_rules[i].byFrame && Glob<128, true>(g_rules[i].pattern.c_str(), name)) m |= 1ull << i;
@@ -327,15 +348,19 @@ bool ReadDraw(IDirect3DDevice9 *d, D3DPRIMITIVETYPE type, INT base, UINT start, 
 }
 
 bool DrawBackdrop() {
+#ifdef MML_ENGINE_PORT
+    return ViewBackdropNow();
+#else
     if(!game::g_ls3d)return false;const auto &l=game::Ls3d();
     const auto *camera=*reinterpret_cast<const uint8_t *const *>(g_drawLs3dBase+l.currentCamera);
     // Native Render selects this backdrop matrix pointer in both builds; numerical equality at origin is ambiguous.
     return camera&&*reinterpret_cast<const void *const *>(g_drawLs3dBase+l.viewProj)==camera+0x324;
+#endif
 }
 struct ObserverCall { DrawObserver observer;const MmlSceneDraw *draw; };
 void CallObserver(void *p){auto &call=*static_cast<ObserverCall *>(p);call.observer.fn(call.draw,call.observer.user);}
 void ObserveDraw(IDirect3DDevice9 *device,D3DPRIMITIVETYPE type,INT base,UINT minimum,UINT vertices,UINT start,UINT primitives){
-    if(g_activeDraw||g_drawObservers.empty()||!g_drawSource||ShadowViewNow()||(!g_inFrame&&!ViewDrawingNow()))return;
+    if(g_activeDraw||g_drawObservers.empty()||!g_drawSource||ShadowViewNow()||(!g_inFrame&&!g_collectOwner&&!ViewDrawingNow()))return;
     SourceTimer timer(&SourceTimingRow::observe);
     if(g_sourceTiming&&g_sourceTimingRow>=0)g_sourceTimings[g_sourceTimingRow].draws++;
     const D3dMirror *mirror=MirrorOf(device);if(!mirror)return;
@@ -345,9 +370,15 @@ void ObserveDraw(IDirect3DDevice9 *device,D3DPRIMITIVETYPE type,INT base,UINT mi
     draw.primitive_type=type;draw.primitive_count=primitives;draw.base_vertex=base;draw.min_vertex=minimum;draw.vertex_count=vertices;draw.start_index=start;
     memcpy(draw.world,&mirror->world,sizeof draw.world);
     if(DrawBackdrop())draw.flags|=MML_SCENE_DRAW_BACKDROP;
+#ifdef MML_ENGINE_PORT
+    if (ShadersWanted() || mirror->vs || mirror->ps) draw.flags |= MML_SCENE_DRAW_SHADER_RULES;
+#else
     if(ShadersWanted()||mirror->vs)draw.flags|=MML_SCENE_DRAW_SHADER_RULES;
+#endif
     if(mirror->rs[D3DRS_LIGHTING])draw.flags|=MML_SCENE_DRAW_FIXED_LIGHTING;
+#if !defined(MML_ENGINE_PORT) || defined(_WIN64)
     SkinGpuDraw skin{};if(SkinGpuFor(device,draw.visual,base,&skin))draw.flags|=MML_SCENE_DRAW_GPU_SKIN;
+#endif
     draw.alpha_test=mirror->rs[D3DRS_ALPHATESTENABLE];draw.alpha_reference=mirror->rs[D3DRS_ALPHAREF];draw.alpha_function=mirror->rs[D3DRS_ALPHAFUNC];
     draw.cull=mirror->rs[D3DRS_CULLMODE];draw.blend=mirror->rs[D3DRS_ALPHABLENDENABLE];draw.source_blend=mirror->rs[D3DRS_SRCBLEND];draw.destination_blend=mirror->rs[D3DRS_DESTBLEND];
     draw.texture_factor=mirror->rs[D3DRS_TEXTUREFACTOR];draw.stage_stride=sizeof(MmlSceneTextureStage);
@@ -384,9 +415,11 @@ void ObserveDraw(IDirect3DDevice9 *device,D3DPRIMITIVETYPE type,INT base,UINT mi
     }
 }
 HRESULT DrawOn(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, INT base, UINT minIndex, UINT verts, UINT start, UINT n) {
-    HRESULT hr;
+
     ObserveDraw(d,t,base,minIndex,verts,start,n);
     if(g_collectOwner)return D3D_OK; // source collection never writes color/depth/motion or invokes shader rules
+    HRESULT hr;
+#if !defined(MML_ENGINE_PORT) || defined(_WIN64)
     if (TexturePrefetchWanted() && g_inFrame && !ViewDrawingNow() && !ShadowViewNow() &&
         (g_drawSource || TextureAuditWanted())) {
         if (const auto *mirror = MirrorOf(d)) {
@@ -398,7 +431,10 @@ HRESULT DrawOn(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, INT base, UINT minIndex,
             TexturePrefetchObserve(g_drawSource ? g_drawSource->visual : nullptr, mirror->tex, stages);
         }
     }
+#endif
+#ifndef MML_ENGINE_PORT
     BatchDip(d, t, base, minIndex, verts, start, n);   // (batch.cpp: a capture's draw read; the batches before a blended one)
+#endif
     if (ShadersDraw(d, t, base, minIndex, verts, start, n, reinterpret_cast<void *>(oDip), &hr)) return hr;   // (shaders.cpp)
     MirrorGiveBack(d);   // (a draw no rule takes: the game's shaders, if a rule's were lent)
     return oDip(d, t, base, minIndex, verts, start, n);
@@ -406,7 +442,9 @@ HRESULT DrawOn(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, INT base, UINT minIndex,
 
 HRESULT STDMETHODCALLTYPE hkDip(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, INT base, UINT minIndex, UINT verts, UINT start, UINT n) {
     if(g_collectOwner)return DrawOn(d,t,base,minIndex,verts,start,n);
+#ifndef MML_ENGINE_PORT
     if (BatchDrawing()) return oDip(d, t, base, minIndex, verts, start, n);   // (batch.cpp's own: no group's)
+#endif
     Now *now = g_now;
     if (!now) {
         HRESULT hr = DrawOn(d, t, base, minIndex, verts, start, n);
@@ -451,6 +489,7 @@ bool EnsureDip() {
 // returns). Sets g_now when a capture wants it (the caller draws it through LS3D with the capture listening).
 bool Decide(void *visual, uint8_t *entry, Now *now) {
     const uint8_t *group = At<uint8_t *>(entry, kEntryGroup);
+    if (!group) return false;
     const void *mat = group ? At<void *>(group, kGroupMaterial) : nullptr;
     const void *tex = mat ? At<void *>(mat, kMaterialTexture) : nullptr;
     if (!tex && !g_frameRules) return false;
@@ -508,6 +547,29 @@ DWORD SafeDecide(void *visual, uint8_t *entry, Now *now, bool *hide) {
 unsigned g_faults;
 // The group drawn through LS3D, the mods' shaders told which it is (shaders.cpp), and the motion vectors (motion.cpp):
 // kind 1 an object (objects, morphs, single meshes), 2 a lightmapped object, 3 a billboard.
+#ifdef MML_ENGINE_PORT
+Now engineCapture{};
+DrawSource engineSource{};
+bool EnsureHooks() {
+    g_hookTried = true;
+    if (!EngineGeometryReady()) {
+        g_hookWhy = "no native face group layout";
+        return false;
+    }
+    const auto &layout = EngineGroups();
+    const auto &mesh = *engine::world.geometry;
+    kEntryGroup = layout.entryGroup;
+    kGroupMaterial = mesh.groupMat;
+    kGroupFaces = mesh.groupFaces;
+    kMaterialFlags = mesh.materialFlags;
+    kMaterialTexture = layout.materialTexture;
+    kTextureName = layout.textureName;
+    kVisualType = mesh.visualType;
+    g_hooked = true;
+    g_hookWhy.clear();
+    return true;
+}
+#else
 template <RenderFgFn *orig, int kind>
 void DrawGroup(void *visual, void *edx, uint8_t *entry) {
     const bool shaders = !g_collectOwner&&ShadersWanted(), motion = !g_collectOwner&&MotionWanted();
@@ -590,6 +652,7 @@ bool EnsureHooks() {
     HLOG("geom: the face groups' m_RenderFGroup hooked (objects, lit objects, billboards, shadows)");
     return true;
 }
+#endif
 
 std::string FourCC(uint32_t t) {
     std::string s;
@@ -838,11 +901,68 @@ bool SafeCopySceneGeometry(const MmlSceneDraw &draw){
 
 } // namespace
 
+#ifdef MML_ENGINE_PORT
+// The native adapters already bracket each m_RenderFGroup. Share the
+// retail matching, capture and actual draw observation inside that scope.
+int EngineGeometryBegin(int kind, void *visual, unsigned char *entry) {
+    if (!g_hooked || !g_frameOpen || (!g_inFrame && !ViewDrawingNow() && !ShadowViewNow())) return 0;
+    if (!g_rules.empty() || g_surveyWanted || !g_captures.empty()) {
+        bool hide = false;
+        engineCapture.caps.clear();
+        if (SafeDecide(visual, entry, &engineCapture, &hide)) ++g_faults;
+        if (hide) return MML_GROUP_SKIP;
+        if (!engineCapture.caps.empty()) g_now = &engineCapture;
+    }
+    bool observe = !g_drawObservers.empty();
+#ifdef _WIN64
+    observe |= g_inFrame && TexturePrefetchWanted();
+#endif
+    if (observe) {
+        engineSource = {visual, At<const void *>(entry, kEntryGroup), static_cast<unsigned>(kind), 0};
+        g_drawSource = &engineSource;
+    }
+    if (ShadersWanted()) {
+        ShadersGroupBegin(kind, visual, entry, g_inFrame && !ViewDrawingNow() && !ShadowViewNow() ? MML_GEOM_FRAME : MML_GEOM_VIEWS);
+        return MML_GROUP_OBSERVE;
+    }
+    return g_now || g_drawSource ? MML_GROUP_OBSERVE : 0;
+}
+void EngineGeometryEnd() {
+    ShadersGroupEnd();
+    g_drawSource = nullptr;
+    g_now = nullptr;
+}
+#endif
+
 bool SceneDrawsWanted(){return !g_drawObservers.empty();}
 bool SceneCollecting(){return g_collectOwner!=nullptr&&GetCurrentThreadId()==MainThread();}
 void SceneCollectStage(bool on){g_collectStage=on;}
 
 namespace {
+#if !defined(MML_ENGINE_PORT) || defined(_WIN64)
+#ifdef MML_ENGINE_PORT
+namespace src {
+constexpr int frameParent = 0x140, frameFlags = 0xbc, frameType = 0x130, mesh = 0x228;
+constexpr int firstSector = 0x278, secondSector = 0x288;
+constexpr int sector = 0x18, entries = 0x28, capacity = 0x30, used = 0x34, stride = 0x38;
+}
+using BoundUpdate = decltype(&ReadNativeVisualBounds);
+bool SafeBounds(void *visual, BoundUpdate update, float lo[3], float hi[3]) {
+    return update(visual, lo, hi);
+}
+bool SafeChildren(void *frame, std::vector<void *> *children) {
+    for (void *f = At<void *>(frame, 0x148); f; f = At<void *>(f, 0x158)) {
+        if (At<void *>(f, src::frameParent) != frame || children->size() >= 200000) return false;
+        children->push_back(f);
+    }
+    return true;
+}
+#else
+namespace src {
+constexpr int frameParent = game::kFrameParent, frameFlags = game::kFrameFlags, frameType = game::kFrameType, mesh = 0x1e0;
+constexpr int firstSector = 0x210, secondSector = 0x218;
+constexpr int sector = 0x14, entries = 0x1c, capacity = 0x20, used = 0x24, stride = 0x20;
+}
 using BoundUpdate=void(__stdcall *)(void *);
 BoundUpdate NativeBoundUpdate(HMODULE ls3d) {
     return ls3d ? reinterpret_cast<BoundUpdate>(GetProcAddress(ls3d,"?UpdateWBoundProc@I3D_visual@@AAGXXZ")) : nullptr;
@@ -861,6 +981,7 @@ bool SafeBounds(void *visual,BoundUpdate update,float lo[3],float hi[3]){
         return true;
     }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
+#endif
 bool SourceHidden(void *visual,uint8_t *entry){
     if((g_frameRules&g_mainRules) && (FrameMatchOf(visual)&g_mainRules))return true;
     if(!(g_textureRules&g_mainRules))return false;
@@ -869,6 +990,13 @@ bool SourceHidden(void *visual,uint8_t *entry){
     const void *texture=material?At<const void *>(material,kMaterialTexture):nullptr;
     return (MatchOf(texture)&g_mainRules)!=0;
 }
+#ifdef MML_ENGINE_PORT
+void PrepareSource(void *visual) {
+    using Add = void (*)(void *);
+    (*reinterpret_cast<Add **>(visual))[26](visual);
+}
+void PublishSourcePools() { hf1::sources::publish(); }
+#else
 void PrepareSource(void *visual){
     using Add=void(__fastcall *)(void *,void *);
     auto *vtable=*reinterpret_cast<Add **>(visual);
@@ -883,18 +1011,26 @@ void PublishSourcePools(){
 bool SafePublishSourcePools(){
     __try{PublishSourcePools();return true;}__except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
+#endif
 bool ReplaySource(void *visual,unsigned kind,uint8_t *helper,int first,int end){
     bool eligible=false;
     DrawSource *previous=g_drawSource;
     __try{
-        auto *entries=At<uint8_t *>(helper,0x1C);
+        auto *entries=At<uint8_t *>(helper,src::entries);
         for(int i=first;i<end;i++){
-            uint8_t *entry=entries+i*32;
+            uint8_t *entry=entries+i*src::stride;
             if(SourceHidden(visual,entry))continue;
             eligible=true;
+#ifdef MML_ENGINE_PORT
+            DrawSource source{visual, At<const void *>(entry, kEntryGroup), kind, 0};
+            g_drawSource = &source;
+            hf1::sources::draw(kind, visual, entry);
+            g_drawSource = previous;
+#else
             if(kind==3)DrawGroup<&oBillboard,3>(visual,nullptr,entry);
             else if(kind==2)DrawGroup<&oLit,2>(visual,nullptr,entry);
             else DrawGroup<&oObject,1>(visual,nullptr,entry);
+#endif
         }
     }__finally{g_drawSource=previous;}
     return eligible;
@@ -903,12 +1039,15 @@ bool SafePrepareSource(void *visual,unsigned kind,uint8_t *helper,int first,bool
     __try{
         PrepareSource(visual);
         PublishSourcePools();
-        const int end=At<int>(helper,0x24);
-        if(end<first||end>first+100000)return false;
+        const int end=At<int>(helper,src::used);
+        if(end<first||end>first+100000||end>At<int>(helper,src::capacity))return false;
         *eligible=ReplaySource(visual,kind,helper,first,end);
         return true;
     }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
+#ifdef MML_ENGINE_PORT
+using SourceNativeState = hf1::sources::Transaction;
+#else
 struct SourceNativeState {
     uint8_t *helper;uint8_t prefix[0x1C];int used,opaque,transparent;
     uintptr_t properties[19];DWORD cached[19];
@@ -947,6 +1086,7 @@ struct SourceNativeState {
     }
     ~SourceNativeState(){Finish();}
 };
+#endif
 bool Overlap(const float *lo,const float *hi,const float *a,const float *b){
     for(unsigned axis=0;axis<3;axis++)if(hi[axis]<a[axis]||lo[axis]>b[axis])return false;return true;
 }
@@ -961,17 +1101,38 @@ struct SourceDisk {
 void MissingBox(std::vector<MmlSceneMissing> &missing,const void *visual,const float *lo,const float *hi,unsigned reason){
     MmlSceneMissing box{};box.visual=visual;memcpy(box.lo,lo,12);memcpy(box.hi,hi,12);box.reason=reason;missing.push_back(box);
 }
+#endif
 bool BillboardMetadata(const void *visual,MmlSceneBillboard *out){
     __try{
+#ifdef MML_ENGINE_PORT
+        const auto &layout = EngineGroups();
+        const unsigned flags = At<uint32_t>(visual, engine::world.geometry->objectFlags);
+        if (At<uint32_t>(visual, kVisualType) != 0x44524242u || (flags & 0x40u)) return false;
+        const void *source = flags & 0x10000u ? At<const void *>(visual, layout.visualData) : visual;
+        if (!source || At<uint32_t>(source, kVisualType) != 0x44524242u) return false;
+        out->axis = At<uint32_t>(source, layout.billboardAxis);
+        out->mode = At<uint32_t>(source, layout.billboardMode);
+#else
         if(At<uint32_t>(visual,kVisualType)!=0x44524242u||(At<uint32_t>(visual,0x1D8)&0x40u))return false;
         const void *source=visual;if(At<uint32_t>(visual,0x1D8)&0x10000u)source=At<const void *>(visual,8);
         if(!source||At<uint32_t>(source,kVisualType)!=0x44524242u)return false;
         out->axis=At<uint32_t>(source,0x21C);
         out->mode=!strcmp(game::Ls3dName(),"1.0")?At<uint8_t>(source,0x220):At<uint32_t>(source,0x220);
+#endif
         if(!((out->axis==2&&out->mode==0)||(out->axis==1&&out->mode==1)))return false;
+#ifdef MML_ENGINE_PORT
+        const float *matrix = engine::world.matrix(const_cast<void *>(visual));
+        if (!matrix) return false;
+        memcpy(out->world, matrix, sizeof out->world);
+        return true;
+#else
         memcpy(out->world,static_cast<const uint8_t *>(visual)+0x10,64);return true;
+#endif
     }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
+#if defined(MML_ENGINE_PORT) && !defined(_WIN64)
+} // namespace
+#else
 struct CollectionScratch {
     std::vector<void *> stack, children, visited;
     size_t count = 0;
@@ -1018,12 +1179,12 @@ struct SourcePreparationBatch {
 
     bool Queue(SourceNativeState &native,void *visual,void *sector,unsigned kind,unsigned type,const float *lo,const float *hi){
         auto *helper=native.helper;
-        const int first=At<int>(helper,0x24);
+        const int first=At<int>(helper,src::used);
         native.poolWritesPending=true;
-        At<void *>(helper,0x14)=sector;
+        At<void *>(helper,src::sector)=sector;
         PrepareSource(visual);
-        const int end=At<int>(helper,0x24);
-        if(end<first||end>200000||static_cast<unsigned>(end)>At<unsigned>(helper,0x20))return false;
+        const int end=At<int>(helper,src::used);
+        if(end<first||end>200000||static_cast<unsigned>(end)>At<unsigned>(helper,src::capacity))return false;
         auto &row=rows[count++];
         row={visual,sector,kind,type,first,end,{lo[0],lo[1],lo[2]},{hi[0],hi[1],hi[2]}};
         return true;
@@ -1036,7 +1197,7 @@ struct SourcePreparationBatch {
         for(size_t i=0;i<count;i++){
             if(!ModAlive(g_collectOwner))return false;
             const auto &row=rows[i];
-            At<void *>(native.helper,0x14)=row.sector;
+            At<void *>(native.helper,src::sector)=row.sector;
             if(g_sourceTiming)g_sourceTimingRow=SourceTypeRow(row.type);
             const unsigned before=g_collectDraws;
             if(ReplaySource(row.visual,row.kind,native.helper,row.first,row.end)&&g_collectDraws==before)
@@ -1050,32 +1211,37 @@ struct SourcePreparationBatch {
 };
 
 bool CollectSources(MmlMod *mod,const float *lo,const float *hi,MmlSceneCollection &result,SourceNativeState &kept,CollectionScratch &scratch,BoundUpdate update){
+    auto *helper=kept.helper;
+#ifdef MML_ENGINE_PORT
+    void *scene=*hf1::sources::bound.scene;
+    if(!scene)return false;
+#else
     const auto &l=game::Ls3d();void *scene=*reinterpret_cast<void **>(g_drawLs3dBase+l.renderScene);if(!scene)return false;
-    auto *helper=reinterpret_cast<uint8_t *>(g_drawLs3dBase+l.addFgCamera);
-    if(At<int>(helper,0x24)<0||At<int>(helper,0x24)>200000)return false;
-    const bool useDisk=(g_collectFlags&MML_SCENE_COLLECT_XZ_DISK)!=0;
     const bool batchPrepare=game::g_ls3d==&game::kLs3d10;
+#endif
+    if(At<int>(helper,src::used)<0||At<int>(helper,src::used)>200000)return false;
+    const bool useDisk=(g_collectFlags&MML_SCENE_COLLECT_XZ_DISK)!=0;
     // Round the culling boundary out, never toward the declared query domain.
     const double radius=(std::max)(double(hi[0])-lo[0],double(hi[2])-lo[2])*.5+.125;
     const SourceDisk disk{(double(hi[0])+lo[0])*.5,(double(hi[2])+lo[2])*.5,radius*radius};
     g_collectOwner=mod;g_collectDraws=0;g_sourceFailureLog=0;auto &missing=g_missingSources[mod];missing.clear();
     SourcePreparationBatch batch;
     auto &stack=scratch.stack;auto &children=scratch.children;
-    // Native world sectors only. Backdrop (+214) and first-person near sector (+21C) are not world reflectors.
-    for(unsigned offset:{0x210u,0x218u})if(void *root=At<void *>(scene,offset))stack.push_back(root);
+    // Only the two world sectors. Exclude backdrop and first-person geometry.
+    for(int offset:{src::firstSector,src::secondSector})if(void *root=At<void *>(scene,offset))stack.push_back(root);
     while(!stack.empty()){
         void *frame=stack.back();stack.pop_back();if(!frame)return false;
         if(!scratch.Visit(frame))continue;
         if(scratch.count>200000||!ModAlive(mod))return false;
         result.visited++;
-        if(!(At<uint32_t>(frame,game::kFrameFlags)&1u))continue;
+        if(!(At<uint32_t>(frame,src::frameFlags)&1u))continue;
         children.clear();if(!SafeChildren(frame,&children))return false;stack.insert(stack.end(),children.begin(),children.end());
-        if(At<uint32_t>(frame,game::kFrameType)!=1)continue;
+        if(At<uint32_t>(frame,src::frameType)!=1)continue;
         const unsigned type=At<uint32_t>(frame,kVisualType);
         // SMMR (people with morphed faces) inherits the singlemesh preparation/posed-buffer path too.
         unsigned kind=type==0x50414D4Cu?2:(type==0x5F4A424Fu||type==0x4850524Du||type==0x4D474E53u||type==0x524D4D53u?1:0);
         const bool billboard=type==0x44524242u;if(!kind&&!billboard)continue;
-        if(kind&&!At<void *>(frame,0x1E0))continue;
+        if(kind&&!At<void *>(frame,src::mesh))continue;
         float a[3],b[3];if(!SafeBounds(frame,update,a,b)){MissingBox(missing,frame,lo,hi,MML_SCENE_MISSING_PREPARE);continue;}
         bool valid=true;for(unsigned axis=0;axis<3;axis++)valid=valid&&std::isfinite(a[axis])&&std::isfinite(b[axis])&&a[axis]<=b[axis];
         if(!valid){MissingBox(missing,frame,lo,hi,MML_SCENE_MISSING_PREPARE);continue;}
@@ -1088,13 +1254,19 @@ bool CollectSources(MmlMod *mod,const float *lo,const float *hi,MmlSceneCollecti
             }kind=3;
         }
         void *sector=nullptr;unsigned ancestors=0;
-        for(void *parent=At<void *>(frame,game::kFrameParent);parent;parent=At<void *>(parent,game::kFrameParent)){
+        for(void *parent=At<void *>(frame,src::frameParent);parent;parent=At<void *>(parent,src::frameParent)){
             if(++ancestors>256)return false;
-            if(At<unsigned>(parent,game::kFrameType)==5){sector=parent;break;}
+            if(At<unsigned>(parent,src::frameType)==5){sector=parent;break;}
         }
-        if(!sector)sector=At<void *>(scene,0x210);
+        if(!sector)sector=At<void *>(scene,src::firstSector);
+#ifdef MML_ENGINE_PORT
+        // Hf1 uses the same unlock boundary for a run of rigid groups.
+        const bool rigid=type==0x5F4A424Fu||type==0x50414D4Cu;
+#else
         const uintptr_t add=type==0x5F4A424Fu?l.addObject:type==0x50414D4Cu?l.addLitObject:0;
-        if(batchPrepare&&add&&At<const uintptr_t *>(frame,0)[0x68/4]==g_drawLs3dBase+add){
+        const bool rigid=batchPrepare&&add&&At<const uintptr_t *>(frame,0)[0x68/4]==g_drawLs3dBase+add;
+#endif
+        if(rigid){
             if(g_sourceTiming){g_sourceTimingRow=SourceTypeRow(type);g_sourceTimings[g_sourceTimingRow].selected++;}
             {
                 SourceTimer timer(&SourceTimingRow::prepare);
@@ -1105,13 +1277,20 @@ bool CollectSources(MmlMod *mod,const float *lo,const float *hi,MmlSceneCollecti
             continue;
         }
         if(!batch.Replay(kept,missing))return false;
-        At<void *>(helper,0x14)=sector;
+        At<void *>(helper,src::sector)=sector;
         const unsigned before=g_collectDraws;
         bool eligible=false,prepared=false;
         if(g_sourceTiming){g_sourceTimingRow=SourceTypeRow(type);g_sourceTimings[g_sourceTimingRow].selected++;}
         {
             SourceTimer timer(&SourceTimingRow::prepare);
+#ifdef MML_ENGINE_PORT
+            const bool skinned=type==0x4D474E53u||type==0x524D4D53u;
+            if(skinned) EngineSkinSource(frame);
+#endif
             prepared=SafePrepareSource(frame,kind,helper,kept.used,&eligible);
+#ifdef MML_ENGINE_PORT
+            if(skinned) EngineSkinSource(frame);
+#endif
         }
         g_sourceTimingRow=-1;kept.ResetQueue();
         // A geom_hide rule intentionally removes a reflector; it must not become an enormous unknown water box.
@@ -1120,6 +1299,16 @@ bool CollectSources(MmlMod *mod,const float *lo,const float *hi,MmlSceneCollecti
     if(!batch.Replay(kept,missing))return false;
     // Streaming gaps remain conservative missing geometry, including behind the eye. Blocks store an enclosing
     // XZ circle; use the request's full Y range rather than inventing an unloaded building height.
+#ifdef MML_ENGINE_PORT
+    std::vector<TextureCityBlock> blocks;
+    TextureCityBlocks(blocks);
+    for(const auto &block:blocks)if(!block.active){
+        const float x=block.x,z=block.z,r=block.radius;
+        if(!std::isfinite(x)||!std::isfinite(z)||!std::isfinite(r)||r<0)return false;
+        float a[3]={x-r,lo[1],z-r},b[3]={x+r,hi[1],z+r};
+        if(Overlap(lo,hi,a,b))MissingBox(missing,nullptr,a,b,MML_SCENE_MISSING_STREAM);
+    }
+#else
     const uintptr_t cache=game::Exe().cityCache;
     if(cache&&At<uint8_t>(reinterpret_cast<void *>(cache),0x24)){
         const auto *begin=At<const uint8_t *>(reinterpret_cast<void *>(cache),4),*end=At<const uint8_t *>(reinterpret_cast<void *>(cache),8);
@@ -1131,6 +1320,7 @@ bool CollectSources(MmlMod *mod,const float *lo,const float *hi,MmlSceneCollecti
             if(Overlap(lo,hi,a,b))MissingBox(missing,nullptr,a,b,MML_SCENE_MISSING_STREAM);
         }
     }
+#endif
     if(g_sourceTiming)g_sourceTimingCollections++;
     result.frame=Frames();result.draws=g_collectDraws;result.missing_count=static_cast<uint32_t>(missing.size());result.missing=missing.data();return true;
 }
@@ -1138,18 +1328,24 @@ bool SafeCollectSources(MmlMod *mod,const float *lo,const float *hi,MmlSceneColl
     __try{return CollectSources(mod,lo,hi,*result,*kept,*scratch,update);}__except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 }
+#ifndef MML_ENGINE_PORT
 bool ReadNativeVisualBounds(void *visual, float lo[3], float hi[3]) {
     return SafeBounds(visual, nullptr, lo, hi);
 }
+#endif
 bool SceneDrawCollect(MmlMod *mod,const float lo[3],const float hi[3],MmlSceneCollection *out,uint32_t flags){
     if(flags&~(MML_SCENE_COLLECT_BILLBOARDS|MML_SCENE_COLLECT_XZ_DISK))return false;
     if(GetCurrentThreadId()!=MainThread())return false;
-    if(!lo||!hi||!out||out->size<sizeof(MmlSceneCollection)||!g_collectStage||!g_inFrame||g_collectOwner||g_activeDraw||ViewDrawingNow()||ShadowViewNow())return false;
+    if(!lo||!hi||!out||out->size<sizeof(MmlSceneCollection)||!g_collectStage||!g_frameOpen||g_collectOwner||g_activeDraw||ViewDrawingNow()||ShadowViewNow())return false;
     if(std::none_of(g_drawObservers.begin(),g_drawObservers.end(),[&](const DrawObserver &o){return o.mod==mod;}))return false;
     for(unsigned axis=0;axis<3;axis++)if(!std::isfinite(lo[axis])||!std::isfinite(hi[axis])||lo[axis]>hi[axis]||hi[axis]-lo[axis]>20000)return false;
+#ifdef MML_ENGINE_PORT
+    if(!EnsureHooks()||!EnsureDip()||!hf1::sources::canCollect())return false;
+#else
     const auto &ls=game::Ls3d();
     if(!ls.sourceVbUnlock||!ls.sourceVbManager||!ls.sourceIbUnlock||!ls.sourceIbManager)return false;
     std::string why;if(!EnsureHooks()||!EnsureDip()||!RenderSourceLod(&why)||!RenderSourceRadiance(&why))return false;
+#endif
     try{
         const uint64_t frame=Frames();g_sourceLastCollect=frame;
         {
@@ -1160,24 +1356,32 @@ bool SceneDrawCollect(MmlMod *mod,const float lo[3],const float hi[3],MmlSceneCo
                 i=g_sourceCache.erase(i);
             }
         }
+#ifdef MML_ENGINE_PORT
+        const auto update=&ReadNativeVisualBounds;
+        auto *helper=hf1::sources::bound.helper;
+#else
         const auto update=NativeBoundUpdate(reinterpret_cast<HMODULE>(g_drawLs3dBase));
-        auto *device=static_cast<IDirect3DDevice9 *>(RenderDevice(9));if(!update||!device)return false;
+        auto *helper=reinterpret_cast<uint8_t *>(g_drawLs3dBase+game::Ls3d().addFgCamera);
+#endif
+        auto *device=static_cast<IDirect3DDevice9 *>(RenderDevice(9));if(!device||!helper||!update)return false;
         const uint64_t setup=g_sourceTiming?SourceCounter():0;
-        SourceNativeState kept(device,reinterpret_cast<uint8_t *>(g_drawLs3dBase+game::Ls3d().addFgCamera));
+        SourceNativeState kept(device,helper);
         if(g_sourceTiming)g_sourceTimingSetup+=SourceCounter()-setup;
         if(!kept.ready)return false;
         g_sourceScratch.Clear();MmlSceneCollection result{};result.size=sizeof result;
         g_collectFlags=flags;
         bool collected=false;
         {SourceTimer timer(g_sourceTimingWalk);collected=SafeCollectSources(mod,lo,hi,&result,&kept,&g_sourceScratch,update);}
+        g_collectOwner=nullptr;
         g_sourceTimingRow=-1;
         bool restored=false;
         {SourceTimer timer(g_sourceTimingRestore);restored=kept.Finish();}
         g_collectFlags=0;
         if(!collected||!restored)return false;memcpy(out,&result,sizeof result);return true;
     }
-    catch(...){g_sourceTimingRow=-1;return false;}
+    catch(...){g_collectOwner=nullptr;g_collectFlags=0;g_sourceTimingRow=-1;return false;}
 }
+#endif
 bool SceneDrawObserve(MmlMod *mod,MmlSceneDrawFn fn,void *user){
     auto existing=std::find_if(g_drawObservers.begin(),g_drawObservers.end(),[&](const DrawObserver &o){return o.mod==mod;});
     if(!fn){
@@ -1260,7 +1464,9 @@ void GeomRemove(MmlMod *mod) {
 void GeomFrameBegin() {
     if(Frames()-g_sourceLastCollect>2){
         if(!g_sourceCache.empty()){g_sourceCache.clear();g_sourceCacheBytes=0;}
+#if !defined(MML_ENGINE_PORT) || defined(_WIN64)
         if(!g_sourceScratch.visited.empty())g_sourceScratch=CollectionScratch{};
+#endif
     }
     g_match.clear();
     g_frameMatch.clear();
@@ -1268,12 +1474,22 @@ void GeomFrameBegin() {
     for (auto &c : g_captures)
         if (!c->done) c->armed = true;
     for (Rule &r : g_rules) { r.groupsNow = r.facesNow = 0; }
+#ifdef MML_ENGINE_PORT
+    bool needDip = !g_captures.empty() || !g_drawObservers.empty() || MotionWanted() || ShadersWanted();
+#ifdef _WIN64
+    needDip |= TexturePrefetchWanted();
+#endif
+    if (needDip) EnsureDip();
+#else
     if (!g_captures.empty() || ShadersWanted() || !g_drawObservers.empty() || TexturePrefetchWanted()) EnsureDip();
+#endif
 }
 bool GeomTextureIndexEnable() { return EnsureHooks(); }
 bool GeomInFrame() { return g_inFrame; }
 void GeomFrameDrawing(bool on) {
+#ifndef MML_ENGINE_PORT
     if (!on && g_inFrame) BatchFrameEnd(RenderDevice(9));   // (batch.cpp: what is asked for and not drawn yet)
+#endif
     g_inFrame = on;
 }
 void GeomFrameEnd() {

@@ -47,31 +47,47 @@
 #include <string>
 #include <vector>
 #include "json.hpp"
+#ifdef MML_ENGINE_PORT
+#include "../ports/scene.h"
+#include "../ports/services.h"
+#include "../ports/recovery.h"
+#include "mml/engine_anims.h"
+#else
 #include "mml/game/game_build.h"
 #include "mml/game/game.h"
+#endif
 
 using json = nlohmann::json;
 
 namespace host {
 namespace {
 
+#ifdef MML_ENGINE_PORT
+MmlEngineAnims clips{};
+#else
 constexpr int kAnimPlaying = 0x70, kAnimAsked = 0x74;
+#endif
 constexpr int kGetUpBack = 111, kGetUpFront = 338;
+#ifndef MML_ENGINE_PORT
 constexpr int kPedPos = 0x10, kPedHealth = 0x15C, kPedColl = 0xC4;
 constexpr int kPedDir = 0x1C, kPedModel = 0x40, kPedState = 0x14C, kPedInGrid = 0x150, kPedPlaying = 0x160, kPedAnim = 0x164,
               kPedNext = 0x168, kPedTimed = 0x16C, kPedNextTimed = 0x16D, kPedCarWaitMs = 0x190, kPedOwnCar = 0x1AC,
               kPedCarWait = 0x1B0, kPedCollPos = kPedColl + 0x10, kPedCollCell = kPedColl + 0x0C;
 constexpr float kPedCollUp = 0.9f;
 constexpr int kVtSetWorldPos = 0x04, kVtSetDir = 0x0C, kVtUpdate = 0x18;
+#endif
 constexpr int kBones = 19;   // pelvis..l_foot (the root is the 20th)
 
+#ifndef MML_ENGINE_PORT
 const game::ExeBuild &E() { return game::Exe(); }
+#endif
 
 template <class F> DWORD Guarded(F &f) {
     __try { f(); return 0; } __except (EXCEPTION_EXECUTE_HANDLER) { return GetExceptionCode(); }
 }
 
 // A pedestrian handed back where its body lies (at, the ground under the pelvis; facing as a person's), its get-up
+#ifndef MML_ENGINE_PORT
 // played by its own sequence (the comment at the top). Inside the caller's guard.
 void PedestrianGetUp(void *element, const V3 &at, const V3 &facing, int anim) {
     uint8_t *p = static_cast<uint8_t *>(element);
@@ -105,6 +121,7 @@ using StopFn = int(__fastcall *)(void *human, void *edx);
 using ChangeFn = void *(__fastcall *)(void *human, void *edx, const char *own, const char *with);
 using PedHitFn = int(__fastcall *)(void *element, void *edx, int type, const V3 *dir, int part, void *attacker, float damage);
 PedHitFn oPedHit;
+#endif
 bool g_pedHooked;
 unsigned g_pedHits;
 
@@ -127,10 +144,20 @@ std::vector<Blend> g_blends;
 unsigned g_getUps;
 
 bool IsPerson(void *human) {
+#ifdef MML_ENGINE_PORT
+    if (!EngineAnimsReady() || !engine::ready()) return false;
+    bool valid = false;
+    return engine::attempt([&] {
+        if (!engine::known(human, true)) return;
+        const int type = engine::world.type(human);
+        valid = type == MML_ACTOR_PLAYER || type == MML_ACTOR_HUMAN;
+    }) && valid;
+#else
     if (!game::g_exe || !HumanKnown(human)) return false;
     uint32_t type = 0;
     auto f = [&] { type = game::at<uint32_t>(human, game::kActorType); };
     return !Guarded(f) && (type == 2 || type == 27);
+#endif
 }
 
 std::string AnimFile(const char *name) {
@@ -139,13 +166,30 @@ std::string AnimFile(const char *name) {
     return s;
 }
 
+unsigned ClipCount() {
+#ifdef MML_ENGINE_PORT
+    return clips.count;
+#else
+    return game::g_exe && E().animTable ? E().animCount : 0;
+#endif
+}
+const char *Clip(unsigned k, unsigned *id) {
+#ifdef MML_ENGINE_PORT
+    return clips.clip(k, id);
+#else
+    const uint32_t *rec = reinterpret_cast<const uint32_t *>(E().animTable + 8 * k);
+    *id = rec[1];
+    return reinterpret_cast<const char *>(rec[0]);
+#endif
+}
 const char *TableName(int number) {
-    if (!E().animTable) return "";
+    const unsigned count = ClipCount();
     const char *n = "";
     auto f = [&] {
-        for (int k = 0; k < E().animCount; k++) {
-            const uint32_t *rec = reinterpret_cast<const uint32_t *>(E().animTable + 8 * k);
-            if (static_cast<int>(rec[1]) == number) { n = reinterpret_cast<const char *>(rec[0]); return; }
+        for (unsigned k = 0; k < count; k++) {
+            unsigned id = 0;
+            const char *name = Clip(k, &id);
+            if (static_cast<int>(id) == number && name) { n = name; return; }
         }
     };
     Guarded(f);
@@ -155,11 +199,18 @@ const char *TableName(int number) {
 // The pose to hand back: the one a mod (or the bridge) last drew, if it is recent, else the bones as they are now.
 bool PoseOf(void *human, void *const *frames, float w[][16]) {
     if (HumanLastPose(human, w, 500)) return true;
+#ifdef MML_ENGINE_PORT
+    for (int i = 0; i < MML_BONE_COUNT; ++i)
+        if (frames[i] && !engine::matrix(frames[i], w[i])) return false;
+    return true;
+#else
+
     auto f = [&] {
         for (int i = 0; i < MML_BONE_COUNT; i++)
             if (frames[i]) memcpy(w[i], game::WorldMatrix(frames[i]), sizeof w[i]);
     };
     return !Guarded(f);
+#endif
 }
 V3 At(const float *m) { return {m[12], m[13], m[14]}; }
 
@@ -171,6 +222,28 @@ int Lying(float w[][16]) {
     float up = Norm(Cross(right, spine), {0, 0, 0}).y;
     return up > 0.5f ? 1 : up < -0.5f ? -1 : 0;
 }
+
+namespace rig {
+#ifdef MML_ENGINE_PORT
+const float *WorldMatrix(void *f) { return engine::world.matrix(f); }
+void *Parent(void *f) { return engine::world.parent(f); }
+const float *Local(void *f) { return engine::jointLocal(f); }
+void SetLocalRotation(void *f, const Q &q) { engine::setJoint(f, nullptr, &q); }
+void SetLocalPosition(void *f, const V3 &p) { engine::setJoint(f, &p, nullptr); }
+void *Model(void *h, bool) { return engine::poseOwnerModel(h); }
+bool Alive(void *h, bool ped) { return ped ? PedestrianHealth(h) > 0 : engine::world.alive(h) != 0; }
+int Playing(void *h, bool ped) { return engine::rigField<int>(h, ped ? engine::recovery.active : engine::recovery.playing); }
+#else
+using game::WorldMatrix;
+using game::SetLocalRotation;
+using game::SetLocalPosition;
+void *Parent(void *f) { return game::at<void *>(f, game::kFrameParent); }
+const float *Local(void *f) { return &game::at<float>(f, game::kFrameLocal); }
+void *Model(void *h, bool ped) { return game::at<void *>(h, ped ? kPedModel : game::kActorFrame); }
+bool Alive(void *h, bool ped) { return ped ? game::at<float>(h, kPedHealth) > 0 : game::at<uint8_t>(h, game::kActorAlive) != 0; }
+int Playing(void *h, bool ped) { return game::at<int>(h, ped ? kPedPlaying : kAnimPlaying); }
+#endif
+} // namespace rig
 
 Q Slerp(Q a, Q b, float t) {
     float d = a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z;
@@ -194,24 +267,35 @@ M3 Yaw(const M3 &r, float angle) { return {{Yaw(r.r[0], angle), Yaw(r.r[1], angl
 
 // Place both the game actor and its real root, in their parent's coordinates (including tram passengers).
 void PlaceRoot(Blend &b, const M3 &worldRot, const V3 &worldPos) {
+#ifdef MML_ENGINE_PORT
+    engine::setPoseRoot(b.human, b.ped, b.model, worldPos, worldRot.r[2]);
+#else
     int posOff = b.ped ? kPedPos : game::kActorPos, dirOff = b.ped ? kPedDir : game::kActorFacing;
     game::at<V3>(b.human, posOff) = game::ToParentPoint(b.model, worldPos);
     game::at<V3>(b.human, dirOff) = game::ToParentDir(b.model, worldRot.r[2]);
+#endif
     void *root = b.frames[MML_BONE_ROOT];
     M3 rot = worldRot;
     V3 pos = worldPos;
-    if (void *parent = game::at<void *>(root, game::kFrameParent)) {
-        const float *w = game::WorldMatrix(parent);
+    if (void *parent = rig::Parent(root)) {
+        const float *w = rig::WorldMatrix(parent);
         rot = rot * M3::FromWorld(w).T();
         pos = M3::Raw(w).Inverse().Apply(pos - At(w));
     }
-    game::SetLocalRotation(root, QuatOf(rot));
-    game::SetLocalPosition(root, pos);
+    rig::SetLocalRotation(root, QuatOf(rot));
+    rig::SetLocalPosition(root, pos);
+#ifdef MML_ENGINE_PORT
+    engine::world.frames->update(b.model);
+#else
     reinterpret_cast<void(__stdcall *)(void *)>((*reinterpret_cast<void ***>(b.model))[kVtUpdate / 4])(b.model);
+#endif
 }
 
 void PlayGetUp(Blend &b) {
     int anim = b.back ? kGetUpBack : kGetUpFront;
+#ifdef MML_ENGINE_PORT
+    engine::beginRecovery(b.human, b.ped, anim, At(rig::WorldMatrix(b.frames[MML_BONE_ROOT])));
+#else
     void *machine = b.ped ? game::at<void *>(b.human, 8) : static_cast<uint8_t *>(b.human) + E().humanAnimMachine;
     if (machine) {
         // The old fall's TCK ended somewhere else than the physical body. Do not cross-fade its obsolete
@@ -233,10 +317,11 @@ void PlayGetUp(Blend &b) {
     game::at<int>(b.human, E().humanActIndex) = 0;
     game::at<int>(b.human, E().humanState) = 6;
     game::at<int>(b.human, kAnimPlaying) = 0;
+#endif
 }
 
 void FitGetUp(Blend &b) {
-    const float *pw = game::WorldMatrix(b.frames[MML_BONE_PELVIS]);
+    const float *pw = rig::WorldMatrix(b.frames[MML_BONE_PELVIS]);
     M3 anim = M3::FromWorld(pw);
     V3 pelvis = At(pw);
     float s = 0, c = 0;
@@ -245,24 +330,31 @@ void FitGetUp(Blend &b) {
         c += anim.r[i].x * b.rot[MML_BONE_PELVIS].r[i].x + anim.r[i].z * b.rot[MML_BONE_PELVIS].r[i].z;
     }
     float turn = std::atan2(s, c);
-    const float *rw = game::WorldMatrix(b.frames[MML_BONE_ROOT]);
+    const float *rw = rig::WorldMatrix(b.frames[MML_BONE_ROOT]);
     M3 root = M3::FromWorld(rw);
     // Native TCK Tick writes the actor/element position again on the next frame. Placing only the frame
     // fits for one render, then blends towards the stale trajectory and can jump several metres later.
-    const float *oldLocal = &game::at<float>(b.frames[MML_BONE_ROOT], game::kFrameLocal);
+    const float *oldLocal = rig::Local(b.frames[MML_BONE_ROOT]);
     M3 oldRot = M3::FromWorld(oldLocal);
     V3 oldPos = At(oldLocal);
     V3 shift = b.pelvis - pelvis;
     shift.y = 0;
     PlaceRoot(b, Yaw(root, turn), pelvis + Yaw(At(rw) - pelvis, turn) + shift);
+#ifdef MML_ENGINE_PORT
+    if (engine::haveMachine(b.human, b.ped)) {
+#else
     void *machine = b.ped ? game::at<void *>(b.human, 8) : static_cast<uint8_t *>(b.human) + E().humanAnimMachine;
     if (machine && E().animRecompileMatrix) {
-        const float *now = &game::at<float>(b.frames[MML_BONE_ROOT], game::kFrameLocal);
+#endif
+        const float *now = rig::Local(b.frames[MML_BONE_ROOT]);
         M3 delta = oldRot.T() * M3::FromWorld(now);
         V3 offset = At(now) - delta.Apply(oldPos);
         float transform[16] = {delta.r[0].x,delta.r[0].y,delta.r[0].z,0,
                                delta.r[1].x,delta.r[1].y,delta.r[1].z,0,
                                delta.r[2].x,delta.r[2].y,delta.r[2].z,0,offset.x,offset.y,offset.z,1};
+#ifdef MML_ENGINE_PORT
+        engine::rebaseRecovery(b.human, b.ped, transform, delta, offset);
+#else
         using RebaseFn = void(__fastcall *)(void *, void *, const float *);
         reinterpret_cast<RebaseFn>(E().animRecompileMatrix)(machine, nullptr, transform);
         game::at<V3>(machine, game::kAnimTrackOffset) = delta.Apply(game::at<V3>(machine, game::kAnimTrackOffset));
@@ -273,8 +365,9 @@ void FitGetUp(Blend &b) {
             V3 &travel = game::at<V3>(b.human, 0x174);
             travel = delta.Apply(travel);
         }
+#endif
     }
-    V3 error = At(game::WorldMatrix(b.frames[MML_BONE_PELVIS])) - b.pelvis;
+    V3 error = At(rig::WorldMatrix(b.frames[MML_BONE_PELVIS])) - b.pelvis;
     error.y = 0;
     b.fitError = Len(error);
     b.fitted = true;
@@ -288,15 +381,14 @@ bool BlendStep(Blend &b) {
     if (!HumanPosable(b.human)) return false;
     bool keep = true;
     auto f = [&] {
-        if (game::at<void *>(b.human, b.ped ? kPedModel : game::kActorFrame) != b.model ||
-            (b.ped ? game::at<float>(b.human, kPedHealth) <= 0 : !game::at<uint8_t>(b.human, game::kActorAlive))) {
+        if (rig::Model(b.human, b.ped) != b.model || !rig::Alive(b.human, b.ped)) {
             keep = false;
             return;
         }
-        int playing = game::at<int>(b.human, b.ped ? kPedPlaying : kAnimPlaying);
+        int playing = rig::Playing(b.human, b.ped);
         if (!b.fitted && b.elapsed >= 250 && playing == (b.back ? kGetUpBack : kGetUpFront)) {
             float w[MML_BONE_COUNT][16] = {};
-            for (int i = 0; i < kBones; i++) if (b.frames[i]) memcpy(w[i], game::WorldMatrix(b.frames[i]), sizeof w[i]);
+            for (int i = 0; i < kBones; i++) if (b.frames[i]) memcpy(w[i], rig::WorldMatrix(b.frames[i]), sizeof w[i]);
             int side = Lying(w);
             if (!b.switched && side && b.lying && side != b.lying) {
                 b.back = !b.back;
@@ -316,35 +408,40 @@ bool BlendStep(Blend &b) {
         }
         t = t * t * (3 - 2 * t);
         M3 anim[kBones];
-        for (int i = 0; i < kBones; i++) anim[i] = b.frames[i] ? M3::FromWorld(game::WorldMatrix(b.frames[i])) : M3::Identity();
-        const float *rootW = game::WorldMatrix(b.frames[MML_BONE_ROOT]);
+        for (int i = 0; i < kBones; i++) anim[i] = b.frames[i] ? M3::FromWorld(rig::WorldMatrix(b.frames[i])) : M3::Identity();
+        const float *rootW = rig::WorldMatrix(b.frames[MML_BONE_ROOT]);
         M3 root = M3::FromWorld(rootW);
-        V3 animPos = At(game::WorldMatrix(b.frames[MML_BONE_PELVIS]));
+        V3 animPos = At(rig::WorldMatrix(b.frames[MML_BONE_PELVIS]));
         for (int i = 0; i < kBones; i++) {
             if (!b.frames[i]) continue;
             int p = b.parent[i];
             if (p == -2) {
-                void *parent = game::at<void *>(b.frames[i], game::kFrameParent);
-                M3 parentW = parent ? M3::FromWorld(game::WorldMatrix(parent)) : M3::Identity();
+                void *parent = rig::Parent(b.frames[i]);
+                M3 parentW = parent ? M3::FromWorld(rig::WorldMatrix(parent)) : M3::Identity();
                 Q rot = Slerp(QuatOf(b.rot[i]), QuatOf(anim[i]), t);
                 float world[16];
                 QuatMatrix(rot, world);
-                game::SetLocalRotation(b.frames[i], QuatOf(M3::FromWorld(world) * parentW.T()));
+                rig::SetLocalRotation(b.frames[i], QuatOf(M3::FromWorld(world) * parentW.T()));
                 continue;
             }
             const M3 &pb = p < 0 ? root : b.rot[p], &pa = p < 0 ? root : anim[p];
             Q from = QuatOf(b.rot[i] * pb.T()), to = QuatOf(anim[i] * pa.T());
-            game::SetLocalRotation(b.frames[i], Slerp(from, to, t));
+            rig::SetLocalRotation(b.frames[i], Slerp(from, to, t));
         }
         // the pelvis's place, from the body's to the animation's, in the root's space
         V3 at = b.pelvis * (1 - t) + animPos * t;
         V3 local = M3::Raw(rootW).Inverse().Apply(at - V3{rootW[12], rootW[13], rootW[14]});
-        game::SetLocalPosition(b.frames[MML_BONE_PELVIS], local);
+        rig::SetLocalPosition(b.frames[MML_BONE_PELVIS], local);
+#ifdef MML_ENGINE_PORT
+        engine::rememberPose(b.human, b.model);
+#else
         BoneSet(b.frames[MML_BONE_PELVIS], nullptr, nullptr);   // (the model marked for its update after the mods)
+#endif
     };
     return !Guarded(f) && keep;
 }
 
+#ifndef MML_ENGINE_PORT
 int __fastcall hkPedHit(void *element, void *edx, int type, const V3 *dir, int part, void *attacker, float damage) {
     float before = 0;
     auto rb = [&] { before = game::at<float>(element, kPedHealth); };
@@ -381,9 +478,23 @@ int __fastcall hkPedHit(void *element, void *edx, int type, const V3 *dir, int p
     }
     return r;
 }
+#endif
 
 } // namespace
 
+#ifdef MML_ENGINE_PORT
+bool EngineAnimsReady() {
+    return clips.clip && EnginePedestriansReady() && engine::world.motion && engine::world.frames;
+}
+bool EngineAnimsBind(const MmlEngineAnims *p) {
+    if (!p || p->size < sizeof clips || !p->play || !p->stop || !p->change || !p->requested ||
+        !p->walker || !p->clip || !p->count || p->count > 4096) return false;
+    clips = *p;
+    g_pedHooked = true;
+    return true;
+}
+void EngineCountPedHit() { ++g_pedHits; }
+#else
 void AnimsInit() {
     if (!game::g_exe || !E().pedHit) return;
     std::string err;
@@ -430,22 +541,31 @@ int HumanVehicleContact(void *human, void *vehicle, const float velocity[3], con
     };
     return Guarded(f) ? 0 : result != 0;
 }
+#endif
 
 int HumanAnimPlay(void *human, const char *anim, int flags, std::string *err) {
     if (!IsPerson(human)) { *err = "not a person the loader knows (humans_list)"; return -1; }
     std::string file = AnimFile(anim);
     if (file.empty() || file.size() > 60) { *err = "anim: a file of anims\\ (1..60 characters)"; return -1; }
-    if (!E().humanPlayAnim) { *err = "not known for this build"; return -1; }
     int ms = -1;
+#ifdef MML_ENGINE_PORT
+    auto f = [&] { ms = clips.play(human, file.c_str(), (flags & MML_ANIM_SIMPLE) != 0); };
+#else
+    if (!E().humanPlayAnim) { *err = "not known for this build"; return -1; }
     auto f = [&] { ms = reinterpret_cast<PlayFn>(E().humanPlayAnim)(human, nullptr, file.c_str(), (flags & MML_ANIM_SIMPLE) ? 1 : 0, 1); };
+#endif
     if (Guarded(f)) { *err = "Do_PlayAnim faulted"; return -1; }
     return ms < 0 ? 0 : ms;
 }
 
 int HumanAnimStop(void *human, std::string *err) {
     if (!IsPerson(human)) { *err = "not a person the loader knows (humans_list)"; return 0; }
+#ifdef MML_ENGINE_PORT
+    auto f = [&] { clips.stop(human); };
+#else
     if (!E().humanStopAnim) { *err = "not known for this build"; return 0; }
     auto f = [&] { reinterpret_cast<StopFn>(E().humanStopAnim)(human, nullptr); };
+#endif
     if (Guarded(f)) { *err = "Do_StopAnim faulted"; return 0; }
     g_blends.erase(std::remove_if(g_blends.begin(), g_blends.end(), [&](const Blend &b) { return b.human == human; }), g_blends.end());
     return 1;
@@ -455,8 +575,12 @@ int HumanAnimReplace(MmlMod *mod, void *human, const char *own, const char *with
     if (!IsPerson(human)) { *err = "not a person the loader knows (humans_list)"; return 0; }
     std::string o = AnimFile(own), w = with && *with ? AnimFile(with) : "";
     if (o.empty() || o.size() > 60 || w.size() > 60) { *err = "own, with: files of anims\\ (1..60 characters)"; return 0; }
+#ifdef MML_ENGINE_PORT
+    auto f = [&] { clips.change(human, o.c_str(), w.empty() ? nullptr : w.c_str()); };
+#else
     if (!E().humanChangeAnim) { *err = "not known for this build"; return 0; }
     auto f = [&] { reinterpret_cast<ChangeFn>(E().humanChangeAnim)(human, nullptr, o.c_str(), w.empty() ? nullptr : w.c_str()); };
+#endif
     if (Guarded(f)) { *err = "ChangeAnim faulted"; return 0; }
     g_replaced.erase(std::remove_if(g_replaced.begin(), g_replaced.end(), [&](const Replaced &r) { return r.human == human && r.own == o; }),
                      g_replaced.end());
@@ -464,6 +588,7 @@ int HumanAnimReplace(MmlMod *mod, void *human, const char *own, const char *with
     return 1;
 }
 
+#ifndef MML_ENGINE_PORT
 int HumanMotionState(void *human, uint32_t flags, MmlHumanMotionState *state) {
     if (!game::g_exe || !human || !state) return 0;
     __try {
@@ -498,6 +623,7 @@ int HumanClearFallSpeed(void *human) {
         return 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
+#endif
 
 int HumanAnimState(void *human, MmlHumanAnim *out) {
     bool ped = out && !IsPerson(human) && PedestrianKnown(human);
@@ -505,6 +631,19 @@ int HumanAnimState(void *human, MmlHumanAnim *out) {
     uint32_t size = out->size;
     MmlHumanAnim a{};
     auto f = [&] {
+#ifdef MML_ENGINE_PORT
+        if (ped) {
+            clips.walker(human, &a.playing, &a.asked, &a.state);
+            return;
+        }
+        MmlEngineMotion motion{};
+        engine::world.motion(human, 1, &motion);
+        a.playing = motion.clip;
+        a.asked = clips.requested(human);
+        a.state = motion.state;
+        a.time_ms = motion.time_ms;
+        a.length_ms = motion.length_ms;
+#else
         if (ped) {   // a pedestrian: its sequence (no animations machine of a C_human's)
             a.playing = game::at<int>(human, kPedPlaying);
             a.asked = game::at<int>(human, kPedAnim);
@@ -518,6 +657,7 @@ int HumanAnimState(void *human, MmlHumanAnim *out) {
             using TimeFn = void(__fastcall *)(void *machine, void *edx, int *time, int *length);
             reinterpret_cast<TimeFn>(E().animTime)(static_cast<uint8_t *>(human) + E().humanAnimMachine, nullptr, &a.time_ms, &a.length_ms);
         }
+#endif
     };
     if (Guarded(f)) return 0;
     // (the table's numbers above 511 are a set's variants of the same one: 513 of 1, 1025 of 1...)
@@ -531,28 +671,37 @@ int HumanAnimState(void *human, MmlHumanAnim *out) {
     return 1;
 }
 
+
 int HumanGetUp(void *human, int blendMs, std::string *err, MmlMod *owner, const MmlBone *pose, int count) {
     bool ped = !IsPerson(human) && PedestrianKnown(human);
     if (!ped && !IsPerson(human)) { *err = "neither a person (humans_list) nor a traffic pedestrian (pedestrians_list)"; return 0; }
+#ifdef MML_ENGINE_PORT
+    if (!EngineRecoveryReady() || !engine::haveMachine(human, ped)) { *err = "no native get-up machine"; return 0; }
+#else
     if (!ped && (!E().humanActs || !E().humanState)) { *err = "the action queue is not known for this build"; return 0; }
     if (ped && (!E().pedAnimStart || !E().collGridAdd || !E().collGridMove)) { *err = "a pedestrian's get-up is not known for this build"; return 0; }
+#endif
     Blend b{};
     b.human = human;
     b.owner = owner;
     b.ped = ped;
     if (!HumanBones(human, b.frames) || !b.frames[MML_BONE_ROOT] || !b.frames[MML_BONE_NECK]) { *err = "no skeleton"; return 0; }
     bool alive = false;
-    auto ra = [&] { alive = ped ? game::at<float>(human, kPedHealth) > 0 : game::at<uint8_t>(human, game::kActorAlive) != 0; };
+    auto ra = [&] { alive = rig::Alive(human, ped); };
     if (Guarded(ra) || !alive) { *err = "dead (a body does not get up)"; return 0; }
     // seated in a car (the car he uses, C_human +0x98, with his model hung under the car's): the game keeps him in
     // his seat; a get-up would put him on the street under the car still seated (it killed a driver posed in a crash)
     bool seated = false;
     auto rs = [&] {
+#ifdef MML_ENGINE_PORT
+        seated = engine::linkedTo(engine::world.frame(human), engine::world.vehicle(human));
+#else
         void *c = game::at<void *>(human, game::kHumanVehicle);
         if (!c || game::at<uint32_t>(c, game::kActorType) != 4) return;
         void *carFrame = game::at<void *>(c, game::kActorFrame);
         void *fr = game::at<void *>(human, game::kActorFrame);
         for (int i = 0; fr && i < 24; i++, fr = game::at<void *>(fr, game::kFrameParent)) if (fr == carFrame) { seated = true; return; }
+#endif
     };
     if (!ped && (Guarded(rs) || seated)) { *err = "seated in a car (the game holds him in his seat: nothing to get up from)"; return 0; }
     if (ped) {
@@ -581,12 +730,12 @@ int HumanGetUp(void *human, int blendMs, std::string *err, MmlMod *owner, const 
     b.lying = lying;
     b.back = back;
     auto f = [&] {
-        b.model = game::at<void *>(human, ped ? kPedModel : game::kActorFrame);
+        b.model = rig::Model(human, ped);
         for (int i = 0; i < kBones; i++) {
             b.rot[i] = b.frames[i] ? M3::FromWorld(w[i]) : M3::Identity();
             b.parent[i] = -2;
             if (!b.frames[i]) continue;
-            void *parent = game::at<void *>(b.frames[i], game::kFrameParent);
+            void *parent = rig::Parent(b.frames[i]);
             if (parent == b.frames[MML_BONE_ROOT]) b.parent[i] = -1;
             else for (int j = 0; j < kBones; j++) if (b.frames[j] && b.frames[j] == parent) { b.parent[i] = j; break; }
         }
@@ -632,6 +781,9 @@ void AnimsTick(int ms) {
         b.elapsed += std::clamp(ms, 0, 200);
         if (!HumanPosable(b.human)) continue;
         auto f = [&] {
+#ifdef MML_ENGINE_PORT
+            engine::tickRecovery(b.human, b.ped, b.model, b.back, kGetUpBack);
+#else
             if (!b.ped) {
                 if (b.back && game::at<int>(b.human, kAnimPlaying) == kGetUpBack &&
                     game::at<void *>(b.human, game::kActorFrame) == b.model)
@@ -644,10 +796,12 @@ void AnimsTick(int ms) {
             game::at<V3>(p, kPedCollPos) = At(w) + M3::Raw(w).Apply({0, kPedCollUp, 0});
             using GridFn = void(__fastcall *)(void *, void *, void *);
             reinterpret_cast<GridFn>(E().collGridMove)(game::Collision(), nullptr, p + kPedColl);
+#endif
         };
         Guarded(f);
     }
 }
+
 
 int HumanGetUpCancel(MmlMod *owner, void *human) {
     size_t before = g_blends.size();
@@ -663,10 +817,17 @@ void AnimsModGone(MmlMod *mod) {
         Replaced r = g_replaced[i];
         if (r.mod != mod) { i++; continue; }
         g_replaced.erase(g_replaced.begin() + i);
+#ifdef MML_ENGINE_PORT
+        if (IsPerson(r.human)) {
+            auto f = [&] { clips.change(r.human, r.own.c_str(), nullptr); };
+            Guarded(f);
+        }
+#else
         if (IsPerson(r.human) && E().humanChangeAnim) {
             auto f = [&] { reinterpret_cast<ChangeFn>(E().humanChangeAnim)(r.human, nullptr, r.own.c_str(), nullptr); };
             Guarded(f);
         }
+#endif
     }
 }
 void AnimsActorGone(void *actor) {
@@ -677,6 +838,9 @@ void AnimsBeforeLoad() { g_blends.clear(); }
 void AnimsMissionClose() { g_replaced.clear(); AnimsBeforeLoad(); }
 
 bool AnimsMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok) {
+#ifdef MML_ENGINE_PORT
+    if (!EngineRecoveryReady() && (method == "human.get_up" || method == "human.vehicle_contact")) return false;
+#endif
     if (method != "human.anim" && method != "human.anim_state" && method != "human.get_up" && method != "human.anims" &&
         method != "human.vehicle_contact") return false;
     *ok = false;
@@ -685,16 +849,17 @@ bool AnimsMethod(const std::string &method, const std::string &paramsJson, std::
     auto dump = [](const json &j) { return j.dump(-1, ' ', false, json::error_handler_t::replace); };
     try {
         if (method == "human.anims") {   // the game's animation table, read from the running game
-            if (!game::g_exe || !E().animTable) { *reply = "human.anims: no game"; return true; }
+            const unsigned count = ClipCount();
+            if (!count) { *reply = "human.anims: no game"; return true; }
             std::string q = p.value("query", "");
             for (char &c : q) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
             json list = json::array();
             auto f = [&] {
-                for (int k = 0; k < E().animCount; k++) {
-                    const uint32_t *rec = reinterpret_cast<const uint32_t *>(E().animTable + 8 * k);
-                    std::string n = reinterpret_cast<const char *>(rec[0]), l = n;
+                for (unsigned k = 0; k < count; k++) {
+                    unsigned id = 0;
+                    std::string n = Clip(k, &id), l = n;
                     for (char &c : l) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-                    if (q.empty() || l.find(q) != std::string::npos) list.push_back({{"number", rec[1]}, {"file", n}});
+                    if (q.empty() || l.find(q) != std::string::npos) list.push_back({{"number", id}, {"file", n}});
                 }
             };
             Guarded(f);
@@ -706,13 +871,22 @@ bool AnimsMethod(const std::string &method, const std::string &paramsJson, std::
         std::string err, a = p.value("actor", "player");
         if (p.contains("pedestrian") && (method == "human.anim_state" || method == "human.get_up" || method == "human.vehicle_contact")) {
             std::string e = p.value("pedestrian", "");
+#ifdef MML_ENGINE_PORT
+            h = engine::resolve({{"actor", e}});
+#else
             h = reinterpret_cast<void *>(ParseAddress(e));
+#endif
             if (!PedestrianKnown(h)) { *reply = method + ": pedestrian: " + e + " is not a traffic pedestrian (pedestrians.list)"; return true; }
         } else {
+#ifdef MML_ENGINE_PORT
+            if (a == "player") h = engine::player();
+#else
             if (a == "player") h = HumanPlayer();
+#endif
             else if (!ParseActor(a, &h, &err)) { *reply = method + ": actor: " + err; return true; }
             if (!IsPerson(h)) { *reply = method + ": actor: not a person the loader knows (humans.list; \"player\")"; return true; }
         }
+
         if (method == "human.vehicle_contact") {
             void *car = nullptr;
             if (!ParseActor(p.value("car", "car"), &car, &err)) { *reply = "human.vehicle_contact: car: " + err; return true; }
@@ -725,6 +899,7 @@ bool AnimsMethod(const std::string &method, const std::string &paramsJson, std::
             if (!HumanVehicleContact(h, car, v, at)) { *reply = "human.vehicle_contact: refused target or contact"; return true; }
             *reply = dump({{"accepted", true}});
         } else if (method == "human.anim_state") {
+
             MmlHumanAnim s{};
             s.size = sizeof s;
             HumanAnimState(h, &s);
@@ -739,10 +914,12 @@ bool AnimsMethod(const std::string &method, const std::string &paramsJson, std::
                            {"blending", std::any_of(g_blends.begin(), g_blends.end(), [&](const Blend &b) { return b.human == h; })},
                            {"handover", handover},
                            {"pedestrian_hits", g_pedHits}, {"pedestrians_hooked", g_pedHooked}});
+
         } else if (method == "human.get_up") {
             int r = HumanGetUp(h, p.value("blend_ms", 600), &err);
             if (!r) { *reply = "human.get_up: " + err; return true; }
             *reply = dump({{"from", r == 1 ? "back" : "front"}, {"animation", r == 1 ? kGetUpBack : kGetUpFront}});
+
         } else if (p.contains("play")) {
             int ms = HumanAnimPlay(h, p.value("play", "").c_str(), p.value("simple", false) ? MML_ANIM_SIMPLE : 0, &err);
             if (ms < 0) { *reply = "human.anim: " + err; return true; }
@@ -765,3 +942,8 @@ bool AnimsMethod(const std::string &method, const std::string &paramsJson, std::
 }
 
 } // namespace host
+#ifdef MML_ENGINE_PORT
+int __cdecl mml_engine_bind_anims(const MmlEngineAnims *p) {
+    return !host::MainThread() && host::EngineAnimsBind(p);
+}
+#endif

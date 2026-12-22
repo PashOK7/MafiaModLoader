@@ -30104,3 +30104,3596 @@ existing driving test. Its declaration is in the installed Windows Kit's
 It now reads explicitly included UCRT headers from the same kit as well.
 The standalone check and the complete `python tests/run_tests.py` repeat
 exited with code 0. The suite ended with `ALL PASSED`.
+
+## 2026-12-16 — Restore the DLSS settings in Upscaler
+
+The Renegade 0.3.1 archive omitted the standalone DLSS Picture, Compare
+and Advanced sections from the Upscaler manifest. The combined backend
+still receives the old config keys and sends the model and preset values
+to the sidecar. Upscaler 0.3.2 restores the missing controls and their
+existing defaults. All model and preset option values match the old menu.
+
+`build/upscaler-menu-20261216/Upscaler-DLSS-Menu-Update.zip` contains the
+replacement `mml/mods/dlss_nr/mod.json` for installations with the combined
+Renegade patch. Its SHA-256 is
+`B6AC6BC598039C93A89B0B50ABDC3A018B9880CA77BB689252DF6C4A1985C852`.
+The original patch's host computed and checked the layout of all six
+pages in the offline harness, with both the stock Upscaler and Renegade
+configurations.
+
+## 2026-12-17 — Renegade daylight sky investigation
+
+The city capture with On the sky at zero has G=B=255 throughout the
+rectangle [720,1890) x [90,185). 44.6% of that region is white. In the
+track capture [700,2900) x [0,500) the maximum RGB values are 250/249/252.
+The images show different scenes. Both menu pictures use Show = Picture.
+The slider writes the NR control mask on sky-depth pixels. It has no
+authority over the input, Super Resolution or display transforms. The
+player copy's LevelsPlus white points alone do not describe the preset.
+For flat white the local FakeHDR and FilmicPass settings give about 207
+before LevelsPlus. An active effect chain on the player's PC is unverified.
+
+An isolated sidecar build under `build/sky-trace-20261217` samples 91
+points every two seconds on successful DLSS work. The original slot fence
+protects CPU readback. The log groups samples by prepared depth equal to
+one, upper rows regardless of depth, and zero RGB control mask. Compare
+the input with NR at identical coordinates. SR uses nearest output pixel
+centres at matched normalized positions, so normal reconstruction and
+jitter can produce differences. Check the stage flags and counts first.
+The samples precede game gamma and external display processing. Ask for
+the log and a screenshot from the same stationary shot with NR enabled
+then disabled and sky set to zero. A depth value of one alone cannot
+prove that a sample belongs to the backdrop.
+
+The first fixture assertion assumed 91 sky pixels even for the no-sky
+case. Checking the 39 unconditional upper samples instead passed all six
+synthetic Vulkan readbacks on RTX 3070, including clipping at each stage,
+unchanged pixels, no sky and bypass. No game or NGX evaluation ran.
+Neither lab, the owner's installation nor production binaries changed.
+Both archives contain only `mml/mods/dlss_nr/x64/dlss_nr.dll`. The
+diagnostic ZIP SHA-256 is
+`2B07C03B27E3284EF1D9C2FF93C13A13C5C0DBE472FA4260C82B53C66154921D`.
+The restore ZIP holds the original December 11 combined patch DLL
+with SHA-256 `C7EEDF85DA9E17776F39F83464E6EC901C539D47F090562D79826A2676810854`.
+
+### Returned player trace on the RTX 5060 Laptop
+
+The 08:54:13 session has the trace. The 08:32:14 session predates it.
+During Freeride from 08:55:00.515 through 08:55:42.579 all 478 depth-one
+samples with NR enabled had a zero control mask and zero measured NR
+delta. In the stable interval from 08:55:24.528, 28 of 32 sky samples
+were white at input and remained white through SR in every capture.
+That is 168/192 over six NR-on captures and 112/128 over four NR-off
+captures. The highest per-capture mean absolute SR difference for those
+samples was 0.07 in 8-bit units. The grid repeats positions over time.
+
+The first logged input is after PsPrepare saturates the scene color.
+The host can already have composited negative-order effects and SDK
+atmosphere at this point. Raw LS3D and intermediate values above one
+are not captured. Both logs show volumetric_fog 1.0.0 preset 1. The
+configured local player copy lacks this mod. Isolate that single variable
+with the same sky view, trace and SR setting. Obtain the actual fog
+package and settings before attributing the problem to its implementation.
+No change to the upscaler, game or lighting settings was made.
+
+### Daytime Freeride without volumetric_fog on the local Renegade copy
+
+The registered 1.2 copy on RTX 3070 used the December 11 combined patch,
+December 16 menu and December 17 sky probe temporarily. The control ran
+without MafiaModLoader.asi (verified in the process modules), keeping
+the same wrappers, DXVK and third-party ASIs. A standalone test ASI used
+the menu automation and camera math for matching poses and read the D3D9
+backbuffer before Present. No loader passes ran in that control. Four
+directions at (-1598.48, 18, -30.8) with pitch atan(0.16) used two
+projections to match core alone and the wider view with local mods.
+Frames measured 1920x1080 in the control and 1920x1061 with the loader.
+Compare normalized regions and allow for flare animation between runs.
+
+In the central half of the width from 5% to 1/6 of frame height, the
+largest difference in channel means between control and MML with only
+core was 0.12/255. The gamma ramp was identity. With the local mod set,
+switching Off to SR Balanced changed each mean by less than 0.2/255.
+The bright flare was present without the loader. On the wider north
+view including the flare (same width, 5 to 45% height), pure white
+covered 13.61% without MML, 11.44% with local mods and Upscaler off,
+11.41% with SR. No widespread white sky appeared. NR could not run here.
+
+The player's log also enabled batching and distance mode 2. On three
+fixed views, including one aimed along sun_seen, all four combinations
+of native/5 km distance and batching off/on matched pixel for pixel in
+the upper region with SR off. render.state confirmed both changes.
+model.info for o_m_17 and geom.survey agree on SKY 7 1 through 5.BMP.
+The exact player's camera, files and GPU differ. Fog causation is open.
+Evidence and interactive comparison under build/sky-ab-20261217/.
+
+The first load exceeded 85 seconds and completed in the original process.
+The temporary binaries and config were restored and verified. The
+preflight backup covered slot 000 but missed the Freeride autosave 570.
+Kept the test write separately and restored 570 and its sidecar from
+two matching December 10 backups. All 122 profile files now match that
+snapshot. The exact pre-test 570 hash was not recorded. Back up the
+entire profile before future Freeride comparisons. No runtime edits.
+
+### Sky stage audit for Renegade, December 17
+
+Two temporary ZIPs under `build/sky-stages-20261217/` each contain only
+`MafiaModLoader.asi` and `mml/mods/dlss_nr/x64/dlss_nr.dll`.
+Renegade-Sky-Diagnostic.zip SHA-256
+`90068725E1C61F4729C7C60B62F321ED348412E9C01757ED9CB1E7C12BBBB4D9`
+uses the local December 15 host objects with three instrumented units
+(gfx, gamma, files) and the December 17 x64 sky trace. The host therefore
+also differs from the December 11 release outside of instrumentation.
+Renegade-Sky-Restore.zip SHA-256
+`903DC5E31F16E7211BC37886398EC6EEAA8265A78F518D756F7B2544BC11BA4E`
+contains the two December 11 release files. Keep the player's originals
+if running another build. No installer, config or DXVK changes in either.
+
+The host samples the existing world color and linear depth at 91 grid
+points every two seconds, then the cumulative effects after each pass,
+the actual FP16 composite when present, and the upscaler result. Readback
+uses nonblocking staging maps. No extra pass triggers a pre-composite.
+The grid marks sky-depth samples s, clipped white W, other over-range +,
+non-sky . and invalid ?. White uses all channels >= 254.5/255. The raw
+world includes native flares, prior draw hooks and RENDER_WORLD mods.
+Post effects use premultiplied color over world. A pipelined upscaler
+can return the preceding frame. Compare stable views over multiple samples.
+Gamma ramp and application state are logged separately. External display
+filters and the final displayed image are outside this measurement.
+
+The log includes selected numeric/boolean MML graphics settings, the
+atmosphere owner and applied constants, camera, selected successful
+game file opens and SHA-256 for accessible loose files. A loose file
+hash alone does not establish which bytes an archive or ASI supplied.
+Use `analyze.py <returned-log> v1/player/renegade/capture.log` in the
+diagnostic folder. The reference intentionally includes a positive
+control. Compare settings and the stable baseline, excluding that interval.
+
+Paired live 1.0 and 1.2 tests passed with DLSS SR Balanced, followed by
+the configured 1.2 player copy with Upscaler 0.3.2 and 5 km batching.
+An intentionally white bridge atmosphere first clipped 76 additional
+sky samples in 1.0 frame 686, 71 in 1.2 frame 622 and 76 in player
+frame 78. Player world had 0/76 white before the atmosphere. Frame 118
+still had its previous pipeline result just after release, frames 138
+and 158 were clear. All five player SKY 7 BMP hashes matched disk.
+Backed up the complete profiles and verified restoration after each run.
+This tests the probe. The player's actual fog package and RTX 50 NR
+behavior remain unverified. No production source changes or publication.
+
+### Returned daylight audit, December 17, 17:45:16.849 log
+
+The 41 Freeride samples from 17:46:07 through 17:47:28 contain 841/1443
+white sky-depth observations at world. The active volumetric_fog preset 1
+composite gained and lost zero whites. Its largest change in a frame's
+mean channel was 0.12/255. Facing toward the sun (frames 1580–2803),
+world / atmosphere / upscale contained 403 / 403 / 396 whites out of 436.
+Facing away (3473–5144), counts were 194 / 194 / 187 out of 668.
+These are repeated grid samples, not screen areas. The separate x64 trace
+reported maxNR 0.00 across 1,425 depth1 observations with sky set to zero.
+This rules out the atmosphere composite and NR as the origin of the broad
+white area in these views. Earlier lighting, draws and hooks remain open.
+
+The player's game opened SKY 5 and missions/freeride/scene2.bin via the
+game path. All five loose SKY 5 hashes match our player copy, which used
+SKY 7 in the earlier A/B. The player's loose scene2.bin is 20,226,635
+bytes (SHA-256 prefix 7bf7d923), ours 41,625,884 (50d81c33). All five
+2flare BMP hashes differ. The bridge reported sunRGB (3,3,3) throughout,
+versus (1.41,1.34,1.17) in the local player scene. This is a light input,
+not a measured sky gain. Request the matching scene and flares, compare
+the scene alone then the flares at a fixed camera. No game files changed.
+
+### Returned 2flare.zip, December 17
+
+Both downloads have SHA-256 prefix 6002bcbb and contain the same 12
+textures without scene2.bin. All seven TGAs match the local player copy
+byte for byte. The five 256-square BMPs match the 17:45 audit hashes.
+Against each 2x2 block mean of the local 512-square BMPs, mean absolute
+RGB errors were 0.33, 0.98, 1.26, 0.68 and 0.53 on a 255 scale. No
+whole-image channel mean changed by more than 0.21. Local differences
+remain, so this offline check does not rule out flare draw behavior.
+Still need the player's 20,226,635-byte Freeride scene for a matched test.
+
+### Free Ride double sky lighting reproduced, December 17
+
+The received scene2 (1).bin matches the 17:45 audit, SHA-256
+7bf7d923505940fa7be89eb1856ddb764083760a472d92e62f56bef0bcd99476.
+It uses o_m_8 and two white ambient lights at unit power, backdrop and
+light25, each listing Backdrop sector only. The 3,3,3 directional light
+reading is not a sky gain. The extra ambient light alone reproduces
+the washout. The test only changes light25 power in chunk 0x4042 at
+0x603471, float 1 to 0. No texture, engine, hook or config change ships.
+
+The first local player load with the old loose companion files crashed in
+RMRF_S_SETREF::LoadRAWSet (Game.exe+0x99218). The old rmorf.bin references
+many frame names absent from the returned scene. Kept all seven old loose
+companions aside as a set and used the game's archive defaults for tests.
+Do not install this scene over the old local pack. It is for the exact
+returned version only. The local RTX 3070 used SR Balanced without NR
+or volumetric_fog. Tests froze simulation and omitted traffic and people.
+
+In build/sky-stages-20261217/v1/stockcompanions the unedited scene gave
+10/42 white sky-depth samples looking away, 0/42 at light25 power 0,
+then 10/42 back at 1. Toward the sun 35/38 became 0/38 then 35/38.
+In patch-flares, cold loading the fixed scene plus all five matching
+BMPs gave 0/42 away and 0/38 toward, restoring power 1 gave 10/42
+and 35/38. Player log had 12/42 and 34/37 respectively. The sun flare
+remains visible in the final picture. The paired labpatch runs (1.0,
+1.2) with lab assets had 2–3/42 toward versus 41/42 with power restored.
+All runs restored the local player/lab files and verified backups.
+
+Local Renegade-FreeRide-Sky-Fix.zip contains missions/FREERIDE/scene2.bin
+only (file SHA-256 8a6898392adc6e3f85b9cce952211ac9a0e6c40d65a57224a4cb2c90783747d4).
+compare-sky.html switches the camera and wipes between frames from
+patch-flares. No publication. Await the player's own check.
+
+### Mafia-RE and Toiko Hotfix 1 static review, December 20
+
+[Review](MAFIA_RE_X64.md). Checked source links for 220 MML function-start fields.
+All 189 entries with both a 1.0 SDK value and a recorded twin agreed. Applied four
+Hotfix 1 deltas in memory using matching 1.2 originals and verified SHA-256 on both
+sides. All outputs were AMD64. No current build signatures matched the port.
+The offline checker passed on 1.0 and 1.2. No installer or game was launched and
+no runtime files, SDK tables or external clones were changed.
+
+### 2026-12-20 — Local source lookup and native host experiment
+
+Backed up the old reference checkout and fast-forwarded it from 109954d to
+14886eba. The new ignored index records source hashes, line spans, scores and
+1.0 evidence. MCP can now return a retail decompile and the corresponding
+reconstruction side by side. Configured a local JDK 21 for the two Ghidra
+servers. The system Java installation was left alone.
+
+Compared 220 SDK function starts and 104 SDK fields against local symbols and
+both sets of retail images. Corrected the inspector's mission name pointer and
+inventory size. Recorded the cache tick and IGraph close prototypes in the SDK.
+See the [evidence and limitations](MAFIA_RE_X64.md).
+
+Built a separate host in Win32 and x64, linked a source-only callback overlay
+into the upstream x86 game and exercised the two host variants on stand-ins.
+The early reference build triggered Windows compatibility dialogs for VC6 RC.
+The build driver now selects the Windows SDK resource compiler and validates
+every generated RC rule before starting Ninja. No compatibility override is
+needed. The x64 frame adapter uses the reviewed Hf1 runtime selection mechanism.
+No game launch, installation into an existing game, publication or contact
+with the port author during this work.
+
+### 2026-12-20 — Native callback and Hf1 integration
+
+The private 64-bit DXVK pair uses its own D3D9 bridge library, including the
+ordinal 37 import. The stock game and system DLLs stay unchanged. A fixture
+with the system D3D9 loaded first exercises the real adapter with a simulated
+device. Added width-specific Rust ABI checks and native C and Rust examples
+for both ports. Both hosts share the mod settings and notification code.
+
+Verified Hf1 image identities, four functions, their callers and two HUD
+setters in memory from the installer archive. Tracked the nested Close in
+Open and the menu path that keeps ticking. The VC6 build uses typed game
+accessors. Its /Gr default requires explicit __cdecl on every function passed
+through the new scene table. The two callback fixtures, the x64 intercepted
+fixture and the world tests pass. Tests cover a failing load, a replaced
+registry entry, wrong-type handles, health caps, dead actors, the cash setter
+and HUD updates. The intercepted fixture uses synthetic methods. This does
+not verify execution of the Hf1 code or the real game's screen.
+
+### 2026-12-20 — HUD adapter and SDK availability
+
+Both adapters submit the shared drawing queue between the stock indicators
+and menus. The Hf1 profile checks the owner, the order of the calls, the
+font layout, the horizontal offset, scale and four native vtable entries.
+The test surface verifies dimensions, Cyrillic conversion, blending and
+driver state restoration. A second fixture checks the DrawAll callback on
+the owning thread, with the right indicator instance and after the original
+function. Both architectures passed the drawing checks. No game was run.
+
+The host derives a capabilities report from the actual installed pointers
+and the event types it will accept. A generated list covers the C header's
+319 functions and 43 events. This lets manifest authors express mandatory
+dependencies, while retaining runtime checks for optional services.
+
+### 2026-12-20 — Engine files, staging and player input
+
+The Win32 and x64 hosts now share the game file service. Both dtaOpen readers
+and rw_data's ANSI open path switch together. Tests include live file changes,
+override priority, the self-built Win32 reader and unload. Staging keeps a
+backup, rejects unowned changes and restores the entire deployment after an
+interrupted update. Seven lab tests passed, including profile checks.
+
+Both adapters use the retail key, action grouping and hotkey implementation.
+The source build reads controls after Update. Hf1 reads the DIK state behind
+IGraph::TestKey and C_controls::GetValues for held and pressed samples.
+Five engine tests passed, including hotkey ordering, left and right modifiers,
+held keys, invalid input, secondary bindings, reload and fault cleanup.
+The retail loader and source executable also built. No game was launched.
+
+### 2026-12-20 — Sidecar, frame camera and rendering
+
+The two engine hosts now share the retail sidecar service, including entry64,
+synchronous replies, channels, recovery, unload and shutdown. Tests used a
+paired native DLL and x64 worker plus the shipped hello_side. The engine
+waits for its workers on teardown.
+
+The source build instruments IGraph, scene Render and stage 1 in LS3DF.
+Hf1 validates the driver vtable at 0x92738, scene slots 20 and 21 at
+0x95e38, the Game callback at 0x1cf540 and mask 6. The presentation adapter
+passes both actual interfaces from the paired DXVK build. Camera projection,
+ray unprojection and Direct3D 9 state preservation share the retail code.
+A failed Reset suppresses draws until a successful Reset. Reset and mission
+close invalidate the camera. State capture failure skips the mod draw.
+
+Five callback tests, two DXVK tests and seven lab tests passed. They cover
+nested and foreign-thread render calls, forward and reverse projection,
+Direct3D 8 token cleanup, the real D3D8 adapter with a synthetic D3D9
+device, failed and successful resets, device replacement and pointer width.
+The retail ASI and the Win32 source game plus LS3DF compiled. Live game
+validation is still pending.
+
+### 2026-12-20 — Actor motion, world marker and active objects
+
+The source build reads actor transforms and the animation machine directly.
+Hf1 validates the clock at 0x11d60 and the native velocity, ramp and fall
+inputs. Its mission list starts at +0x50, temporary list at game +0x1a8,
+traffic vector at 0x273ab0 and radar vehicle at indicators +0x4528. Use
+the registry to check stale entries before accessing any of them.
+
+The Win32 and x64 fixtures exercised actors_list, world_near and the bridge
+with duplicate and inactive slots, the radar vehicle, a stale actor and an
+actor attached to a scaled and rotated frame. The shipped world_marker
+compiled for all three targets and drew above the same vehicle before and
+after a device reset in both fixtures. Five host, two adapter and seven lab
+tests passed. Both local archives rechecked. No live launches.
+
+### 2026-12-20 — Frame hierarchy and skeletal poses
+
+The host now reads and writes local transforms through checked engine
+views. One Update runs per posed model at the start of the world render.
+Hf1 uses the frame's Release slot at 0x1bd20 and checks the reference count.
+Its EnumFrames passes context in a full-width register. The shipped puppet
+also parses a full native address in its target command.
+
+Tests exercised missing bones, a left thigh alone, stale references, an
+invalid second batch write, quaternion normalization, restoring a held
+pose, and a real puppet draw. A rebuild after command regeneration fixed
+a stale commands.list table in the first test run. Both new engine packages
+verified, all 14 offline engine tests and the retail 577 checks passed.
+
+### 2026-12-20 — Main scene camera
+
+The shared camera code selects the bridge, a prioritized provider or the
+legacy override. The VC6 build exports its actual camera offsets. They
+were read back from MmlSceneCamera at RVA 0x4e7e0 in this build. Hf1 uses
+the camera vtable at LS3DF+0x923d8, its own layout and scene slot 45.
+The host restores the matrix, flags, serial, planes, sector and projections
+before RENDER_END. The two fixtures ran orbit_cam and a second provider.
+Tests included nested draws, a declined provider, asymmetric projection,
+a followed actor and a synthetic exception partway through lens setters.
+Five engine tests, two adapter tests, seven package tests and 17 MCP unit
+tests passed. The game was not started.
+
+### 2026-12-20 — Engine input ownership
+
+The Hf1 frame arrives at Present. The keyboard and controls filters now
+run at LS3DF+0x74db0 and Game+0xf3c90, respectively, before the game reads
+its input. Hf1 and the source build use the same timed holds, bindings
+and captures as retail. The on-foot yaw is calculated with the player's
+horizontal sensitivity and the multiplier read at Game+0x1a1d66.
+
+Two-width fixtures exercised keyboard filtering, both action bindings,
+camera takeover, one-update camera samples, key and action holds, atomic
+sequence rejection and release. A stale test for the last available SDK
+slot was updated to camera_action_send. All 14 engine tests passed.
+No keyboard, mouse or running game on the desktop was used.
+
+### 2026-12-20 — Engine inventory and state transitions
+
+The VC6 source adapter uses G_Inventory accessors. The native Hf1
+adapter follows C_program commands 59 and 61. The item table still
+uses 188-byte records. The slots are 24 bytes each on x64, with the
+car slot at inventory + 0x138. The host checks both the roster and
+the number of live extra items before an edit. The SDK and bridge
+share the retail item lookup, including numeric IDs and ambiguity.
+
+The retail and engine hosts now share the after-frame state tracker.
+The engine world test passed in both widths with six inventory functions,
+direct give/take, round changes, two vehicle transitions, landing height
+and speed, death deduplication and money deltas. Hf1 PE checks passed.
+The executable with the source adapter linked successfully. No live run.
+
+### 2026-12-20 — Combat events and first native lab runs
+
+The two adapters now share the retail hit filters and invulnerability rules.
+The source build reports shots, explosions and hits through typed callbacks.
+Hf1 validates the corresponding entry points, callers and actor vtables.
+Tests include nested events, the real bounty and tally DLLs, fault cleanup
+and the architecture-specific calling conventions.
+
+The owner authorized new labs and game data on W:. Both ports passed the
+original media check with a local MafiaGame directory. The registered games
+opened 00menu side by side, hot reloaded C and Rust, started the sidecar and
+loaded all eight staged examples. The retail 1.0 and 1.2 live suite passed
+25 checks per lab (engine-labs/retail-01.log). The new pre-Present capture
+shows the Win32 profile picker and main menu. Hf1 ticks but has no active
+camera and returns black. Win32 needs a stop callback on the window-close path.
+No release or publication.
+
+### 2026-12-20 — Mafia-RE gameplay and the Hf1 path writer
+
+The Hf1 window dimensions at creation produced a 1014×758 client for a
+1024×768 LS3D viewport. The D3D8 viewport check aborted the outer render
+before stage 1. The Hf1 adapter now matches the graph's HWND and dimensions
+for implicit windowed CreateDevice, so the framebuffer and client fit that
+viewport. Both native labs reached freeitaly from the menu using internal
+input, read Tommy's inventory, exited the taxi and fired the Thompson. Four
+rounds in Win32 and five in x64 matched the ammunition deltas. The Hf1
+run then failed in the pedestrian AI. A debugger showed six valid positions
+and six node IDs in the wrong field. See [the layout evidence](MAFIA_RE_X64.md).
+The retail labs and the Win32 source build use the correct field.
+
+The Hf1 adapter now verifies three instruction contexts and corrects
+their node ID stores as a group. Subsequent police pursuit reached both
+death and arrest, then Retry loaded slot 570 after 117 SHOT events in a
+fresh Hf1 run. Both native hosts also write native-width crash records.
+Fixture exceptions went through the MCP crash reader at both widths.
+
+The source build and the Hf1 adapter use the shared save services.
+Both returned $317 and the mod's saved value via a temporary slot, emitted
+GAME_LOADED and RESTORE_LOADED, preserved the existing 570 save byte for
+byte and released slot 599. The Hf1 F6/F9 test also returned $923 with
+the quick save's own mod state. In the paired Retry run Win32 recorded a
+death, then sampled at LS3DF+6D717 in the device-loss wait. The bridge
+was alive throughout. Investigating the recovery path separately.
+
+### 2026-12-20 — Paired native startup and mission loading
+
+The Win32 recovery loop now waits only while the result is DEVICELOST and
+resets only on DEVICENOTRESET. Both labs reached death and Retry and
+reloaded slot 570 after combat. A forced loss still needs a dedicated test.
+The startup adapters use the shared profile, menu and save flow. The Hf1
+startup window previously took focus before creating a graphics device.
+Guard the creating thread until the initial window exists. Observed paired
+background launches left the foreground application in place. A misspelled
+profile was rejected on both hosts with the profile picker still available.
+
+Loading Old Prison exposed a second Hf1 defect. The x64 reader advanced
+64 bytes per actor link and cover corner in clusters.seg. The 32-bit file
+uses 56 bytes. In the first segment alone four such records advanced the
+next header by 32 extra bytes. The next index count became 1,075,402,709.
+The native adapter now translates just these reads at their verified call
+sites. Slot 465, profile 4 took 45.819 s from MISSION_OPEN to MISSION_LOADED
+before the change with stack sampling, 1.509 s afterwards and 0.876 s on
+Win32. The earlier uninstrumented Hf1 load also took over 44 seconds. Peak
+working set fell from 12,806,746,112 bytes to about 269 MiB. Both hosts
+showed the prison, 61 people, matching health, position and inventory.
+
+Both menu adapters now use the same timed mouse queue as retail. On both
+labs, clicking mainmenu control 990104 moved the internal cursor to
+(150,182) and opened loadgame with 112 controls. No desktop input.
+
+Railway Crossing exposed a separate Hf1 save incompatibility. The crashed
+process (13152) reached the program loader after consuming 96 bytes of
+script as part of the preceding inventory. With width detection and a
+bounded conversion into native inventory storage, Hf1 PID 10100 converted
+42 inventories in profile 4 slot 375 and reached mise15-mesto in 3.944 s
+from mission open. Peak working set 461,484,032 bytes. Win32 PID 7740
+took 3.545 s. Both had 80 humans, health 400, items 6/8/9, loaded counts
+6/6/7 and reserve 0/30/14. Position agreed within 0.000002 m. A fresh
+Hoboken restore on PIDs 12856/20128 recovered $317 and the mod key in
+both games and left slot 570 intact. Native Hf1 detected stride 24 and
+converted zero records. The two restore files differed by 96 bytes.
+
+The paired driver in tests/game/engine_ports.py runs both menu pickers,
+three imports and Free Ride restore through the release MCP. Use the
+rifle ITEM_GAINED event in Old Prison to compare the same script phase.
+At MISSION_LOADED, Tommy may still be in the car in one process. Also
+observe the Free Ride autosave and visible wallet before taking a point.
+The first player object predates the mission's money reset. All five
+cases passed together in paired-03. Hotel Corleone had 44 humans and
+matching health, position and both items. Both fixtures cover occupied
+save and sidecar slots. Restore refuses a missing declared sidecar.
+
+The native hosts now run the retail timers and zones against the
+mission clock and typed actor/frame queries. In free ride (Win32
+20704, Hf1 18204) both returned the taxi inside a moving 6 m zone and
+left 250 ms on a repeating timer across the pause. The player crossed
+out of a fixed 0.7 m zone on leaving the taxi. Actor handles matched all
+the way through ZONE_ENTERED, interact.list and ZONE_LEFT on both widths.
+Custom use points still need an engine action menu adapter.
+
+The shared model reader returned identical .4ds metadata through the
+live file layer for the player and taxi in paired-04. The player model
+had 24 nodes and five materials. The taxi had 67 and 28. The fixture
+also covers a mod's replacement file and a truncated model. Hf1 stores
+the name at model +1A0, confirmed in both Open and Close.
+
+The light bindings expose scene_lights, light_set, scene_sun and
+scene_sun_seen. The first Free Ride query saw 48 lights on each build.
+Calling it again during traffic showed that cars' spotlights had changed.
+Moved the native light roster to on-demand enumeration per frame, separate
+from sky flare and sun queries. The fixture detaches a live light and
+rejects edits to its old handle. Live paired-05 (28252 and 12644) found
+the same sun, two flares, shared ambient and four lights tinted by Dusk.
+Reload did not apply the tint twice. Unload restored the original lights.
+
+Both adapters report final releases for frames and mesh objects. A watch
+is consumed before invoking its owner, so release followed by destruction
+does not double notify. In the first exit test (32 and 17984), the player
+model had one reference and the taxi had two. Both were reported once.
+The fixture exercises repeated watch, clear, duplicate release, invalid
+address and both native pointer sizes.
+
+The shared geometry reader now takes its layout from the source compiler
+or 21 Hf1 instruction checks. For the first Free Ride start, 20192 and
+17416 each returned 26 taxi pieces, 1,919 vertices and 1,317 triangles.
+Box01 was hidden on one run. Visibility is dynamic. The first x64 walk
+of 30,889 frames spent 149 ms total over multiple ticks. Removed the
+per-node VirtualQuery pair for frames already enumerated by the engine.
+External frame.watch requests retain the checks. On the fixed Hoboken
+case (paired-06, 5416 and 17752), the initial incremental walks took
+17 and 22 ms total, with 28,963 and 34,498 frames. Scanning the box took
+2.57 and 2.87 ms. Both returned 24 visible taxi parts, 1,911 vertices,
+1,313 car triangles and 2,174 scenery triangles. The model extents
+agreed within 1 mm at the reported precision. Both returned to the main
+menu with two release events and no cached scene pieces. SDK count 115/319.
+
+### December 20, collision grids and engine queries
+
+The shared implementation calls the game's line, sphere and exclusion
+methods. VC6 supplies the layout of its grid owner. Hf1 supplies audited
+fields and wrapper entries. A two-width fixture covers duplicate cells,
+filtering and restoration of the previous array, count and callback even
+on a fault. Paired-07 (8956 and 27416) returned equal full records for
+1,141 static shapes at a fixed point in Hoboken, 47 surface names, the
+river at -9.992 m and matching taxi contacts at 1.121 m after accounting
+for sweep radius. Ignoring the taxi hit the street. The following query
+found the car again. Probe reported 15 shapes, including after reload.
+Both native hosts expose 120 of 319 functions and 32 of 43 events.
+
+### 2026-12-21 — Mafia-RE props and sound
+
+Paired-08 checked props_demo, attachment, local-to-world detachment, animation
+and unload in the two live labs. Hf1 in paired-09 reported 0x8000000a for
+the same 224,756-byte Game Over file that played on Win32. All six Vorbis
+imports resolved to one RET in vorbisfile.dll. The included libvorbisfile64
+needs 0x348 bytes (open writes two callback vectors at 0x328 and 0x338).
+The engine's legacy allocation is 0x2d0. Hf1 now uses its checked codec with
+a separate allocation and joins refills at both Close and destruction.
+The VC6 source build also joins refills. With PIDs 7428 and 20016 both
+reported 4,185, 5,575 and 6,975 ms on a muted stream, and completed 32
+immediate open/close cycles. Hf1 joined all 32 with no worker failures.
+Paired-10 passed in PIDs 18356 and 10144, with menu sound 500 ms, positional
+loop 1,592 ms, track progress 3,345 ms, the early-close regression and
+all earlier scene checks. Both report 137/319 SDK functions and 32/43
+events. No waveform or listening test was performed.
+
+### 2026-12-21 — Car bodies, wheel contacts and Engine Note
+
+Added car_drive_state to the tail of MmlHost and regenerated C/Rust tables.
+Shared the driveline reader with retail 1.0 and 1.2. The native ports also
+provide vehicle_body, car_dynamics, car_add_velocity, car_wheel_index and
+car_wheel_contact. At rest both reported 800 rpm and 1,520 kg. Under
+Accelerate for 1.8 s in the default city start, Win32 PID 28488 and Hf1
+5968 reached 4.63 and 4.65 m/s. One engine voice after reload, zero after
+unload. The comparison used the internal sound cursor and pitch, muted.
+
+Paired-11 timed out before the taxi settled in Hoboken. The default city
+start uses material 4, Hoboken material 1. Compare each contact to an
+independent vertical ray with the car excluded and wait up to 15 s for
+idle. Paired-12 passed in PIDs 19204 and 21548 at 4.92 and 4.90 m/s,
+1,600 and 1,596 rpm. Both report 143/320 SDK functions and 32/43 events.
+Two-width offline checks also cover indirect tyre material, detached wheels
+and rejection of invalid body writes. The retail host and example compiled.
+
+2026-12-21. The paired vehicle step and player lock run on the game
+thread. In PIDs 14200 and 5992 the parked taxi received zero Engine
+steps until woken. Added a public vehicle_wake call and activated it
+for that car when Hover starts. A released secondary brake reported
+0.0079 in both games. Hover ignores the first one percent of analog
+travel and the SDK still reports the raw value. A rejected body cannot
+leak into vehicle.move. In paired-13 (PIDs 24844 and 9820) a sleeping
+taxi rose to 1.486 and 1.481 m above the road on the way to 1.5 m.
+Both native suspensions took over on reload and unload, the timed
+move expired and the car responded to real game acceleration again.
+The two-width world and Hf1 callback tests passed.
+
+## 2026-12-21 — Native indicators in both ports and retail
+
+Added the native indicator service, text resolution, pictures, help,
+console and compass. Found a shared radar bug. RadarAddObject keeps a
+dynamic collision object. The old path gave it a frame. Retail 1.2 at
+0x5fe695 and 0x5fe6b8 reads the matrix pointer at +0x3c and box at +0x24.
+Retail 1.0 at 0x550662 and 0x550685 reads the same fields. Hf1 at
+Game+209ca4 and +209d76 reads +0x50 and +0x34. Keep bounds per marker
+and update their transforms before the HUD draws. Remove references on
+actor or frame destruction and restore the old compass on final removal.
+
+Checked visible overlays, the 128x128 sight with its alpha image, text,
+a targeted car and a world point on Win32 and Hf1 (4732 and 12260).
+Hiding native instruments left mod drawing intact. Paired-14 repeated
+this in the scene test. The ports now expose 157 of 321 SDK calls and
+32 of 43 events. Retail-02 passed 26 checks each on 1.0 and 1.2 with
+host 1078fbd5, including indicators.native and the camera, combat and
+prop tests. The tests closed both retail processes by PID.
+
+## 2026-12-21 — Solver and collision subscriptions
+
+Corrected the missing safe Rust wrappers for vehicle_wake and car_drive_state.
+Both pointer widths passed cargo check with all features. Retail-compat09
+passed 577 offline checks and retail-compat-mcp01 passed 80 MCP checks.
+The solver work followed those tests. Instrumented both Win32 calls to
+C_Vehicle::Move and Hf1's Move entry (Game+e5200) and return. Preserved
+the original six floating-point arguments and result, the tyre geometry
+at step entry, the force at exit, and the handbrake's bypassed slip.
+C_car::Was_Collision at Game+320f0 receives a car as its first argument.
+It reads a mass at +774, which agrees with the +98 base and +6dc mass.
+Make the ordinary 1 m/s crash event independent of each mod's contact
+threshold. Test the original SDK client with full-width actor pointers.
+
+Paired-15 on Win32 and Hf1 (15816, 23768) saw 45 and 42 samples during
+acceleration, 30 bypassed wheels each and 6 and 4 contacts after the first
+landing. Both second landings at a threshold of 10000 returned no contact
+samples and still reported 2 and 3 crash events. Both reloaded the mod with
+no stale subscription. The stand-in also checks thread and argument order.
+
+### 2026-12-21 — Mission programs across engine builds
+
+Retail-03 (host 652a61da) passed 16 telemetry assertions per retail
+build, including Rust delivery under different contact thresholds and
+feedback ownership after a fault. No physical wheel was connected.
+
+Share host/script.cpp across Win32 and Hf1. Bind the real compiler,
+interpreter and actor-register invalidation. Verify Hf1 call sites,
+field widths and the command stride in tools/engine_lab.py. Restore
+human and vehicle events to their own switch branch after the world
+stand-in caught an accidental fall-through. The stand-in refuses VM
+calls without a binding. Paired-16, PIDs 3380 and 16316, rejected both
+malformed line 4 programs. Both delivered 42.5%, Tommy, actor slots 3
+and 67 and 8.5 through the SDK after waiting. Both stopped once on
+request and released a waiting program on reload.
+
+### Temporary actors and native model lifetime, 2026-12-21
+
+Retail-04 checked the VM, orders and camera (34 passes each with e7e2437d).
+Add the native actor factory and reuse the world service. Paired-17 caught
+a real ownership leak. A newly created temporary car keeps the creator's
+reference past GameDone, which clears both frame pointers before the base
+destructor. Follow DAN_INTERNAL_1 and drop it after Init. A human returns
+its model to the scene on GameDone. DeleteFrame releases the scene's
+reference, while LinkTo alone only detaches a parent. Limit this cleanup
+to the loader's explicitly removed actors and check the owner.
+
+Paired-18 (9856 and 26832) saw both release events, invalidation of the
+waiting program's actor, 81 car entries, relocation and occupied seat
+protection. Both retail games passed 31 checks with b85287e4, including
+two cycles of each model, orders and camera handover (retail-05).
+Sampled roads and web nodes at three points in freeitaly on both games.
+They agree on road indices 199, 189, 987 and web counts 13, 5, 9.
+
+## 2026-12-21 — Navigation and NPC orders on both architectures
+
+Paired-19 compared different city variants. Repeated the three street
+queries on both maps on all four games. Node numbers and full matching
+web responses agree within each map. Paired-20 passed. Paired-21 passed
+27 checks each with 11868 and 21040. The driver turned from 178 degrees
+and arrived. Repeated walking, following, stopping, shooting, fleeing,
+getting in the car and actor removal during an order passed. Retail-06
+passed 39 checks each with 336c8285. Both adapters expose 169 functions.
+Backups before navigation and before use points are under build/.
+
+## 2026-12-21 — Native actions
+
+Paired-22 (20692, 28696) and retail-07 (1.0 and 1.2, 2dc341e6)
+passed seven checks each. Tested two labels, cancellation, selecting
+the second action once, native automatic selection of the remaining
+entry and teardown on model deletion. Paired SDK count is 170/321.
+Regenerated methods before rebuilding the engines. A separate stand-in
+assertion sampled HUMAN_DIED between the hit response and HappenFrame.
+It now waits for the tick and still requires exactly two deaths.
+
+## 2026-12-21 — Native traffic pedestrians
+
+Added traffic enumeration, state, position handover and PEDESTRIAN_HIT
+for both ports. Paired-23 found an unconditional bridge rejection of
+pedestrian selectors. Guarded it by the binding. Paired-24 passed with
+101 slots, 9/12 active, one claimed hit and one native fatal hit on each
+port. The x64 receipt checks full-width identities. The same test passed
+on 1.0 and 1.2 with 101 slots and 14 active in each (host ec9bfc70).
+The test also rejects a stale element before dispatch.
+
+## 2026-12-21 — Actor scaling, Bounce and railway SDK
+
+Paired-25 tried to board while Tommy was driving the start taxi. The
+existing guard correctly refused. Paired-26 starts on foot before
+boarding, checks wagon 1, its local floor at y=0.664103, its speed, native
+boarding and release. It measured 1.5 during drawing and 1.0 at render
+end. Bounce scaled 19/20 models on the ports and 32/20 on 1.2/1.0.
+No outstanding owners after unload. Both retail games also passed
+39 checks each on host a111250b, including the Rust railway test.
+Profile checks cover all field offsets, call targets and the grid stride.
+Both ports report 182/321 API functions and 37/43 events.
+
+## 2026-12-21 — World-space drawing with the active graphics device
+
+The private DXVK 3.2.1 pair now builds for Win32 and Hf1. Verified both
+import tables and exports. Paired-27 passed transport and scene on both
+games. The marked sphere occupied 0/1413/0 pixels on Win32 and 0/1405/0
+on Hf1. On the same Win32 game with only the private adapter parked, the
+system D3D8 path returned 0/1163/0. Restored the adapter by verified hash.
+The engine world and Hf1 callback tests passed. The optional grip service
+now shares the retail client and provider cleanup.
+
+## 2026-12-21 — Camera manager, motion ownership and Developer Tools
+
+Ported entry hook chains and owner-scoped patches, D3D8 wireframe, native
+camera switching, lens ownership, player_car and kinematic control.
+Paired-28 verified draw interception and release on both ports. Paired-29
+exposed a player.vehicle contract mismatch. Paired-30 caught a false
+negative after an existing Colt's reserve went from 21 to 35. Fixed the
+reply and used the native give opcode. Paired-31 passed the script, tools,
+transport and scene cases. Both engines returned all six camera names,
+restored 1.22173047 radians and passed 20 camera and Developer Tools checks
+each. Retail 1.0 and 1.2 passed 40 checks each with host d20374f4.
+The second landing in the separate drive test needs investigation.
+Retail line classification is sensitive to temporal reconstruction. The
+fixed RGB test saw 29 to 44 bright pixels with DLAA on 1.2, 993 with it
+temporarily unloaded and 1394 on 1.0. Restored the graphics mod.
+
+## 2026-12-21 — Engine graphics, fog and the second landing
+
+Paired-38 through -40 passed on both ports. One earlier second impulse
+hit a car still rolling sideways at 4.7 m/s with one wheel grounded.
+Wait for four contacts, stable speed and upright pose before each impulse.
+Paired-41 diagnosed the D3D9 quad rejection. Moved the shader ceiling to
+D3D8 in the private DXVK build. Paired-42 was incomplete because x86
+image validation rejected an overlay missing from its CMake list.
+Added the translation unit and rebuilt the original-convention overlay.
+
+Both device tests, Hf1 callback order and the stand-in world passed.
+Paired-43 and -44 ran on both registered ports. The latter saw 15284
+and 15294 cyan pixels on x86, 17747 and 23696 on x64, zero before and
+after and no lost depth. A higher-priority fog request affected 94804
+and 94807 pixels across reload, then zero after release. The mod and
+then stock game regained ownership. 29/30 hardware fog calls were seen.
+Software fog still needs a native in-game fixture.
+
+## 2026-12-21 — Both engine ports render motion, UI and temporal AA
+
+Paired-45 measured UI masks across capture, hidden, owner release
+and clearing. Paired-46 read the RG16F motion target with a fixed
+camera. Idle, walking, idle and driving produced 0/18172/0/72187
+moving samples on Win32 and 0/19586/0/94090 on Hf1. No invalid
+component was detected. Skin history showed 12 mm of limb motion.
+The tests request staging readback only in the probe.
+
+Both ports ran the unified Upscaler. A cold FSR start had two missed
+submissions and two stretched frames on each. Keep native resolution
+and zero jitter through the first completed fence, then reset temporal
+history. Derive bridge status from all current owners. Paired-47
+verified AMD FSR 3.1.6 Quality at 682x512, DLSS Quality at 683x512,
+DLAA at 1024x768, F12 back to FSR and a hot reload on an RTX 3070.
+Zero missed or stretched frames in those samples. The projected mark
+was centred and disappeared when cleared. Nine engine staging tests
+passed, including a core refresh between optional-mod updates.
+
+The two retail labs repeated all five Upscaler states with zero missed
+or stretched frames. Both ran the depth, UI, fog and fixed-camera
+motion tests. Idle/walk/idle/drive yielded 0/18203/0/72589 on 1.0 and
+0/18254/0/92658 on 1.2. Retail-10 added 40 checks per game with host
+9d0b22ec. Both passed. After all owners left the bridge it still
+reported the previous frame's jitter. Clear that diagnostic when a
+native frame begins and require [0, 0] after the last owner releases.
+
+## 2026-12-21 — Actor geometry includes opt-in native skinning
+
+Verified GetVertexPos in both retail LS3DF images and on the two ports.
+The stdcall implementations end in ret 8 at 1.0 +52610 and 1.2 +54e30.
+The VC6 overlay in this run used +55200, Hf1 +57180. Both Hf1 tables
+dispatch to the same entry. The SDK flag is available to C, C++ and both
+Rust widths. Both Rust checks with all features passed.
+Paired-48 and retail host d77b3148 returned 818 positions and normals
+and 952 triangles on each Paulie. The two simultaneous instances had
+different local geometry when one ran. Both public mesh queries agreed,
+the bounding boxes followed each model and the rigid query still returned
+zero. Repeated the Upscaler and graphics probes on all four builds,
+including checking the jitter after disabling the last provider.
+
+## 2026-12-21 — Native Mafia-RE pages
+
+Shared menu registration, layout and panel code with both ports. Bound
+the actual page allocator, components, navigation, text lookup, commands
+and cleanup. Paired-49 passed menu and panels on Hf1 and the Win32
+rebuild. Original 1.2 and 1.0 passed menu_navigation.py together with
+reload, arrows, Tab, wrap and same-anchor items. Offline tests reached
+577 passing assertions after correcting idle gfx.state before device
+attachment and the demo naming check. Neither retail profile was reset.
+
+## 2026-12-21 — Profile parity and Telemetry
+
+Added native profile progress and shared the statistics collector.
+The initial extra-item probe expected immediate insertion. The SDK
+specifies the next menu creation, so the test now reselects the same
+profile before reload. Paired-51 passed, including checking file hashes
+after Escape. Paired-52 used a kinematic pose which bypasses the native
+driveline. Paired-53 pressed Accelerate through engine input instead.
+Both SDK overlays survived reload and agreed with the speedometer.
+The retail 1.0 and 1.2 labs passed the same statistics and overlay checks.
+Their standalone Telemetry 0.9.1 was left intact. The SDK example was
+tested with a separate temporary manifest. Mafia10Fixes loaded retail
+host dcce5e8f8226e205 after a verified backup and a process-local
+RunAsInvoker launch. Verified Upscaler 0.3.2 and Developer Tools 0.3.0
+on the profile picker. No profile was selected on that run.
+
+## 2026-12-21 — Registered inventory entries in both engines
+
+Kept the shared ID and ownership rules, with allocation and table
+replacement owned by each engine. Verified Hf1's table load, allocation,
+release and count against the image. Nine installer/profile checks passed.
+Paired-54 and -55 and both retail tests passed the SDK item cycle. Reopened
+both engines to verify the persisted ID. Restored the four original
+registries after testing. The Lucky Bastard garage now has a paired check.
+Hf1 exposes 222/322 SDK calls and Win32 223/322 with 37/43 events.
+
+## 2026-12-21 — Actor and traffic animation handover
+
+Paired-57 tested the animation catalog, native play, stop, replace and
+unload with the same checks in the 1.0 and 1.2 labs. Paired-58 checked
+contact and handover from a separate SDK mod. With the same provider set
+the four labs passed. An active ragdoll mod can consume the filter before
+the observer's filter while still delivering both impact notifications.
+Hf1 exposes 231/322 calls, Win32 232/322 and both support 37/43 events.
+The older retail test with a physical body sometimes reported a shift
+during the manual get-up. Investigating the native contact at that step.
+
+## 2026-12-21 — Handover fixture and the traffic ray
+
+Separated two effects. The old test placed a car corner across the rising
+body on curved paths. The common kit and SDK fixture now checks actual
+collision boxes and clearance in all directions at the current position
+and the next step. It still requires a real intersection on the old path.
+Three successive physical obstacle checks passed in each retail lab.
+
+With the separate Ragdoll provider, repeated handled read faults in
+Game+F46C3 (1.0) and Game+7ACD3 (1.2) led back through OwnedObjects to
+the SDK ground ray. It mistook a traffic element for an actor. Exclude
+one embedded primitive instead and skip enumeration entirely on static
+queries. Both retail runs with the provider then recorded zero of these
+faults. Removed the temporary stack capture. Paired-61 and both retail
+builds passed the independent SDK contact, exclusion and recovery case.
+
+## 2026-12-21 — Walker fixture and offscreen cameras
+
+Selected the closest healthy active pedestrian in the get-up fixture. A
+distant walker could leave the active list during the measurement. Repeated
+the obstacle case on both retail builds with no trapped query faults.
+Paired-62 and the two retail labs passed the view ownership, audio,
+backdrop and stereo tests. Comparing the window with the actual eye
+surface exposed a D3D8 cache mismatch in the private DXVK adapter.
+Corrected it for both ports and kept the 840 x 880 regression at a
+1024 x 768 window. The asymmetric comparison measures below the Free Ride
+help text. The 1.2 lab's DLAA was unloaded for that session only. See
+[the port notes](MAFIA_RE_X64.md) for counts and remaining limits.
+
+## 2026-12-21 — observed geometry and buffer checks in four games
+
+Shared the draw observer, capture, visibility rules and buffer renamer
+with the two ports. Updated draw_probe to use SDK actor and pedestrian
+identity and retain it with each sample. The first retail comparison
+picked a remnant of the stock material under a custom Falconer. The new
+test selects the drawn shell by its bounds. A second issue came from
+creating a separate D3D9 factory below DXWrapper for the buffer test.
+Using the live device parent preserved the wrapper and its hooks.
+Paired-63, paired-64 and retail 1.0 and 1.2 passed. The probes only
+load during each test. See [the port notes](MAFIA_RE_X64.md).
+
+## 2026-12-21 — Port shader, normal and shadow rendering
+
+Ran the same SDK probe, camera and fit checks, hot reload and sun
+shafts example on Win32, Hf1 and both retail editions. Corrected
+the duplicate build source lists that left three generated overlays
+out of the embedded build and added a build-input regression. Caster
+counts now vary with radius on Win32 and track retail 1.0 closely.
+The combined four-game load also produced a missed FSR reply on
+Win32 (paired-65). The two-port rerun passed all five graphics cases
+(paired-66). See [the recorded measurements](MAFIA_RE_X64.md).
+
+## 2026-12-21 — FSR under four concurrent game instances
+
+Bound the acknowledgement deadline to frame cadence and measured
+worker time separately. Preserved pending cold setup across slow
+unload of the previous sidecar module. Paired-68 and both retail
+labs passed all provider transitions with zero stretched frames.
+A deliberate 14.5 second unload on both retail versions verified
+full-size rendering during the wait and recovery without user input.
+
+## 2026-12-21 — Mission opening and save restoration
+
+Implemented transient frame indexes for block and script readers on
+both retail and both engine builds. The Hf1 collision reader keeps its
+driver lookup and indexes only the fallback. Merge redundant loading
+screen paints on Hf1 only. Restored native Win32 drawing after a
+17 ms increase at Old Prison in the first experiment. Added pointer
+comparison, duplicate-name and fallback tests and the paired
+`tests/game/mission_load.py` benchmark.
+
+All four builds passed the railway, hotel and prison state checks.
+Hf1 matched 5,616 indexed requests at the railway and cut that warm
+load from 3.980 to 2.170 seconds in the separate repeat. See
+[the timing protocol](MAFIA_RE_X64.md#mission-loading-december-21)
+for the three-run data and the effect of background file copies.
+`tests/run_tests.py` exited 0 with ALL PASSED. Both package checks
+passed. Installed retail host dc7b2b4664e8 in Mafia10Fixes and verified
+its loaded image and all three hooks at the menu. Backup is
+`build/engine-labs/Mafia10Fixes-retail-61db4a22e164fd.zip`.
+No game data, archives or graphics presets were replaced.
+
+### December 21, Hf1 x64 mission restore
+
+Restricted follow-up work to the registered Hf1 lab. Inspected the
+resource scan, frame writers and GameInit in the pinned images. Added
+native-result comparison and a previous-loader baseline for Hf1.
+The first city comparison with resource, register and vehicle changes
+took 2.071 → 1.253 s. All 31 nearby car names and positions matched
+within 1 cm. Eleven saved garage cars previously fell at the temporary
+origin until the native timeout. See [the x64 path](MAFIA_RE_X64.md#hf1-load-path-on-x64).
+
+### December 21, Hf1 scene and archive work
+
+The local archive cache returned the native bytes on all 460,201
+checked reads of slot 375 (pack4-verify). The first scene index tried
+to remove frames through the name chain and took 1.446 and 1.488 s.
+An address index for removal brought this to 0.775 and 0.799 s. The
+subsequent sector-verify run matched 76 scene queries, 207 script
+references, 12,785 model slots and 8,874 reverse child steps. The
+cache writer operates on private buffers after loading. Retain stock
+loading on a missing cache or any range still being prepared. Only the
+Toiko Hf1 lab was updated. Measurements in build/engine-labs/fast64
+are fresh processes with warm OS file caches.
+
+### December 21, Hf1 direct entry and mapped reads
+
+The archive API retained ownership of decoding. Moving mapping below it
+avoided the extra copies in a rejected 32 KiB read window experiment.
+See mapview2 and load-mmap14. A menu entry into Freeride initially had
+no archive hits because SaveGameNew runs after Open and before Init.
+Verified the Hf1 call sites and covered that interval. The first live
+check still had no hits. The 29-byte Init signature exceeded the runtime
+limit of 24. Verified a 22-byte whole instruction prefix and added an
+offline length check. Rechecked four entries plus slot 375 on Hf1 with
+fresh processes (city17, country17, night17, small17, reg17). The
+stand-in checks that failed opens and foreign Init calls respect ownership.
+
+### December 21, Hf1 shared archive reads
+
+Removed the DirectSound duplication worker experiment. It lowered the
+time spent inside the sound-open wrapper but made the whole load slower
+in five pairs (0.749 to 0.827 s). Kept the opt-in voice timings. Two
+script initialization paths also called the settling loop. In script21
+the applicable call took four steps to rest versus 2,620 before timeout.
+Normal gameplay keeps the original script calls.
+
+The initial packs repeated almost half their raw bytes. Added one-hop
+ordered read plans and borrowed blocks. The hotel needed only 47 MiB
+but fetched about 121 MiB with 1 MiB blocks. Tested all eight entries
+again with 64 KiB blocks. The hotel now prepares about 57 MiB. The
+stand-in confirms that a missing donor leaves the owner's own bytes
+usable and a damaged block cannot supply any bytes. See MAFIA_RE_X64.md
+and build/engine-labs/fast64/*23-* for times and read counts. Archived
+the two obsolete sets of locally generated images outside the lab.
+
+### December 21, Hf1 save boundaries and texture lookup
+
+The cursor trial used the native absolute seek and checked 468,608 pairs
+of archive fields. Applied the two stores in the locked cache-hit path.
+Compared the texture table index with LS3DF's reverse scan and added
+case-sensitivity and cross-thread close guards to the file readers.
+Separated unplanned reads from late workers. snap29 passed the original
+three saves plus 497, 590 and 530 against the native baseline. Save 497
+starts in a moving car. At the return from SaveGameLoad, moving28 matched
+all 53 cars in four processes. A live query taken even 22 ms later moves
+the player by about 45 cm. Use the synchronous snapshot for moving
+starts and keep the original position tolerance.
+
+### December 21, Hf1 scripted arrival
+
+The city restore did not go through Open. Retained large complete
+archive entries until scene close, then checked the same-scene read
+against all 5,853,708 native bytes. Added guarded loose path misses and
+the suspension stability test. The next 375 trace showed a 661 ms gap
+after MissionLoaded. Three profiles located C_game::LoadDiffData in
+the script at that point. Gave the synchronous reader the existing
+indices and an independent file plan. change33 checked 307 scene
+queries and 15,457 cached reads in dif15g.chg with zero differences.
+All 59 restored vehicle positions and velocities matched in the four
+processes. This check is separate from Old Prison's parked car drift.
+load-arrival33.log compares two alternating pairs per entry. From open
+through update four the crossing went from 4,536 to 893 ms and city
+Free Ride from 2,657 to 516 ms. Neither clock includes menu startup.
+
+### December 21, Hf1 x64 checkpoint 1
+
+Verified 21 working files against the recorded hashes and tested both
+nativeheap and heap-trial backup archives. The staged x64 lab passed
+engine_lab --check. It still contains the opt-in allocator experiment,
+disabled by default. Removed it from source after six pairs with small
+batches and five with large batches showed no reliable end-to-end gain.
+
+The expanded load sweep passed 590 and 410 and stopped at 385, Sergio
+in the port. Both deep36-385-fast and docker36-385-off failed while
+restoring Delnik3's combat target 253. Next check whether the save lists
+that target and whether the scene registers it before loading actions.
+No fix for 385 has been staged yet.
+
+### December 21, Hf1 windowed mouse ownership
+
+The owner could click through the focused 1024 by 768 game to another
+application. GetClipCursor returned the full desktop (-1920, 0 to
+4480, 1080) while LS3D drew a relative pointer. The x64 host does not
+include the retail resize handler. Its primary windowed swap chain now
+binds a game-thread subclass for the LS3D client. It excludes the frame,
+releases on deactivation and modal loops, and detaches on reset, device
+release, window destruction or stop. No mouse warps or ShowCursor changes.
+
+An early test observed a visible desktop arrow during activation.
+Select the empty shape explicitly on return and use the desktop cursor
+state for frame checks. For asynchronous restore, synchronize with the
+window thread before sampling. The new hidden-window fixture passed
+EngineTest.test_hf1_callbacks. Two consecutive runs of
+tests/game/hf1_cursor.py passed background menu launch, foreground
+00menu and save 375 (mise15-mesto). Each foreground case checked 20
+release/return pairs, nested modal loops, three real minimizes and
+restores, and shutdown. The observed client was (55, 55 to 1079, 823).
+No physical input was sent. Exclusive presentation was not exercised.
+
+Only the registered x64 host and manifest changed in the lab. Package
+5bb1a59145a546a0 passed engine_lab --check. The host starts with
+231856718cbb. The original host is in the verified backup
+build/engine-labs/mafia-re-x64-backup-8bdb648c1aed7dcc.zip and the
+source snapshot is build/before-hf1-window-cursor.zip. This rebuild also
+incorporates the prior removal of the disabled allocator trial.
+
+### December 21, Hf1 Garage crash diagnosis
+
+Game_3180_20261221_145329.dmp belongs to the interactive profile 4 run.
+Slot 290 reached mise12-garage before the fault. The exception context
+and path record identify a [missing web node](MAFIA_RE_X64.md#garage-single-waypoint-crash)
+in obstacle avoidance. The MCP inspection summary omitted x64 registers
+and shortened the address, so the comparison used the dump's AMD64
+context and the full address in the matching report. This differs from
+the slot 385 combat-target failure. No game restart or code changes.
+
+### December 21, Hf1 Garage and Harbour repairs
+
+The [two AI readers](MAFIA_RE_X64.md#garage-single-waypoint-crash)
+now have verified offsets and x64 stand-in probes. Profile 4 slot 385
+failed with both native and fast readers before the fix. The first guard
+left two aims missing. Checking the engine's decoded player records
+exposed the overlapping GUIDs. In host d2f8011d83b5 PIDs 29972 and 18580
+resolved 30 player references each with no lost aims. Garage PIDs 11756
+and 8784 also ran for eight seconds. No direct point was observed in
+those two runs. Keep testing the actual avoidance branch. Only the
+registered Hf1 lab was run. Backups are build/before-hf1-garage-port.zip
+and build/before-hf1-restored-ai.zip. The Hf1 callback test and ten
+engine lab tests passed.
+
+### December 21, Hf1 transitions and chase replay
+
+Measure the first successful device submission after a real tick and
+render, including shutdown, save replay and script startup. Fast mode
+leaves the previous frame visible during progress and the initial clear.
+The first sweep covered 7 saves via the launcher and 92 via the load
+menu, including five starts without a player. All reached their scenes
+with zero earlier submissions. Slot 200 crashed in processes 472 and
+17960 with fast and native readers. The [chase layout](MAFIA_RE_X64.md#saved-chase-routes)
+explains the bad dropped-item count. Build 6294320b3d9f passed both
+cases in PIDs 12180 and 22608. The observed end-to-end times were
+376 ms fast and 1,623 ms native. The latter showed 82 progress frames
+and a clear. The same build opened the remaining slots 584, 585 and 590.
+The live profile had 105 numbered files and 103 actual menu entries.
+The first pass spans builds and is not a final qualification.
+The callback fixture and ten lab tests passed. Backups include
+build/before-hf1-presentation.zip, build/before-hf1-chase.zip and
+build/before-hf1-garage-init.zip.
+
+### December 21, Hf1 parking and sound
+
+The voice1cmp alternating pairs used the deferred voices trial against
+the previous fast build. Median first presentations in ms changed from
+956 to 828 on the crossing, 386 to 332 in the garage and 1,334 to 1,208
+in slot 460. Harbour had essentially no difference. On 19b65bda6a84 the
+parking test separately took 460 from 1,262 to 709 ms, 415 from 1,126
+to 659 and 540 from 1,261 to 659. Each is a single diagnostic comparison.
+See [Hf1 transitions](MAFIA_RE_X64.md#hf1-transitions-to-the-first-presented-scene)
+for the placement differences. The moving save 497 matched on all 53
+cars. PID 16568 ran nine successive saves via the menu including 290,
+385 and 200, with 203 successful plays, no failures and all 12,250
+deferred sound copies released at the final close. Local observations
+are in build/engine-labs/fast64/{voice1cmp,park1,park-session}.jsonl.
+The next experiment starts from build/before-hf1-startup-view.zip.
+
+### December 21, Hf1 full menu and direct-path witness
+
+The park-menu-all run on 19b65bda6a84 reached all 103 visible saves
+in 60 scenes with no unresolved aims. Five scenes started without a
+player. No progress paints or earlier presentations in 7,938 requests.
+Median transition 482 ms, p95 773 ms, maximum 1,264 ms at slot 515.
+The decoded chase and 54 dropped weapons passed cursor checks. This
+was a launch and early-tick test, not a playthrough.
+
+The first vector in the PID 3180 path matches the Garage's Paulie
+exactly. A direct walk to the original target reached it without
+calling the repaired branch. Adding a person midway triggered it
+and Paulie still arrived. The permanent obstacle test on e766c7a68336
+passed with both native and fast readers in PIDs 22240 and 17924.
+The reported endpoint errors were 72 and 143 mm within a 250 mm
+requested radius. Both games continued ticking after removing the
+test person.
+
+### December 21, Hf1 startup render and save round trips
+
+The precheck2 experiment compared three pairs at each of seven slots.
+Keeping the name index warm and limiting visual work on undisplayed
+ticks reduced the median for 515 from 748 to 651 ms, 460 from 717 to
+612 ms and 550 from 779 to 658 ms. Hotel stayed at 200 ms. The
+precheck1 captures covered the first playable view and car poses.
+On e766c7a68336 the x64 writer and reader round-tripped 200, 385, 290
+and 375 with temporary restore points. The chase used 79 widened
+nodes and Harbour had three weapon records. The test did not change
+profile save contents.
+
+The next opt-in experiment (77d32347062c) held native references across
+a single scene change. The first six city transitions reused about
+1,150–1,200 opaque DXT1 textures each. Do not select this mode for
+normal play without invalidation and ownership checks. Two long
+reference runs (no texture reuse) had one outstanding sound copy
+after a close. Shorter repetitions released all copies.
+
+### December 21, Hf1 steamship ownership
+
+The third traced city series (diag3) identified the outstanding sound
+as bridge_boat.wav, still holding both the buffer and 3D interfaces.
+In 515 both sound frames had reference count one and a model parent.
+After restoring 290 both retained a reference and had no parent. The
+Hf1 bridge starts at Game +177ee0 and cleans up at +177df0. The loop
+creates two children at +27d0d0 + i * 0x38 + 0x30. Its teardown releases
+the other three object fields, just as in C_bridge.cpp. This accounts
+for two abandoned sound frames even if neither horn uses a deferred
+buffer. Verify the frame layout and virtual release in LS3DF too.
+
+On f8c97e2f210c the same transition cleared both slots. The ships-long1
+session completed 26 loads including two in place. All 24 intermediate
+close samples balanced, as did the last close with 50,707 copies
+released, 1,241 plays and no failures. The bridge retired 21 pairs of
+horn frames. Check every close in the session test.
+
+### December 21, Hf1 texture lifetime and full menu
+
+The guarded-c1 through c3 and guarded-t1 through t3 sessions on
+8d0f24 compared 24 city changes. Transfer won 19 with a median 37 ms
+gain. Small scenes did not consistently recover the cost. The next
+build limits reuse to large lists and rechecks file changes before
+transfer-only hits. See [eligibility and commands](MAFIA_RE_X64.md#hf1-transitions-to-the-first-presented-scene).
+The last backup before enabling this mode is build/before-hf1-handover-scope.zip.
+
+On 5e08534cccae, view-handover-no and view-handover-on matched the
+restored player and all 499 car position and velocity samples across
+eleven loads. Six city transfers retained 1,149 to 1,189 textures.
+Creating and removing a temporary Maps file each blocked one transfer
+in watch-handover-final. The next load recovered in both cases.
+tools/play_hf1.cmd started the registered lab at profile 4's main menu
+with the private x64 runtime and default settings.
+
+The final-menu-all and final-menu-rest logs together cover all 103
+slot and scene pairs of park-menu-all. A background launch asserted
+on foreground activation at the menu after 96 entries. That process
+closed before its load. The remaining seven ran separately. The sweep
+reached 60 distinct scenes, including five starts without a player.
+All 7,938 progress requests had zero paints and there were zero earlier
+submissions. There were 143 restored player references, no unresolved
+aims, 28 chase nodes and 54 dropped weapons. Times to the first submitted
+scene ranged from 95 to 857 ms, with a median of 436 ms and p95 of
+691 ms. Slot 550 took longest. These measurements sample the initial
+ticks only, with the local cache already populated.
+
+### December 21, Hf1 paired timings on 5e08534cccae
+
+The final-chain session used PID 15860 for 20 loads, including three
+restores in place. The six Maps checks retained 0, 1,161, 0, 1,146,
+0 and 1,175 textures respectively. No lost aims, sound errors or earlier
+presentations. The final close balanced 31,520 deferred copies with
+762 actual plays and 28 steamship sound releases across the session.
+The in-place samples took 401 ms in 375, 125 ms in 385 and 233 ms
+from 515 to 540.
+
+The table gives milliseconds to the first successful scene submission,
+median of three starts of each mode in alternating order after a verify
+run. Each pair has its own fast samples. Native here uses native load
+and progress behavior with the crash repairs. Progress selects the
+previous accelerated loader with the throttled screen. Both runs use
+profile 4 and fresh background windows. Local receipts in
+build/engine-labs/fast64 are final-native, final-progress,
+final-progress-rest and final-progress-chase.
+
+| Start | Native | Fast in native pair | Progress | Fast in progress pair |
+|---|---:|---:|---:|---:|
+| 200 | 1,602 | 216 | 362 | 218 |
+| 375 | 4,554 | 683 | 963 | 764 |
+| 460 | 3,662 | 582 | 1,332 | 581 |
+| 290 | 2,147 | 261 | 461 | 272 |
+| 385 | 1,754 | 261 | 419 | 263 |
+| 155 | 1,459 | 192 | 285 | 183 |
+| City Free Ride | 2,683 | 427 | 570 | 437 |
+
+Slot 375 had one 1,292 ms fast sample in the progress series. File
+probes, name scans and the scripted change were all slower. In twelve
+additional attempts through the load menu (final-crossing-time), the
+range was 683 to 764 ms, median 698 ms. Median main-thread CPU time
+was about 688 ms across a slightly wider interval around the request.
+No single cause of the outlier was established. Treat the sweep
+maximum as a sample, never an upper bound.
+
+The first 200 comparison stopped on a 59 mm live position difference.
+In final-chase-live, all eight starts matched the synchronous player
+state, inventory and chase record. Two people then entered the moving
+truck. The first observation came at tick 21 in the reference and
+32 to 37 in fast mode. Compare the same named vehicle, passenger
+position and simultaneous world-space offset after a confirmed entry.
+The seven native-pair starts had identical local positions and at most
+2.5 mm spread in world-space offsets. Negative checks rejected a
+different vehicle, missing entry, wrong seat, wrong offset, a shifted
+restore and a stationary position error.
+
+All seven final-native verify runs together checked 1,982,974 archive
+reads without a mismatch. The separate final-no-archive run used
+`--baseline mapped` for two pairs, keeping the other optimizations.
+With the decoded archive cache disabled and enabled, slot 375 took
+920 and 718 ms, 290 took 331 and 276 ms, and 460 took 752 and 582 ms.
+This keeps the OS cache intact and does not model a cold boot.
+
+PID 17056 launched with tools/play_hf1.cmd --background and no trace
+variables. Slots 375, 290, 385, 200, 460 and 465 each reached a live
+player, a non-flat captured frame and 132 additional ticks. The same
+process returned to the main menu. Separate native x64 save round
+trips on 200, 385, 290 and 375 took 63, 144, 99 and 647 ms to the
+next scene frame. The first two decoded 79 wide chase nodes and three
+wide dropped items respectively. No temporary restore points remain.
+
+Free Ride updated mafia004.570 during the two benchmark series.
+Backed up the final test state to build/before-hf1-final-profile.zip,
+checked that only the expected slot differed and restored its 141,871
+original bytes from build/before-hf1-garage-port.zip. All 106 files
+of profile 4 matched the initial backup byte for byte with the game
+closed. Modification times are separate from save contents.
+
+Final validation passed ten engine lab tests, the Hf1 callback fixture
+and x64 callback, present-only and world stand-ins including timers
+and saves. The profile verifier returned 20 sites. The x64 package
+check passed for mafia-re-x64-4bcc74b2da315b87.zip. The installed
+manifest verified all 69 package payloads and preserved nine local
+antialiasing files. Relative to the initial manifest the only changed
+payload was mml/runtime/mafia-re-x64/MmlEngine.dll, SHA-256
+5e08534cccaea6e1be08601cbd379830d7f6c4698476e9dc08d71c4a388000da.
+
+### December 21, windowed Hf1 mission and menu fades
+
+The owner wants changes installed and the updated game left running.
+Disabled the hello_rust sample overlay with its persisted show setting
+in the registered x64 lab. Backups are build/before-hf1-fade.zip and
+build/before-hf1-menu-fade.zip. The fast loader now animates a black
+DirectComposition visual in parallel with native loading. PID 19092
+showed the first crossing submission at 734 ms with zero added wait,
+and an in-place Hotel restore at 201 ms including 133 ms of wait.
+
+The first implementation waited for the gameplay render before
+revealing the screen. The owner reported a black car encyclopedia.
+Main.cpp enters GM_Carcyclopedia directly after Init, without the
+normal game loop. PID 19092 had menu frames but no world arrival.
+Release on the first successful primary submission. Keep the world
+arrival metric separate. On 8834371bdebf the displayed showroom
+reached full brightness near 306 ms with cubic easing in both
+directions. Build 3e6067c8d48b adds a separate 50/50 ms
+return. In PID 10000 the showroom and Hotel first submissions came at
+200.900 and 200.294 ms. The two menu returns submitted at 51.283 and
+50.420 ms. Live client brightness fell to black and recovered on each
+transition. Only the game window was sampled. Timing starts at scene
+entry and excludes preceding menu navigation.
+
+The x64 callback fixture and package check passed for
+mafia-re-x64-02bb8d8c4fd1f159.zip. The live run continued with the
+owner testing in the same process. The first 32 fades included 25
+scene entries and seven returns. The latter started revealing the
+menu at 50.420 to 51.283 ms. All 21 save restores had zero earlier
+submissions and zero progress frames. The check in hf1_scenes.py
+verified the live receipts and rejected three incorrect timing cases.
+Use --transitions to repeat the showroom and Hotel round trips in a
+fresh process. The current session was kept open for the owner.
+
+### December 21, Hf1 desktop launch and CPU diagnostic
+
+The owner selected W:\Mafia64LAB\Game.exe next to A1.dta. The inner
+Mafia-RE-x64\Game.exe still matches 2332f9324961. The native launcher
+addf17a7ace1 checks the eleven original images and three staged DLLs
+in parallel. The check-only process took 62 to 67 ms, down from 141
+to 157 ms serially. The launcher passes the data and runtime paths,
+windowed menu and profile 4 to the child. No persistent environment
+changes. Backup before staging in build/before-hf1-direct-start.zip.
+
+Of 523 early samples, 366 landed in LS3DF's CPU speed measurement.
+The only caller passes the result to the startup log. Sample TSC
+against QPC during graphics startup instead. The direct child took
+2155 and 2202 ms before the change. On the staged build it took
+2298 ms with MML_HF1_NATIVE_CLOCK=1 and 1272, 1222 and 1250 ms with
+the new clock. Both reported 2400 MHz.
+
+Hf1 callbacks, ten engine lab tests, both DXVK tests and package
+mafia-re-x64-cd70baafcc33b18f.zip passed. The live transitions check
+in PID 16536 submitted the showroom and Hotel at 201.441 and 209.491 ms.
+Menu returns submitted at 50.510 and 50.982 ms.
+
+Two five-run desktop batches through tests/game/hf1_startup.py took
+1395, 1520, 1594, 2257, 2282 and 1364, 1333, 1333, 1334, 1332 ms to
+the main menu log entry. The second batch reached engine attachment
+at 714 to 748 ms. The two slower runs remain unexplained. No cache
+flush or Windows restart. Each process confirmed Hf1, 00menu, the
+interactive menu, profile 4 and no mod fault. The final manual launch
+reached the menu in 1356 ms. Reopening kept the same game PID 480.
+Confirmed focus, clipped cursor and hidden sample overlay.
+
+### December 21, Hf1 startup archive library
+
+The owner wants continued acceleration below 200 ms. The fade duration
+is a visual setting. Different missions have different cities. Keep live
+scenes and mission state independent. Backups in build/before-hf1-eager-resources.zip
+and build/before-hf1-ram-pilot.zip. The pilot cef308ea5d48 served 476,819
+verified reads on 375. The second build eb9fa4b0c16d also serves completed
+entries while preparing the rest, with priority for shared graphics.
+See [architecture and repeat commands](MAFIA_RE_X64.md#hf1-archive-resources-in-ram).
+
+The catalog found 36,314 names and six empty entries. All 36,308
+nonempty files fit in 2,733,715,714 bytes. No unsupported entries,
+short reads, duplicate identities or missing files. PID 12616 checked
+461,235 reads and 15,609 change-file reads against the native reader
+with zero differences. An early request two seconds after menu entry
+saw 21,294 files ready. RAM served 113,141 of 460,869 requests and
+9,655 of 15,609 change reads. The combined verification including
+the menu checked 488,705 hits. Work resumed after the mission load.
+
+The Maps session on 515, 460, 415, 497, 375 and 515 in PID 28500
+served 2,669,524 of 2,669,524 archive reads from RAM and balanced
+13,198 voice copies. Texture transfers kept 0, 1161, 0, 1146, 0 and
+1175 textures. The control PID 31564 had two slow starts above 1.1 s.
+Do not infer a general speedup from that session. Alternating fresh
+processes on 375 gave 854.374, 746.123, 702.733 ms with no-preload
+and 780.458, 690.937, 674.625 ms with the library ready. The latter
+prepared in 7035, 6854 and 6800 ms including menu initialization.
+All timings to first scene submission exclude prior menu navigation.
+The comparison excludes preparation. No change to the fade or saves.
+
+The immediate-entry test on eb9fa4b0c16d exposed contention. The first
+showroom submission took 1455 ms, followed by an 806 ms menu return.
+The background worker repeatedly reacquired the same mutex. Build
+afc9c75a30df signals foreground intent before taking the gate and wakes
+the worker after retirement of the scoped hooks. In PIDs 27844, 9072
+and 22608 all twelve handoffs took 0.003 to 0.353 ms. Showroom submissions
+took 200.439 to 200.973 ms and Hotel 201.259 to 224.627 ms. Main menu
+returns took 50.504 to 51.244 ms. All three sessions closed during
+preloading. The desktop timing test now handles the short gap when
+LogInit moves the previous log before creating the next one. Its initial
+FileNotFoundError was in the observer. The game reached the menu and
+completed preparation in PID 6880.
+
+### December 21, raw submission timing
+
+The owner removed the loader fades for measurement. Backup in
+build/before-hf1-raw-submit.zip. Build 87b46f3f49ad removes the
+DirectComposition layer and the wait in the submission path, including
+on menu return. A new log receipt times the first successful submission.
+The transition test also checks the independent gameplay criterion.
+The installed engine has no dcomp.dll import. The showroom, menu,
+Hotel and menu in PID 20416 took 71.894, 41.552, 224.851 and 29.873 ms
+during preload. PID 18368 took 40.614, 29.230, 156.421 and 19.422 ms
+after preparation. Menu scenes require no gameplay tick.
+
+Six fresh processes, profile 4, using hf1_scenes.pick for each slot in
+the order below. Use the main menu for the first load, the pause menu
+thereafter and a 450 ms observation interval. PIDs 6648, 16284 and 13204
+used no-preload. PIDs 1904, 2060 and 17676 used the ready library. Order
+was control, three prepared sessions, two controls. The OS cache was
+unchanged. All 36 first submissions matched the gameplay timestamp,
+with zero earlier submissions, progress paints or unresolved aims.
+The prepared runs served 4,893,287 of 4,893,287 archive reads in RAM.
+Preparation took 6710, 6781 and 6765 ms in the background. The following
+values in ms exclude that work and menu navigation. Three samples per
+slot are descriptive only. Do not mix with the old fade measurements.
+
+| Slot | Page reader | Prepared archive library |
+|---|---|---|
+| 155 | 191.228, 185.333, 213.110 | 175.236, 171.664, 151.558 |
+| 385 | 302.740, 324.398, 293.044 | 243.056, 234.021, 240.613 |
+| 460 | 667.800, 632.497, 638.539 | 548.744, 586.927, 552.116 |
+| 375 | 875.600, 761.677, 768.046 | 704.192, 667.304, 676.547 |
+| 515 | 761.766, 724.815, 678.778 | 576.326, 590.922, 568.871 |
+| 165 | 212.331, 223.312, 208.721 | 177.548, 179.420, 171.011 |
+
+Separate verification in PID 16852 matched all 459,082 base reads and
+15,609 change-file reads in slot 375 against the game. Package
+mafia-re-x64-2dfc1136ee8d871e.zip. The inner game binary and the
+outer launcher remain unchanged.
+
+### 2026-12-21 Hf1 prepared resources, first measurements
+
+The archive library still left LS3DF parsing and construction on the
+critical path. Slot 375 from the menu in PID 10340 took 669.503 ms.
+Of that, Open took 215.623 ms (including 78.850 ms in the block
+reader), Init took 220.350 ms and scripted changes took 46.328 ms.
+The save scope including Open and Init took 491.837 ms. The remaining
+time includes the first simulation ticks and drawing. The archive
+readers already hit RAM. A separate sampled run identified model
+construction, DirectSound, vehicle setup and frame registration.
+
+Preparing 8,192 DirectSound buffers in PID 16772 was counterproductive.
+Closing a city took 217 to 259 ms instead of 79 to 85 ms. Keep all
+9,286 eligible mono PCM descriptions and rank the resident device set
+by references in the installation's tables and scene files. Test the
+actual driver's ability to duplicate and spatialize each sample.
+PID 17820 compared prepared data with the unmodified reader across
+375, 460, 515, 155, 385 and 165. No PCM differences were reported.
+
+All 25 block lists could be parsed. The driver calls Close from Init
+at LS3DF+1896b. Only retire an existing pool at that boundary. The
+game also rewrites existing .565 files during normal loading. Exclude
+all loose stems and their variants, and watch directory membership.
+Watching every last-write event discarded unrelated archive textures.
+PID 8120 consumed 638/648, 641/649 and 625/637 freshly prepared props
+in 375, 460 and 515. None came from an earlier scene. The native
+reader still restored all transforms, registrations and game state.
+Control PIDs 11248, 30992 and prepared PIDs 21300, 31552 used
+155, 385, 460, 375, 515, 165. First submissions for 460 were
+562.197 and 567.861 ms with RAM alone, 478.458 and 481.340 with
+prepared props and samples. These are exploratory runs.
+
+The material reader at LS3DF+2d910 passes the return of +2d110 to
+IGraph. The owner now selects the same creation flags for the ranked
+v29 opaque image requests and retains only verified DXT1 objects.
+PID 7136 created 1,096 of the first 1,536 requests and found the
+other 440 already in the graph. The 375 replay had 367 texture misses
+in the main load and used prepared images 473 times plus 30 in changes.
+The additional gain over props was small on repeated city switches.
+
+Shutdown defect during development. Game_12988_20261221_200830.dmp
+identified a stale image in the pool destructor after six successful
+loads. The same lifetime error appeared in mesh teardown on previous
+trial builds. Window close at LS3DF+75180 bypasses driver Close and
+calls IGraph::Close, whose +6ce0e loop releases even references held
+outside the graph. Retire the entire pool on entry to either Close,
+before the adapter stop callback. Check for new crash reports by PID
+after the test process exits. Repeated city exits 3360, 14184, 21304,
+7260 and 16836 passed. The same held for exits from incomplete warmup
+20136, 24916, 13100, 27684 and 30904. PID 22756 also checked Maps
+changes and released all 14,796 gameplay voices across six loads.
+
+Prepared placement records are tied to the exact entry cursor and
+block end. Verify mode leaves the reader in charge. PID 29812 compared
+13,433, 13,700 and 12,802 records in saves 375, 460 and 515, including
+every model slot, the original filename substitution, transforms,
+instance and visibility fields. No mismatches. The startup inventory
+contained 296,438 placements in 6,346 nonempty groups from 25 files.
+
+The scene2 reader identified 72,575 model references in 79 lists.
+In six saves PID 12888 checked 6,652 selected names against the
+subsequent game requests without a mismatch. Keeping 1,536 detached
+scenery models slowed some city switches. Rank each asset only once
+per scene, give block models priority and limit this group to 1,024.
+Scheduling block materials before the rest of Maps moved the start
+of preparation from 3.35 s to 1.45 s in PIDs 25628 and 8588.
+PID 25048 checked 1,109 file arguments at six actor model sites.
+PID 18864 consumed 63, 74 and 63 prepared models at these sites in
+375, 460 and 515. All remaining requests use the game cache normally.
+
+Diagnostic incident Game_25244_20261221_205043.dmp. An empty sound
+list jumps directly from LS3DF+59ca3 to +59d1f. The diagnostic detour
+at +59d1b overlapped this target. Move it to the common continuation
+at +59d1f and reject a profile that covers the branch destination.
+The corrected verification run PID 28056 reached the menu, loaded
+the same six saves and exited cleanly. The startup mapping compared
+335,259 reads. The foreground compared 1,672,811 RAM reads, 980 PCM
+sources, 9,677 sound searches including the menu, 6,652 scene names,
+927 actor models and 39,935 placements. All checks agreed.
+
+For rapid loads, preparing directories for every small owner batch
+cost too much time. Reuse watched listings between batches, keep
+foreground scopes separate and allow more work in the pause menu.
+PID 17764 prepared 1,362 models and 1,035 additional images. The
+stock refilled in 36 submissions after each city. The first three
+restores took 509.599, 499.586 and 476.322 ms under phase tracing.
+These timings include original scene and game logic.
+
+### December 21, city models and sound at first submission
+
+Game+373a creates a private duplicate, formats its final name and
+immediately calls SetName. Avoid registering the temporary inherited
+name at this one site. PID 15716 registered all 5,909, 5,926 and
+5,750 final names in 375, 460 and 515. None failed the label or
+membership check. The four interleaved diagnostic sessions varied
+too much to attribute a specific speedup to this change alone.
+The stock transfer now preserves the exact spelling requested by the
+model cache, including on a case-insensitive match.
+
+After save restore, the indicators still decoded the entire map at
+Game+212be2. In PID 16560 the graph already held the requested
+1024 by 1024 RGB565 image on all three city loads. The normal graph
+search selects it. No map state is carried over. The final invisible
+render also had a timing delay. PID 27324 skipped 12, 10, 7, 14,
+10 and 14 ms of waiting on the way to the first submission. The
+simulation retains the native 16 to 83 ms clamp.
+
+Verified the IShow buffer size and packet loop at LS3DF+77b30 and
+LS3DF+78eb5. The first experiment looked under music alone and prepared
+zero tracks. Use the actual `sounds\music` path. PID 5208 compared
+two concurrent plays of one track, including 590,068 bytes per
+play, then ten immediate closes. All bytes matched. PID 17060 ran
+the fast path with the same playback progress and twelve workers
+joined without failures. The 37 preopened decoders are independent
+and replenished by the archive worker. There is no wait for one.
+
+Verification PID 29092, saves 375, 460, 515, 155, 385, 165, 415,
+497. Matched 335,259 startup reads, 2,560,585 foreground reads,
+66,502 placements, 9,707 scenery names, 1,369 actor names, 14,273
+source lookups including the menu, 1,454 PCM buffers and the first
+540,672 bytes of twelve music streams. Zero mismatches. Playback
+used the original reader throughout this comparison. Exclude these
+instrumented runs from wall-time benchmarks.
+
+Final engine D3B3A0D8AEB79C1884320AAC0E479872BEABECD4B432E4E24D90D2AFE8F2ECB2
+in mafia-re-x64-161982ebcd73423b.zip. The launcher, inner game and
+graphics pair have not changed. Local result file
+`build/engine-labs/fast64/readyfin01.jsonl`. Five alternating pairs,
+each in fresh profile 4 processes, 0.7 seconds of gameplay observation
+per save. PIDs in order were 21272, 13500, 16496, 15048, 11028,
+8220, 7524, 29424, 30900 and 26396. Control was first in odd pairs.
+Control and prepared used the same updated engine, active RAM library,
+name index, first-frame clock and no fades. The control selected
+`MML_HF1_LOAD=no-ready`. Each number below is a median of five times
+from restore request through first submitted gameplay frame, in ms.
+
+| From | To | RAM control | Prepared | Saved |
+|---|---|---:|---:|---:|
+| Main menu | 375 | 642.864 | 511.910 | 130.954 |
+| 375 | 460 | 594.633 | 492.121 | 102.512 |
+| 460 | 515 | 647.518 | 464.514 | 183.004 |
+| 515 | 155 | 248.987 | 224.090 | 24.897 |
+| 155 | 385 | 239.689 | 194.439 | 45.250 |
+| 385 | 460 | 550.189 | 430.028 | 120.161 |
+| 460 | 375 | 690.401 | 593.719 | 96.682 |
+| 375 | 515 | 635.583 | 475.115 | 160.468 |
+| 515 | 165 | 177.971 | 146.885 | 31.086 |
+
+Across 30 city loads per tier the pooled median fell from 635.37 to
+491.01 ms. Prepared wins in 28 city pairs and in 42 of 45 pairs
+overall. The slowest prepared city restore still took 736.188 ms.
+Across city loads the number of archive reads fell from 13,403,933 to
+6,413,353. All 175,850 final instance registrations and all 30 map
+requests passed. No earlier submission, progress paint, unresolved aim
+or restored state discrepancy outside the benchmark tolerances.
+The test waits for all resources outside the timer. The RAM readiness
+marker took 6.91 s median for the control and 7.65 s for prepared
+loads. One indivisible preparation batch took 49 ms. Gameplay and
+menu batch targets are soft limits. Investigate individual native opens.
+
+The interactive launcher reached the menu in 1.745 s in PID 8952.
+The tutorial was active by the end of preparation. The archive library
+finished in 8.072 s with 36,308 files. The process had 1,362 stock
+models, 1,071 additional images and 37 streams. End automated sessions
+for this handoff. The older 103-save sweep predates these changes.
+
+### December 21, Hf1 entry from the Load Game menu
+
+The owner permits visible streaming. Measure one save per fresh x64
+process from the main menu. Leave mission-to-mission play to the owner.
+The executable pair and original data stay unchanged. Local backups
+include `build/before-hf1-fast-entry-start.zip` and the subsequent
+playable and lighting checkpoints.
+
+Added separate receipts for the menu command, native restore, player
+dispatch with fresh input and first submitted frame. The first attempt
+fell back because the controls call signature was shorter than the
+runtime minimum. Reject undersized signatures in the offline check.
+Exclude that run. The first playable version reduced slot 460 from 376
+to 292 ms from the menu in one matched pair. The original loop submitted
+on tick 11, the experimental loop on tick 1. Slot 375 kept its script
+lock through the 2.4 s observation. It can show a frame before control.
+Its change file on the second tick still causes a gap around 90 ms.
+
+The later build also defers single-level lightmaps. On 460 all 761
+requests completed after the first frame. In Hotel 702 of 729 loaded,
+27 were retired with their frames. No failed reads in either case.
+The city cache retains placement metadata, visibility and destruction.
+Only the inner activation scan applies the smaller initial radius.
+Recheck the live camera as the radius grows. A second call site in the
+city caching script also needs this policy.
+
+The renderer's buffer tree uses a changing sort key. Do not binary
+search free space. Retain its iterator order per format and usage,
+read the live space and let LS3DF try the range, handle fragmentation
+and create a buffer. The verification tier made 5,942, 1,935 and 5,982
+candidate checks on slots 460, 155 and 375 with zero mismatches against
+a full walk. Engine ACDF34B256C3 reached drive on the first update and
+submitted at 263 and 268 ms on 460. A run with the index disabled took
+286 ms. These individual development runs exclude menu dispatch and do
+not estimate the distribution over saves.
+
+The wheel width comes from the same GameInit loop as its skid marks.
+Keep that parsing and the first two pairs per wheel. Extend the native
+vector immediately before Slaif would use the spare pair. GameDone
+releases the actual vector size. The verification tier on engine
+C4BAA86F31C0 completed 4,416, 3,264 and 4,416 extra pairs on 460,
+515 and 375, plus 1,536 from the change file on 375. No failures
+in 13,632 extensions. This tests pair creation and vector growth at
+load time. Driving and trail appearance were outside the requested
+menu-to-entry check. A fast run on 460 took 244 ms from restore.
+
+The first allocation probe patched the operator-new entry, invalidating
+the adapter's own feature checks. The missing profile.progress method
+caught this before selecting a save. Discard that build (81517 prefix).
+Hook only the two private malloc jumps after checking both UCRT imports.
+An owner-thread reserve now supplies exact-size blocks prepared between
+frames. 803,367 handouts passed the size and alignment checks. Four
+alternating pairs with engine 29AF2017 gave menu-to-control medians of
+247.5 to 238 ms on 460 and 256 to 236 ms on 515. Budget about 33 MiB.
+
+Two independent command dictionaries retained 21,003 verified opcode
+and token-length hits, with no mismatches. Preparing an additional 547
+models gave only six extra uses on 460. Revert that experiment. Preparing
+the private cache template alongside a detached model was more useful.
+Compare two independent trees by filename identity, local fields, names,
+flags and property text in cache order. The first six probes verified
+2,082 templates without a mismatch. Keep native registration of named
+roots when fast-find is enabled. Engine B01709CC reached the first
+submission in 212 ms on 460 and 35 ms in the church (165), excluding
+menu dispatch. These are isolated development observations.
+
+The initial countdown can continue after early submission. A local
+name index during the remaining startup ticks alone did not remove the
+second-frame delay on 375. The script calls LoadDiff and then reads
+sequence animations outside that scope. CPU samples across six separate
+launches showed 79 stacks in the change reader and 45 in the sequence
+path. Reserve samples for attribution, not timings. Also check the
+rightmost free block inside a candidate vertex buffer. The inner tree
+reinserts changed keys in size order. The outer tree still needs its
+original iterator order. All 21,778 requests including change files
+agreed with a complete walk in five fresh processes (96CDD236).
+
+### December 21, Hf1 entry and the following frames
+
+The owner requested one save per main menu. Start a fresh background
+Hf1 process for every observation. An early submission can precede
+a scripted lock or a large second tick. Keep those cases in the
+results. Sampling the game thread changes its timing significantly.
+All time comparisons below use runs without that sampler.
+
+On 460, deferred spatial setup reduced actual device opens at the first
+frame from 253 to 60, with 60 plays both times. On 2F295C30, three
+pairs gave medians of 213 to 203 ms for 460 and 215 to 214 for 515.
+Read a sequence through the resident library only during the original
+startup script call. Four pairs on 375 gave second intervals of 70.34
+to 65.01 ms. Prepare individually nominated change models too. Across
+375 and 385 the names of all 140 eligible requests matched. On engine
+6410FDD0, 375 consumed 35 of the 92 identified models, and its three
+pairs gave a second interval of 71.166 to 54.091 ms. A later launch
+on 385 was refused by the build identity check when compilation
+completed. Discard that incomplete pair and keep builds and timing
+campaigns separate. Preserve only the invalidated-on-edit name index
+during the remaining native skip counter. Release it at the end of
+that countdown or on a new scene, including a failed open.
+
+Discarded a private deformation mesh pool. It added about 72 MiB
+and prepared over 3,000 pairs of independent editable and reference
+meshes. The vertex, face, material and bounds checks passed, but the
+extra setup and retirement cost too much. With SetLOD, four pairs
+on 460 went from 205 to 218 ms and 515 from 218 to 220. Moving the
+payload into a fresh object instead gave 201 to 204 and 211 to 209
+in five pairs. Keep the vehicle's own mesh creation and damage code.
+
+LS3DF sector sound membership compared 54,165 searches with the
+original first-match order across four selections (17955A9D). A
+second search after SetOn must use the current span. The first
+timings were mixed. Doubling the initial PCM set from 256 to 512
+grew resident memory by 17 MiB and gave mixed results as well.
+The six dictionary checks on 6D9B758D covered 85,906 OpenBin probes,
+including the third, inlined sector insertion, with no overflow or
+mismatch. The ordinary and checking modes restored matching state
+from the menu in 460, 515, 375, 165, 385 and 200.
+
+### December 22, Hf1 menu selection and independent checks
+
+The eight sound traces in build/engine-labs/fast64/wavesH*.txt
+count the actual first requests for single-channel effects. Use
+distinct scenes, change files and vehicle-table references when
+ranking masters, keeping the native request authoritative. On 515
+the old 256 order supplied 183 initial requests. The new 384 order
+supplied 241. Keep a further 128 slots for on-demand samples. Share
+the sample and its driver lifetime across independent copies. On
+721EBB2A, four pairs per slot in refsH.jsonl reduced median time from
+selection to first submission by 4.5 ms each on 460, 515 and 375.
+Slot 375 still had its own control lock.
+
+On 85AAD175, ibI.jsonl recorded 55,813 full index-buffer searches
+on seven saves with no order or range mismatch. The ordinary search
+and full scan returned matching save state. In ibPairsI.jsonl four
+pairs gave medians of 185.5 to 182 ms on 460, 189 to 183 ms on 515
+and 202 to 205 ms on 375. The index signatures cover the manager,
+scan, subsequent allocation, new-buffer path and destruction.
+The early-frame checks cover midnight, a locked player, dispatch
+after a later frame, missing drain receipts and a selection with
+no player. Keep the menu clock separate from the restore clock.
+
+The first 51 selections in allJ.jsonl submitted after one tick, with
+a 137 ms median. Slot 105 took 334 ms despite having a much smaller
+scene than the city. Investigate the opponent placement loop. The
+other two important exceptions are a player present but locked and
+a mission without a player at restore. Observe them separately.
+
+### December 22, Hf1 grid, save actors and natural input
+
+The completed allJ.jsonl covered 103 fresh menus and 60 scenes with
+engine 85AAD175. All first successful world submissions followed one
+world tick. In the 1.2 s observation 88 included control at once, three
+(146, 243, 530) reached it later, seven had a player but no observed
+dispatch and five (35, 50, 125, 285, 300) had no player on return from
+restore. The median first submission was 137 ms and p95 was 202 ms.
+There were 578 early and 3,654 delayed block activations. All 54,873
+queued lightmaps loaded (54,742) or retired (131) without an error.
+At 60 Hz, 36 first submissions and 29 controlled frames fit in 5 frames.
+
+Slot 105 spent roughly 250 ms in thirteen calls to CalmVehicle from
+PlaceCars. Permit the existing suspension rest test there. In gridK
+(75095F1B), the four pairs went from 324–329 to 72–76 ms. All thirteen
+opponents came to rest in 386 combined solver steps. Across all fourteen
+registered vehicles the largest initial position difference was 9.1 mm.
+Velocities matched. Retain the 24 m activation radius. In radiusK the
+zero-margin trial won seven of fifteen pairs, with the same pooled
+182 ms median and fewer blocks at the first submission. The revised
+allocation mix uses the same slot limit and makes room for larger
+allocations after removing the temporary tree keys.
+
+The temporary 5194BFFE diagnostic traced stock duplicate calls. All
+model hits in 460 took 9.24 ms, including 4.39 ms in names used
+outside Init only. Additional duplicate pools would have to duplicate
+the fast-find side effects of named hierarchies. Remove that diagnostic.
+In modelCostL0 the save reader inserted an extra vehicle at Game+22118d.
+The same actor spent 3,009 steps falling before its matching 1,373-byte
+record. The regular scene and garage actors have separate paths.
+On 8DA58B5E, placeM compared this one change in four pairs. Slot 105
+went from a median 76 ms to 57 ms. The positions and velocities of
+all fourteen restored vehicles matched exactly. Keep the native final
+Update and zero-velocity reset and observe the subsequent GUID pass.
+
+The lock byte was set on all four delayed observations in locksL.
+For slot 10 the first submitted frame took 134 ms, actual driving input
+2,138 ms and its frame 2,154 ms. Slots 30, 315 and 375 did not dispatch
+within the observation extension. No lock was changed. The twelve cold
+menu selections in earlyM all reached frame one on the first world tick.
+They had a median 259 ms and a maximum 655 ms. The twelve cityM CPU
+profiles use an intrusive sampler and must stay separate from timings.
+78 of 747 sample stacks inside SaveGameLoad went through the byte
+reader including allocation, copies, lookup and synchronization.
+
+### December 22, Hf1 window exit and early selection
+
+The coldN series on 9BEF5104 stopped at Game_13276_20261222_013303.
+The first frame of slot 375 and all 750 queued lightmaps had completed.
+On WM_CLOSE the LS3DF window procedure called graph Close and exit(0).
+The static mission destructor then called Game::Done, which read the
+released device at LS3DF+71831. Preserve that dump locally. Validate
+the release and both callers against the pinned binaries.
+
+Moving mission Close earlier released all 2,592 voices. The new
+process exit assertion still caught C0000005 on B56AD379 after the
+adapter reported a clean stop. A post-measurement stack showed the
+other owner at Game+146665. The static destructor also released the
+scene. Its destruction accessed the same device at LS3DF+4b2a4.
+Call the game's own Close and UnInit in main's order before that
+specific graph close. The engine clears the open flag and scene
+pointer. Driver resets retain their normal ordering. On 36BB36B6
+the 375 and menu-only debugger observations exited with code zero,
+as did ten independent 375 selections in exitP without a debugger.
+Keep an open handle to the exact game process through every new
+entry receipt and verify the exit code as well as the crash directory.
+
+### December 22, Hf1 scene reads and menu preparation
+
+The 9BEF5104 repeated-entry comparison in checkN checked 572,420
+resident ranges and 577,226 native cursor results. The owner still
+checks the handle under the archive lock. In timeReadP eight of nine
+pairs improved and the median paired difference was 7 ms. During
+partial preparation copy only complete ready lightmap spans from
+the disk reader. The 460 and 515 selections in coldN went from
+402.5 to 379 ms and from 401.5 to 383.5 ms. Discard its incomplete
+375 pair after the window-exit failure above.
+
+The 36BB36B6 live enumeration check in walkP compared 57,953 walks
+and 220,887 matching frames in callback order. The real callback
+runs once. Keep the native removed-node sentinel and bounded
+recursion fallback. Nine of twelve pairs improved in timeWalkP.
+The median paired difference was 6.5 ms.
+
+On 4D777E66 the block list nominated 779 models for the first
+inventory. In ageQ2 the first two publication times went from
+1,200 and 4,196 ms to 509 and 2,072 ms. With the menu already open
+for about three seconds the first submission went from 342 to 287 ms
+on 460 and from 347 to 290 ms on 515. All six pairs improved.
+Selection age includes launcher polling. Avoid comparing a very
+early selection with a later one as if they were matched.
+
+On 71C3DACE the first map request moved ahead of ordinary images.
+Use spare early menu time for exact-size allocations. In ageR0 and
+ageR1 the median interval between player input and the first frame
+fell from 49.5 to 32 ms and from 29.5 to 20 ms respectively. The
+total at 460 in ageR1 went from 302 to 304 ms despite the shorter
+interval. Both city samples already submitted geometry on frame
+one, with additional groups by the twelfth submission.
+
+### December 22, Hf1 private readers
+
+The Game+14947e call starts the private OpenBin cursor. In cursorS,
+some real scene chunks issued
+zero-length reads. The first experiment returned to ordinary archive
+I/O on the first such read. Forward just that operation with a native
+position check. On B4648E9A the four city selections in cursorT
+matched 233,200 reads and 551,809 seeks with no early handoff. The
+separate timeCursorT campaign alternated 16 pairs, four per save.
+The new path won 12 pairs with a 6 ms median paired improvement.
+Medians for 460, 515, 375 and 590 went from 174, 177.5, 194 and
+201.5 to 172, 177, 191 and 192 ms.
+
+The 4DS parser has its own handle at LS3DF+2c825c, from the open
+at +61e9e until +6234c, including its material and mesh reads. Its
+private cursor and OpenBin's can coexist. The seven paired selections
+in cursorU on DE5D69D7 verified 1,373,934 operations total for both
+parsers with no mismatch or handoff. On 460 a full load had 115,810
+private reads including the model files, up from 56,143 in cursorT.
+The detailed texture probes in imageU are diagnostic runs. On 460
+104 new graph requests included the three loading pictures, a combined
+540,672 pixels, even though no progress frame was submitted.
+
+In timeCursorU, adding the model cursor to the scene cursor won
+eleven of the twelve pairs. The median paired saving was 5.5 ms.
+
+### December 22, Hf1 partial preparation
+
+B453C3FC still creates and closes the real progress dialog. At the
+untitled, suppressed creation site, skip the three textures and labels.
+In imageV460 the graph had 3,213 instead of 3,216 entries and the
+texture miss count fell from 104 to 101. Remove the individual texture
+diagnostic after the experiment. Keep ordinary material eligibility.
+
+In audioV460 at menu age 3,025 ms the first sound pass supplied 255
+of 280 requests, including 246 primed. Before the new order none
+of 280 was served at 3,092 ms in imageMiddleU460. In ageV2 the full
+tier first submitted in a median 195 ms on 460 and 190 ms on 515.
+With the earlier order and complete page plan these times were
+396.5 and 292.5 ms. In ageV3 the same comparison went from 265.5
+to 181 ms and 275.5 to 194 ms. Each cell has just two observations.
+Keep the actual menu ages including the launcher poll in these runs.
+
+F8C2D72F retains mixed pages while omitting pages whose ranges all
+have complete library matches. The stand-in covers mixed pages, a
+borrowed pair of pages and an entirely resident plan. In pagesW1
+at menu age about 3,050 ms, slot 515 scheduled a median 785.5 pages
+out of 2,040. Selection to submission went from 266 to 214 ms.
+At 2,600 ms on 460 the gap from input to the first submission
+occasionally exceeded 130 ms on both tiers. Add a fixed-age option
+to distinguish the two windows. The seven offline Entry checks passed.
+
+The three-pair comparison on each of four saves in timeArtW had a
+3 ms median paired improvement. Skipping unused artwork won eight
+of twelve pairs. On slot 515 the medians went from 171 to 173 ms.
+On 460 they went from 184 to 169 ms.
+
+In the six early peakW profiles, the active game thread was sampled
+323 times in the game's music read during the first tick. All 323 were
+at the return to rw_data+4280 from EnterCriticalSection, through
+LS3DF+79473. The foreground signal had ended when SaveGameLoad
+returned. On 99D3C1AC signal demand separately during the first
+update. No samples remained at that lock in the six matching peakX
+profiles. Keep these profiles separate from timings.
+
+In tickX0, four pairs per slot at 2.62 seconds menu age improved
+selection to first submission on 460 from 352.5 to 230 ms and on 515
+from 346 to 227.5 ms. Median input was 211 to 212.5 ms on 460 and
+212.5 to 211 ms on 515. The gap between input and submission fell
+from 125–151 ms to 16–18 ms across all eight pairs.
+
+At matched menu age 2.95 s, comparing the reduced disk plan against
+the whole plan in trimX1 gave 255.5 to 208.5 ms on 460 and 246 to
+209 ms on 515. Both used two pairs. The earlier selection at 1.4 s
+had fewer resident pages and little change on 515.
+
+With A2F19800 the earlier scene and road publication won nine of
+twelve pairs in worldY0–2 at 1.08, 1.63 and 3.15 seconds in the
+menu. Median paired improvement was 9 ms. One original-order load
+took 470 ms at 1.65 seconds. Do not rely on that one outlier.
+Trying the direct path as soon as models were ready cost 25.5 and
+31.5 ms on 460 and 515 at 2.7 s in directY0. The comparison at
+3.6 s was mixed. Keep the reduced disk plan until mission resources
+are ready. Remove the experimental early switch.
+
+CB07040D prepared 2,231 models of 2,324 candidates in sceneryZ460,
+up from 1,626 of 1,680. It consumed only four additional scene models
+on that slot. Across the four saves in timeSceneryZ the complete RAM
+publication median rose from 7.69 to 7.82 seconds in the background.
+Eight of twelve pairs improved with a median saving of 3.5 ms. On
+155 all three improved (72 to 67 ms by median). Results were mixed
+on 460 (168 to 167) and 515 (170 to 172). On 375 the first frame
+came at 186 instead of 198 ms. This save starts under script control.
+
+10D01153 kept the static collision calculation on the game thread.
+On 460, 181,404 triangle references led to 57,141 unique visits.
+In faceAuditAA the compact and native grid passes agreed on 199,437
+full flag words across slots 460, 105, 155, 375 and 590. Both paths
+used the original Hf1 code. In faceAA the pass improved in 11 of
+12 city pairs (3.577 to 2.517 ms by median, 0.924 ms median paired
+saving). Total selection times were much noisier. One 460 submission
+took 224 ms despite a 2.814 ms pass. Do not assign the whole entry
+time difference to the collision pass.
+
+On E5880318, effectsAB0–4 compared moving prominent sound effects
+forward to just after the scene references and tables. Slots 460
+and 515 each ran two pairs at five menu ages. All twelve pairs
+at 1.08, 1.5 and 1.98 seconds improved. At 1.5 s the earlier
+selection could use 255 and 246 prepared sound sources instead of
+none. The first submissions improved from 295.5 to 253.5 ms on
+460 and 305 to 256.5 on 515. At 1.98 s the respective changes
+were 277.5 to 241.5 and 275.5 to 241.5. After 2.64 s both tiers
+had those sounds. Three of the last eight pairs improved and
+one tied. Across all twenty, median paired improvement was 14 ms.
+
+### December 22, Hf1 entry sweeps
+
+Installed E588031815C4BF7201FE712FDE3392BA2DA3C339AEB1DF9862B798B997149BE6
+in the x64 lab from mafia-re-x64-86a4e7fd385c022d.zip. The launcher
+and original game executable are unchanged. The Hf1 callback stand-in,
+17 engine lab tests, two DXVK tests and the installed package check
+passed. Each x64 launch used profile 4 and its
+real Load Game row. No simulated keys, manual driving, pause menu,
+chained selection or mission-to-mission play.
+
+Local receipts in build/engine-labs/fast64 are releaseReadyAB.jsonl
+and releaseEarlyAB.jsonl. Each covers 103 fresh processes across 60
+scenes. Both sets submitted geometry on the first world update and
+exited with code zero after mission teardown. Each set had 88
+immediate control dispatches. Including later ones there were 62
+walking, 32 driving and one passenger. The restored player position,
+velocity and origin agreed exactly at log precision across both
+sweeps. The seat, health and control path comparisons also passed.
+
+In the ready sweep, the library took 7.926 s by median in the background,
+with 36,308 files, 2,231 prepared models and 598 additional images.
+From selection to the first world submission the median was 121 ms,
+p95 185 ms and range 30 to 225 ms. Of those, 45 took up to five
+intervals at 60 Hz. In the 88 immediate-control scenes, input took
+116 ms and its submission 122 ms by median, with 38 submissions up to
+five intervals. Later dispatches occurred in 10, 15, 20, 25, 146, 243
+and 530. Slot 25 took 128 ms to submit a frame and 4,365 ms to
+dispatch driving input. Slots 30, 315 and 375 had the native player lock
+at the 1.2 s check and no dispatch within the additional ten seconds.
+Slots 35, 50, 125, 285 and 300 had no player at the restore boundary.
+
+All 55 city loads with staged blocks had a first frame above 83.33 ms,
+median 154 ms. There were 578 early block activations and 3,654 after
+submission. The median time to finish the latter was 216.126 ms from
+the first frame. Of 54,873 queued lightmaps, 54,742 loaded and 131
+retired before use. The median first-to-second interval was 11.375 ms.
+The median of the worst of the first eleven intervals was 19.270 ms.
+Slot 375 had the longest gap, 54.358 ms on frame two.
+
+The early sweep selected at 134 to 681 ms of menu age, median 611 ms.
+Its first frame took 274 ms by median, p95 401 ms and range 71 to 578 ms.
+Three first submissions and two controlled frames fit in 83.33 ms.
+For the same 88 scenes, dispatch took 266 ms by median, with its frame
+at 278.5 ms. In the same 55 city selections the median was 338 ms and the
+block counts matched. Of 54,820 deferred lightmaps, 54,692 loaded
+and 128 retired. Neither sweep had a failure in its lighting queue.
+The worst following interval reached 109.956 ms on 375, with the
+change file and scripted sequence on the second tick.
+
+### December 22, Hf1 paired entry results
+
+The local releasePairsAB.jsonl file contains five alternating pairs per
+slot, one selection per process. The control was the same E588031815C4
+adapter with `MML_HF1_LOAD=no-streaming`. It retains the fixes to window
+exit and the new timing hooks. The two paths prepared their libraries
+before the menu command. Medians in milliseconds include dispatch of
+that command. The last column measures the largest gap across the next
+eleven intervals in each run, then takes the median.
+
+| Slot | Scene | First before → now | Dispatch before → now | Worst gap before → now |
+|---:|---|---:|---:|---:|
+| 165 | Church | 49 → 33 | 40 → 30 | 17.4 → 17.3 |
+| 155 | Hotel | 122 → 70 | 102 → 57 | 17.0 → 18.0 |
+| 105 | Circuit | 388 → 49 | 355 → 45 | 17.1 → 32.0 |
+| 275 | Villa | 127 → 71 | 106 → 60 | 17.3 → 18.1 |
+| 290 | Garage | 174 → 82 | 138 → 71 | 17.6 → 27.1 |
+| 385 | Harbour | 172 → 91 | 135 → 85 | 17.1 → 22.2 |
+| 460 | mise17-mesto | 362 → 168 | 297 → 158 | 17.2 → 20.4 |
+| 515 | mise19-mesto | 374 → 167 | 302 → 157 | 17.7 → 20.0 |
+| 375 | mise15-mesto | 460 → 185 | Locked | 16.5 → 52.7 |
+| 590 | Extreme | 393 → 186 | 337 → 179 | 23.8 → 18.6 |
+
+All 50 first submissions improved. The median of the individual savings
+was 155 ms and the median percentage reduction was 52.5%. All 45
+observed dispatches improved, by a median 67 ms. Their controlled frames
+improved by a median 92 ms. Only 12 of 50 worst subsequent intervals
+improved. Across all pairs this gap grew by a median 2.8 ms.
+On 460 and 515 the baseline first submitted on update eleven. On 460
+the new path activated seven blocks by the first submission and 56
+later. On 515 the first frame drew 204 object and lit groups, with a
+median of 1,063 groups in the twelfth frame. The measurements include
+the benefit of displaying a less complete scene.
+
+Single sweeps can also be run with `--control-only`. The selection uses
+the same row command, observations and exit checks as the fast path.
+The eight offline Entry tests include single fast and control sweeps
+with a mocked game.
+
+In releaseFirstRepeatAB.jsonl target 620 ms of menu age gave actual
+selections at 623 to 676 ms. Slot 245's 535 ms initial observation was
+followed by five selections taking 285 to 336 ms, median 315 ms. The
+three repeats for 525 and 390 had medians of 349 and 343 ms after
+the initial 578 and 514 ms. Keep all the initial observations in the
+full sweep. The long gap on 375 recurred on all three early repeats,
+91.2 to 96.1 ms, with a median 355 ms to first submission.
+
+The prepared outliers also had three alternating pairs each in
+releaseRepeatAB.jsonl. On 55 the initial 215 ms gave way to 124,
+132 and 130 ms with the same engine. The control median was 230 ms.
+On 45 and 80 the paired first-frame medians changed from 279 to 128
+and 244 to 131 ms. All nine pairs improved on both dispatch and
+first submission.
+
+All eight saves with the additional saved vehicle insertion were
+checked with `--poses` in releasePoseAB.jsonl. At synchronous restore,
+315 vehicle records agreed in identity and velocity. All positions
+outside the opponent grid agreed at log precision, including the player
+vehicle on 105. The largest of the thirteen opponent differences was
+8.9445 mm. This is measured before the first tick. It does not cover
+driving, a race result or a later chapter.
+
+For 15 pairs on 460, 515 and 590 with immediate control, separate
+the selection-to-dispatch time from the remainder up to submission.
+The former changed from 302 to 160 ms by median, the latter from
+65 to 9 ms. The median of the individual differences was 144 ms
+to dispatch and 56 ms for the remainder. Take each median separately.
+
+### December 22, Hf1 startup while the player is locked
+
+The separate prepared control sweep releaseControlAB.jsonl exposed an
+input regression on E588031815C4. The first frame improved in all 103
+saves, median 234 to 121 ms. All 88 saves with immediate dispatch got
+an earlier controlled frame, but five of seven later releases got a
+later one. On 243 the control reached dispatch on tick eight at 114 ms
+and submitted at 119 ms. The fast path showed a frame at 67 ms but
+reached the same dispatch at 175 ms and its frame at 177 ms. All
+control paths matched. The maximum difference in the reported origin
+was 0.281 mm. Player position and velocity matched at log precision.
+
+The normal clock resumed immediately after visible frame one. The
+previous path already used the minimum 16 ms simulation step on the
+native startup counter without the lower-bound sleep. Game+1cb179
+calls the timer with limits 16 and 83 before the controls sample.
+Game+19f3db tests the lock byte at player+0xd52 before walking,
+driving or passenger dispatch. Keep the existing clock policy during
+that countdown while the player is still locked. On 4BDC0B3E in
+pacingAC the timer change alone brought dispatch on 243 from 175
+to 156 ms. Presentation still paced the game. The lab has a 60 Hz
+rate limit and one frame of latency. Keep the graphics settings.
+
+On F773A1F06A56, after the first successful submission, a completed
+locked render less than 16 ms after a submission can still follow
+the native discard at Game+1cb643. Keep at most two consecutive
+discards, check the current count, the live player's lock and the
+actual input dispatch. The game still ticks and renders each time.
+Do not continue after a gap, capture, pause or a changed countdown.
+The first unlocked update always reaches the normal presentation
+decision. A lock with no remaining startup count uses normal pacing.
+
+In pacingAD all seven delayed releases reached input and a controlled
+frame earlier than with `no-lock-clock`. The median paired reductions
+were 95 and 94 ms respectively. On 243 dispatch occurred on tick eight
+at 98 ms instead of 182 and the controlled frame at 105 ms instead
+of 184. On 146 dispatch was on tick nine, with a frame at 150 instead
+of 235 ms. On 530 both dispatched on tick fifteen, with the first
+controlled frame at 306 instead of 400 ms. Longer scripts could differ
+by one tick. The first frame precedes this mechanism. On 25 the first
+frame took 156 instead of 125 ms despite the earlier controlled frame.
+
+### December 22, Hf1 final entry comparison
+
+Installed F773A1F06A569CBFD2A01D6625A9FCA5634D0C8EBCDE29FE830113F0837C853A
+from mafia-re-x64-a3681510d5eca5a2.zip in the configured x64 lab.
+The parent launcher, original inner executable and DXVK rate limit
+are unchanged. Measurements start when the game handles the selected
+Load Game row. Use a new process and profile 4 for each selection.
+The endpoints are unlocked player dispatch with a fresh control
+sample and successful primary frame submission. Neither measures
+display scanout. No injected actions, chained saves, pause menu,
+driving or chapter transitions.
+
+In batchCheckAD, two pairs per slot compared the locked timer by
+itself to the timer with render batching. The median time to the
+controlled frame changed from 168 to 111 ms on 243 and from 210
+to 140.5 ms on 146. The first unlocked updates remained eight and
+nine. In pacingMoreAD the locked path stayed inactive for a scene
+without a restored player and for immediate dispatch on 460.
+
+The complete comparison used 103 visible slots in 60 scenes. Both
+prepared paths started after the background library and models were
+ready. Run the two paths consecutively for each slot and alternate
+which starts first by slot index. The control was the same engine
+with `MML_HF1_LOAD=no-streaming`. Every first frame improved in
+releaseReadyAD versus releaseControlAD, with a median paired reduction
+of 116 ms or 49.6% by median percentage. All 95 observed dispatches
+and controlled frames improved, including the seven later releases.
+In both paths, 62 walked, 32 drove and one used the passenger path.
+Positions and velocities for restored players matched at log
+precision. The maximum difference in the reported origin was 0.429 mm
+on slot 105. The full library of 36,308 files took a median 7.989 s
+in the background versus 7.417 s for the control. The fast path had
+2,231 prepared models and 598 extra images.
+
+| Endpoint from menu selection | Saves | Control median, ms | Ready median, ms |
+|---|---:|---:|---:|
+| First world submission | 103 | 237 | 116 |
+| First submission with city blocks to follow | 55 | 304 | 150 |
+| First submission without later blocks | 48 | 110 | 57.5 |
+| Dispatch on the first update | 88 | 202.5 | 109 |
+| Frame reflecting that dispatch | 88 | 238 | 116.5 |
+| Dispatch including later releases | 95 | 211 | 116 |
+| Controlled frame including later releases | 95 | 242 | 122 |
+
+The control submitted between updates five and eleven, including 74
+first submissions on eleven. The new path submitted on update one in
+all 103 runs. The prepared first frame took 28 to 197 ms and p95 was
+187 ms.
+Five intervals at 60 Hz allowed 45 first submissions and 38 controlled
+frames, up from 12 and eight. All 55 saves with deferred city blocks
+took over five intervals, with the quickest at 98 ms. Slots 385,
+465 and 466 also missed the target at 88, 91 and 99 ms. The engine
+activated 578 blocks up front and 3,654 after submission. Those
+scans finished in another 215.222 ms by median. Of the 54,873 queued
+lightmaps, 54,742 loaded and 131 retired with the object. Slot 95
+submitted six object and lit groups, then 120 in frame twelve.
+
+The first-to-second interval took a median 12.091 ms. The largest
+of the next eleven intervals grew on 91 saves, from 16.953 to
+19.305 ms by overall median. The maximum was 45.546 ms on 375.
+Slots 10, 15, 20, 25, 146, 243 and 530 released control after the
+first submission. On 25 the first frame took 124 ms and the first
+controlled frame took 4,261 ms. Slots 30, 315 and 375 kept the
+script lock at the initial check with no dispatch during ten extra
+seconds. Slots 35, 50, 125, 285 and 300 had no player on return.
+
+Repeat ten slots with four extra pairs per slot. Alternate the order
+on each repeat. The first pair is shared with the full comparison.
+The three receipts cover 286 distinct launches. All 50 first-frame
+pairs improved in releasePairsAD. Median paired savings were 128 ms
+to the first frame and, across 45 dispatches, 64 ms to input and 93 ms
+to its frame. For the 15 pairs on 460, 515 and 590 the dispatch median
+fell from 310 to 164 ms. The median remaining time to submission
+fell from 68 to 9 ms. Take both medians separately.
+
+| Slot | Scene | First frame, ms | Input, ms | Worst subsequent gap, ms |
+|---:|---|---:|---:|---:|
+| 105 | Circuit | 386 → 52 | 352 → 47 | 17.3 → 32.0 |
+| 155 | Hotel | 120 → 67 | 101 → 56 | 16.7 → 17.4 |
+| 165 | Church | 50 → 34 | 41 → 31 | 16.9 → 17.2 |
+| 275 | Villa | 124 → 69 | 103 → 58 | 17.0 → 17.7 |
+| 290 | Garage | 170 → 78 | 133 → 67 | 16.9 → 27.2 |
+| 375 | mise15-mesto | 447 → 188 | Locked | 16.8 → 46.0 |
+| 385 | Harbour | 173 → 93 | 136 → 87 | 17.1 → 22.1 |
+| 460 | mise17-mesto | 365 → 164 | 296 → 155 | 17.1 → 19.5 |
+| 515 | mise19-mesto | 373 → 169 | 303 → 159 | 17.6 → 19.8 |
+| 590 | Extreme | 397 → 183 | 338 → 176 | 23.3 → 18.6 |
+
+The 103 immediate selections in releaseEarlyAD came at a median
+626 ms of menu age, range 131 to 687 ms. Files can already be in the
+operating system cache. First submission took a median 234 ms, p95
+395 ms and range 69 to 427 ms. The 55 city loads took a median
+313 ms. For the 88 immediate dispatches, median input was 229.5 ms
+and the corresponding frame was 235.5 ms. Six first submissions and
+three controlled frames fit in 83.33 ms. The median of the largest
+early gap was 24.186 ms. The maximum was 79.561 ms on 375. The same
+578 and 3,654 blocks activated. Of 54,862 queued lightmaps, 54,731
+loaded and 131 retired. Both full sweeps had geometry on the first
+update and no failed lightmap reads. The same 95 control paths
+appeared in both. The launch comparison and the early sweep cover
+389 distinct menu selections and clean process exits.
+
+The eight slots with a saved vehicle insertion have separate paired
+runs in releasePoseAD. At restore all 315 vehicle identifiers and
+velocities matched. The thirteen opponents on the starting grid of
+105 differed in position by up to 8.521 mm. Positions
+elsewhere matched at log precision. The player vehicle was unchanged.
+All sixteen processes exited with code zero, bringing the two sweeps,
+the paired repeats, the prepared control and the vehicle comparisons
+to 405 distinct launches. The early and ready paths agreed on player
+position, velocity and origin at log precision. These checks cover
+initial state only.
+
+The effectsAD0 to effectsAD6 receipts used two selections per city
+save at each age. The four choices near 1.1 s in the main menu gave
+first-frame medians of 304 ms for 460 and 317 ms for 515. At 3.14 s
+these were 216.5 and 217 ms. At 6.11 s they were 174 and 182 ms.
+The selection age is outside the measurement.
+
+Keep entryADTrace and entryADETrace separate from timings. Extra log
+output affects these nine launches. On prepared 515 the 171 ms to
+the first frame included 53.582 ms opening the scene, 13.881 ms on
+collision and 81.552 ms in Init. The block pass of 10.286 ms was
+part of Open. Even removing the whole block pass would leave the
+scene, collision and actor work above 83.33 ms. The same three phases
+on prepared 460 took 62.189, 17.601 and 87.419 ms. The immediate
+selection of 375 took 164.469, 14.226 and 110.892 ms in these phases.
+
+The x64 callback stand-in, 19 engine lab tests, two DXVK tests and
+the installed package check passed. A separate launch through
+`W:\Mafia64LAB\Game.exe` without timing overrides opened profile 4
+and selected 460 from the main menu. First submission took 182 ms
+from the row command. The player lock was clear, frames advanced
+and the actual process exit code was zero with mission teardown
+before graphics. The final ordinary launch entered the menu in
+1,124 ms. The sample overlay was disabled. The library then reported
+36,308 files. The foreground game used 3,215 MiB of working set at
+that check. No launcher or original game image was replaced.
+
+Local receipts live in build/engine-labs/fast64. The entry-report.html
+view contains the 103 menu titles, both full selections per slot,
+the prepared control and medians for the repeated comparisons.
+The entry-timings.md tables include the preparation curve and the
+separate diagnostic phases. Cross-checked the per-slot values and
+medians against the JSONL records. Checked search, sorting, filters,
+keyboard expansion, refresh rates and narrow viewports offline.
+Backup build/before-hf1-entry-ad-verified.zip includes the verified
+engine and the source before the final documentation edits.
+
+## December 22. Shared loading SDK
+
+The owner asked for reusable acceleration through MafiaModLoader, with
+independently selectable clients and the existing performance by default.
+Recorded the standing rule in AGENTS.md, architecture and roadmap. Kept
+the FPS unlock example on its two supported retail builds. The next x64
+timing work needs a common owner of the timer already used during entry.
+
+Appended five optional slots to the C host table and generated both Rust
+layouts and the capability list. Added safe Rust methods and a C++ client
+to the disabled SDK probe. The host owns claims, validation, cleanup,
+block scheduling and an exact-size stock template. The port owns native
+allocation quotas, archive identity, model transfers, save and scene
+lifetimes and verified engine calls. No extra mod dispatch in the reader.
+The first submission and the first player dispatch remain separate even
+when the script keeps control longer than the first twelve frames.
+
+Both retail labs started together with host 3360630C8D1F, reached their
+main menus and reported all 322 existing calls with exactly five missing
+optional members. The original offline assertion expected every host slot
+to be populated. Made the exception explicit and retained both the table
+size and complete event checks. The full tests/run_tests.py rerun ended
+with ALL PASSED and exit code 0. The x64 callback stand-in also passed.
+
+The Hf1 SDK probe read the 1,667-byte 4DS file for Models\s_velky.i3d,
+checked the header and rejected out-of-range and invalid path requests.
+It requested both pending and ready models, tested invalid replacement,
+reload and unload, and compared the native timing log to the SDK. With
+the default settings slot 460 submitted on tick one, used 13,700 placement
+rows and 3,046 cached command lookups, and queued 761 lightmaps. With
+blocks, lightmaps and early submission disabled the first submission
+was tick eleven. Disabling all twelve groups also removed placement and
+command hits. Pre-existing model and allocation stock remained usable.
+Without diagnostics slot 10 reported the first submission before the
+script released input and the first controlled submission afterwards.
+These client tests ran separately from the benchmark.
+
+Backups include build/before-hf1-loading-sdk-start.zip,
+build/before-hf1-loading-sdk-service.zip and build/before-loading-sdk-retail.zip.
+The x64 package is build/engine-labs/mafia-re-x64-1cb83ca3c6836cdb.zip.
+The lab installer retained its local upscaler manifest entries.
+
+For fault cleanup the probe claimed two groups and changed the block
+budget to 600 µs. Its deliberate callback fault emitted one MOD_FAULTED.
+The host stayed in the main menu. The reloaded probe reported zero
+claims and 2200 µs. The probe was unloaded. Rust wrapper tests passed on
+i686 and x86_64, including a short table with non-null slots beyond its
+advertised size, a 64-bit byte count and out-of-range reads. The generated
+tables and all 69 staged payload files matched the final package.
+
+### Prepared entry comparison against the previous engine
+
+Used the previous F773A1F06A56 package and the new A6FDB200CD1C package,
+each with the corresponding verified local host artifact for background
+launch. Both ran the full fast path. No fade, policy
+override or SDK probe was active. Each process loaded once from profile
+4 after the archive inventory and model pool were ready. Alternated
+the first version and repeated the ten slots in reverse order. Added
+three more pairs on the hotel, villa and harbour after the initial
+spread. Local receipts are sdkBench2, sdkBench3 and sdkBench4 with
+Old.jsonl and New.jsonl suffixes under build/engine-labs/fast64.
+
+The table gives medians from the menu row command in milliseconds.
+Frame means the first successful world submission. Input means dispatch
+to the player. The script kept the player locked on 375 in both builds.
+
+| Save | Pairs | Frame before | Frame SDK | Input before | Input SDK |
+|---|---:|---:|---:|---:|---:|
+| 165 | 2 | 35 | 32.5 | 32 | 29.5 |
+| 155 | 5 | 69 | 68 | 58 | 57 |
+| 105 | 2 | 53.5 | 52 | 48.5 | 48 |
+| 275 | 5 | 72 | 75 | 61 | 64 |
+| 290 | 2 | 84.5 | 84 | 73 | 72 |
+| 385 | 5 | 94 | 98 | 88 | 91 |
+| 460 | 2 | 177 | 172 | 168 | 162.5 |
+| 515 | 2 | 174.5 | 174.5 | 164.5 | 165 |
+| 375 | 2 | 192.5 | 192.5 | locked | locked |
+| 590 | 2 | 211.5 | 192.5 | 204.5 | 185.5 |
+
+All 29 pairs matched restored state, first tick, input path, input tick
+and initial block count. Every process exited with code zero. Some first
+frames had different geometry counts on 105, 290, 375 and 515. Visual
+identity remains unqualified. Two of the ten per-slot first-frame
+medians increased. The median of the ten changes was −0.75 ms.
+Taking a median across slot medians separately for each version gave
+89.25 and 91 ms. The four city starts gave 184.75 and 183.5 ms.
+The nine unlocked starts gave 73 and 72 ms to dispatch and 84.5 and
+84 ms to the first controlled submission. These runs cannot establish
+zero overhead or equivalence on the rest of the profile.
+
+An ordinary start through W:\Mafia64LAB\Game.exe with no timing overrides
+reached the menu in 1,513 ms. After preparation, slot 460 submitted in
+175 ms from selection. The player lock was clear, frames advanced and
+the process returned zero after closing the mission before graphics.
+
+## 2026-12-22 — Hf1 display rate and game time
+
+Added optional pacing_state and pacing_policy after the loading SDK. The
+standalone Hf1 fps_unlock client chooses the loops and cap. The host owns the
+clock, pose history, input edges, audio and weather exclusions. A local
+inventory spans 414 reconstructed runtime files. The Hf1 signatures cover
+four timer callers. See [FRAME_PACING.md](FRAME_PACING.md) for scope.
+
+The first live attempt stayed at 60 FPS. The lab had both a 60 FPS DXVK
+limit and interval one. The private pair now requests immediate submission
+only while the selected clock is owned. The original dxvk.conf stays intact.
+The next attempt exposed a missing display count in engine.state. Service
+the bridge and posted queue at each display while sampling input once.
+On the next pass, slot 460 produced 402 frames, 402 world renders and 402
+Presents in 2.0203 s, with 126 steps. Unloading the client returned to 60.33
+FPS. The menu measured 120.01, 143.98 and 240.01 at the corresponding caps.
+These are renderer submissions, not monitor refresh measurements.
+
+The full retail offline suite returned ALL PASSED. Both retail labs reached
+the main menu together with 322 supported functions and the five loading and
+two pacing members absent. Stand-in callbacks, the Rust SDK tests, the six
+initial clock and pose tests and the source inventory fixtures passed.
+
+Added a repeatable motion trace in the x64 SDK probe. Rust compares normal
+mission samples, observed render positions and restored poses on FRAME.
+On the parking stairs, the root had a roughly 6 cm render error for one
+step while its foot stayed exact. The live model (type 9) changed its parent
+from one sector (type 5) to another on the first flight. Keep a world-space
+track across that case, still rejecting attachment changes and teleports.
+Repeating gave 332 of 332 matching root positions at 144 and 779 of 779 at
+339 FPS, both at y=1.7283 m around 1.5 s. These initial measurements took
+place during the opening film. A stationary scripted camera in its second
+shot is a valid result. Exercise player-controlled views separately.
+
+Keep the camera slot available when the dirty list fills. Reset restores a
+live blend before invalidating the lists. Slow GPUs without an explicit cap
+now consume whole elapsed milliseconds with fractional carry as well. Rust
+checks the displayed time through alternating short and long frames and
+twenty seconds each from 25 through 62 Hz. Nine tests passed.
+
+### 2026-12-22 Hf1 native simulation clock
+
+The owner requires a real variable-rate game loop, including 500 us
+intervals, independent of the later renderer throughput work. Retired
+the preceding display-only prototype and all its pose reconstruction,
+repeated renders and 16 ms gameplay floor. Keep those observations only
+as controls. One original iteration now measures a monotonic interval,
+hands integer-only counters whole milliseconds with remainder and gives
+SDK updates the precise duration. A diagnostic child can supply known
+intervals to the native clock. Five Rust clock and trace tests passed.
+Profile verification caught a missing lookup block during the transition.
+Restored the original data from the backup and compared every unaffected
+section before staging. Native gameplay qualification is in progress.
+
+### 2026-12-22 Hf1 fractional motion and animation
+
+The timer-only control stopped the player at the curb and effectively
+doubled the 500 us taxi's acceleration. The x64 motion sites now supply
+the precise duration to both chassis paths, human movement, steering
+and blends. Short sphere sweeps keep the standing clearance. Tiny unit
+quaternions retain their vector components. The same menu camera flight
+took 3.04 s with the stock timer, 2.99 at 144 and 2.98 uncapped. The
+recorder now uses changes in absolute scaled time for its integer track.
+
+The first stair pass still made a 10 cm horizontal landing on a short
+airborne step. Engine 2ee3158417a7 scopes the probe to the physical
+distance. Save 290, PIDs 23908, 17568, 15592 used 16, 4 and 0.5 ms.
+The short step had a 2.82 mm maximum change on the stairs and 5,015
+changes in sampled thigh rotation over 5,184 ticks. The final heights
+were 2.193, 2.195 and 2.194 m. These are native iterations with supplied
+intervals, independent of how fast the GPU completes them.
+
+New controls found a first-quarter-second ramp difference of 39 mm,
+a jump height spread of 29 mm and 169 mm lost on a 9.18 m city run
+at x = -1973. Investigate ramp quadrature, the jump's 40 cm ground
+condition and float precision at oblique angles. C_game also estimates
+player speed before the actors advance, using the next whole interval.
+The estimate feeds pedestrian activation distances. Keep launch and
+pause transitions separate when testing the prior interval.
+
+### 2026-12-22 Hf1 travel, script time and weapons
+
+Tested the integrated ramp, split jump event and bounded position
+residuals. Engine a880df2, 16 and 0.5 ms, PIDs 33548 and 22272 on
+save 290, gave jump peaks of 0.8196 and 0.8197 m. The distant city
+run in PIDs 18580 and 25804 differed by 1.83 mm at the endpoint.
+Player speed uses the duration corresponding to the sampled position.
+
+GETTICKTIME returned 0 or 1 at 500 us. Now both the engine VM and SDK
+VM use the actual delta. Repeated fire exposed a separate lost remainder.
+The old 100 ms action lasted 112 ms at 16 ms. Engine 8f7f88c3 used
+the native action table for all three 1.92 s tests. PIDs 29136, 14892,
+34720 at 16, 6.944 and 0.5 ms each fired 17 shots with 33 left, spanning
+1600, 1604 and 1600 ms. Starting with three rounds gave 12 shots, 41
+loaded and 50 spare at both 16 and 0.5 ms over 5888 ms. The two reload
+gaps were 4544 and 4550 ms.
+
+The next controls exposed 7.94 m/s lateral snow motion in still air at
+0.5 ms against 0.245 m/s at 16 ms. The 3.008 s throttle and 1.664 s
+braking fixture used 27.5 ml including rest at 0.5 ms against 17.9 ml
+at 16 ms. At idle the 4 and 0.5 ms tank values stopped changing.
+
+### 2026-12-22 Hf1 weather and precision in the city
+
+Engine aceb96979312, PIDs 31996, 7064 and 34820. At 16, 4 and
+0.5 ms with 128 native flakes and no wind the largest measured lateral
+component was 0.242, 0.246 and 0.247 m/s. Fall speed stayed at 2 m/s.
+Use the step difference for the elapsed time between particle arrays.
+The driver counter has whole milliseconds only. Rain PIDs 31392, 20720,
+21996 measured 25 m/s vertically with no lateral component. Exclude
+particles which the native code already respawned.
+
+Engine 4f222c538efc retained the native per-engine fuel use with bounded
+rounding history shared with the leak. PIDs 33512, 16904, 21592 used
+17.81, 17.80 and 17.87 ml during the taxi trials, including idle. The
+body used 0.0005 s and turned at 0.16 rad/s around 6 m/s but the stored
+turn radius was zero. In a straight drive the port lost nearly 10 cm
+of lateral travel near x = -1985. Review the pivot and the angle.
+
+The leak control uncovered a projectile issue. At 16 and 4 ms a single
+round through the taxi gave about 0.50024 l/s with the engine idling.
+The same trajectory at 0.5 ms registered the shot and missed the tank.
+Check the broad and narrow phases separately, including the case where
+the second segment begins inside the first collision proxy.
+
+### 2026-12-22 Hf1 short turns and projectile segments
+
+On e32f2317f7ca, PIDs 31244, 33632 and 32756 measured -37.097,
+-36.994 and -36.768 m turning radii with the same taxi and inputs.
+Straight lateral drift at x = -1985 now differed by about 1 mm.
+Check the 22 cm spread along the direction of travel separately.
+
+At 0.5 ms a shot advances just 15 cm. Even if its next narrow phase
+intersects, the beginning can already be inside the broad-phase box.
+A second defect compared a dimensionless bone intersection parameter
+to the segment length in metres. With the old code PIDs 12748 and
+29408 returned health 25/0/0/0 at four target distances at 16 and
+4 ms. PID 31208 gave 25/50/100/25 at 0.5 ms. On 070813293f50
+PIDs 33552, 29340 and 34064 agreed on 25/0/0/0, and 35484, 35660,
+172 measured 0.50024 l/s at idle including the leak. All 21 live
+hf1_subframe.py controls passed with this engine, including the carry
+through a reload, still-air precipitation and the far-coordinate run.
+In the last test PID 32600 had 4,568 updates, 2,284 zero whole-ms
+steps, 9.173584 m of travel and zero drawn-position mismatches.
+
+### 2026-12-22 Hf1 traffic, ambient props and AI
+
+The scatter motion and impulse tests exercise the coupled spring and
+short segments in the Rust core. On 42830bbf521e, PID 35160 found no
+type 29 actors in the nine sampled saves. Live prop behavior remains
+unconfirmed. In the actual uncapped load of slot 460 PID 21908 had
+332 inputs to the clock, mission ticks, draws and Presents over
+2.0324 s (163.36 Hz, time ratio 1.0003). Releasing the policy gave
+60.19 Hz. The later uncapped sample on the same load gave 138.17 Hz.
+
+With the same steering and brake durations, repeats even at 16 ms
+ended at z = 6.301, 6.318 and 6.439. C_Vehicle::Update samples random
+road roughness per wheel. Control initial conditions and distinguish
+integration error from the variation within one test configuration.
+
+Engine 74dbb06063d2, PIDs 7032, 32232, 1832 at 16, 4 and 0.5 ms.
+Five scripted followers plus a gunshot in Free Ride reached the panic,
+scream and crouch sites. At 0.5 ms the native code made 15,865 scream
+decisions in 7.9325 eligible actor seconds. The expected count with
+the new clock was 4.986875, observed 4. Remaining conditional paths
+have instruction, probability and boundary checks only.
+
+The new SDK pedestrian observer on the same engine found 275 changes
+in 551 samples on one walking element, 271 in 542 on another. Model
+position, foot and thigh all repeated. Engine fa1461b863c7 PIDs 19108
+and 17364 tracked ten walking elements for 5,463 frames at 500 us.
+All 5,453 adjacent positions and thigh rotations changed. One foot
+sample matched its predecessor. No drawn pose differed from the
+recorded update. The new walkers case passed at all three intervals.
+Allow offscreen traffic to skip bone updates as in the original.
+
+Engine fa1461b863c7, PIDs 31412, 30560 and 17152. Garage stairs, curb,
+wall and jump passed at 16, 4 and 0.5 ms. Jump peaks were 0.8196,
+0.8198 and 0.8196 m. In the last run 2,550 of 5,100 jump ticks carried
+zero whole milliseconds. All 5,100 displayed root positions agreed.
+At 500 us two cutscene cameras on slots 375 and 385 changed by more
+than 10 micrometres in 941/1884 and 944/1894 samples. Of 77 distinct
+save entries probed, 22 started in playback, none with a speed table.
+Speed transitions have a numerical test only. Avoid ambiguous labels.
+
+Engine 3e5785ded9db, 500 us, PIDs 33260 and 17332. After separating
+the recorder's source and actor clocks the rendered camera and local
+thigh changed on 2124/2124 and 2129/2129 adjacent samples on 290 and
+375. PID 30748 on 385 had 2119 changes in 2124 intervals with a
+3.90625 mm peak step. The device view matrices are single precision.
+Check the native scene pose separately before attributing all this
+movement to the game.
+
+The first irregular walk started during a vehicle exit animation.
+Settle on the native clock and check start position and facing. The
+VM yields between independent instructions. Use commandblock for two
+reads of the same tick. PIDs 18752, 33512 and 26808 covered 9.17517,
+9.17590 and 9.17114 m after 1.84 s held. All fired 17 shots with
+1.6 s from first to last. The short cycle had 5,095 walking updates,
+2,548 carrying zero whole ms. A 50 ms spike every 80 ms gave a taxi
+peak of 7.305 m/s against 8.282 on the mixed cycle. Investigate the
+individual wheel solves and control timing from matched idle starts.
+
+Engine 011ebb00c14e, 500 us. A passive SDK camera provider confirmed
+that a stationary eye on 560 (PID 30196) never moved, although the
+inverse device view changed on 1958 of 2060 pairs. The native direction
+and thigh pose changed on every pair. On 385 (PID 32440), the maximum
+step at the actual camera was 0.244 mm, compared with 3.418 mm through
+the device matrix. Native eye, aim and local thigh all changed on every
+pair on 385, 490, 290 and 375 (2044, 2060, 2046 and 2050 intervals).
+
+On the same engine, a 150 us solver sample followed by 10 ms produced
+131668 N of peak input in the hitch sequence (PID 34396). The taxi
+lost support on a driven wheel for 1.30375 s. Suppressing only the
+generated bumps gave 5283 N and no loss (PID 2780). The short cycle
+still reached 148562 N on the smooth road after a transient loss of
+contact (PID 17156). The probe now records the two adjacent solver
+intervals with the maximum load. These initial runs used different
+random profiles. Repeat with matched streams for a controlled comparison.
+
+Engine 824155fb06fc, road seed 2026. Eleven drives began with the
+same four flat distances, widths and signed heights. The hitch pair
+(PIDs 26072 and 31160) peaked at 187741 N and 6889 N, losing driven
+support for 1.8511 s and 0.0106 s. At 16 ms PIDs 33176 and 33776
+peaked at 8.240 and 8.248 m/s. At 500 us PIDs 9816 and 10388 peaked
+at 177571 N and 10903 N. Even on the smooth road a 100 us step
+produced 610931 N (PID 31784). Correcting only touchdown still gave
+30433 N (PID 32268). The final short seeded launch was refused by the
+host check during a rebuild. No crash. Retest on the staged build.
+
+Engine 866dcd8744ca. PID 15060 reached 8.241 m/s in the short cycle
+compared with 7.870 in control PID 21672. The 500 us run (PID 1504)
+reached 8.241 m/s. In the hitch pattern the first brake fraction now
+matches the current interval, including 0.0004 for 400 us. With a
+320 ms handbrake pulse (PID 9940) there was still a 124662 N shock
+when a 10 ms solve consumed the load from the preceding 150 us.
+The first probe reported full-scale error when the automatic gearbox
+engaged reverse. The Brake action is then the accelerator. Count
+reverse frames separately and check the whole forward ramp.
+
+### 2026-12-22 Hf1 suspension, pedals and displacement
+
+Engine 0a5ef7190662. Differentiate the supported wheel's contact
+constraint before selecting damping and handling loss of support.
+The smooth short cycle peaked at 5354 N with no loss of driven
+contact in 13834 updates (PID 34668). The handbrake hitch case
+(PID 35696) fell to 6903 N and lost contact for 12 ms. On the same
+seed the short cycle and 500 us peaked at 8.24043 and 8.24072 m/s
+(PIDs 4656 and 6752). Their peak loads were 7499 and 7509 N.
+The brake and handbrake ramps followed elapsed time.
+
+Engine b957fa1ea9bd. Integrate the area under each digital ramp over
+the current Move solve. This reduced the 16 vs 4 ms stop position
+difference from 119 to 61 mm. Engine 6f5bd9be6615. Midpoint body
+travel, including submillimetre steps. PIDs 31240, 32744 and 17544
+at 16, 4 and 0.5 ms peaked at 8.23400, 8.23947 and 8.24093 m/s.
+Final Z was 6.606, 6.552 and 6.528 m. A frame sequence including
+50 ms, however, ended at 7.685 m (PID 35596).
+
+Probe build 050c776badf0. Queue a synchronization marker with both
+pedals and record actual gear, requested gear, longitudinal velocity
+and action changes at the native solve. PIDs 35044 and 31824
+reproduced the same 3.6 ms handbrake case down to the release at
+0.4693 m/s in reverse. The service-only case ended at Z 6.726 m
+when the first and release intervals were 600 us (PID 32636) and
+7.685 m at 50 ms (PID 2100). Both held the same controls for the
+same time. Inspect the clutch read at ea63d and the write at eaa1e.
+
+### 2026-12-22 Hf1 drive transitions and playback checks
+
+Engine 0f11f86057d3. Forward the current release operand to the
+clutch comparison on the normal drive path. Both service-only
+starts settled within 8.3 mm of each other (PIDs 14016 and 17364).
+Handbrake hitch starts 6 and 9 differed by 21 mm (19532, 2732).
+The 16 vs 4 ms handbrake case still diverged by 1.628 m (24160,
+5548). At 500 us PID 5292 ended near the 4 ms position. The gear
+request and the moment when it began to deliver torque differed.
+
+Engine 423436b1f776. Resolve fast changes inside the drive section.
+At 16 and 4 ms the handbrake release speeds reached 0.5237 and
+0.5201 m/s in reverse. Stops differed by 6.4 mm (20036, 31556).
+Service-only hitch starts 4 and 3 stopped at Z 6.530 and 6.529 m
+(6968, 33980). With the handbrake, hitch starts 6 and 9 still fell
+on opposite sides of the hold threshold (33432, 16764). Compare the
+wheel profile cursor over multiple drive evaluations.
+
+`hf1_recorder.py --us 16000 500` passed all five save entries per
+interval. PIDs 12292, 15864, 33816, 33344 and 27348 at 16 ms. At
+500 us PIDs 25812, 27916, 33748, 31956 and 9112 recorded 2044,
+2046, 2051, 2049 and 2069 draws. Every adjacent camera direction
+and local joint changed. The camera eye changed on every pair except
+the fixed eye at 560, where all samples matched.
+
+Engine c7587cf69db3. Account for the vehicle's mass and suspension
+throughout the drive. The ten initial hitch phases include two
+distinct stopping behaviours after 320 ms of handbrake. With engine
+5263ef5317d5, carry the rolling profile across multiple drive sections
+within one Tick. At 16 and 4 ms PIDs 2060 and 11888 settled at
+Z 6.976 and 6.979 m. Hitch phases 5 and 6 still stopped around
+Z 5.38 m. With smooth geometry only, PIDs 33140, 34444 and 2324
+stopped at Z 6.861, 6.857 and 6.859 m. On a second roughness seed
+(4169) both phases 6 and 9 took the early stop (31204 and 26932).
+
+Engine 4f1ff33d92d8. Added a narrow solve window to the test probe.
+The front wheels crossed material 4 to 3 around 3.40 and 3.48 s
+(21896, 34160). At 3.8 s the lock of the first wheel persisted
+in PID 35040 and released in PID 32476. This changed the longitudinal
+braking force before the gear change. Engine 8feb4500fe77 tracks the
+distance after e3960, preserves contact over the material boundary
+and leaves the release threshold unchanged. All 42 Rust tests passed.
+
+At 16 and 4 ms and all ten hitch starting phases, all twelve runs
+now took the same release path. PIDs 35884, 37424, 22960, 27160,
+30724, 11256, 37252, 35248, 11792, 31812, 22792 and 37192. Maximum
+stop spread 71.6 mm. Phases 5, 6 and 9 differed by less than 6 mm.
+
+Engine f3882dfab897. At 41 ms after steering release, the native
+actuator angle retained -0.1054 rad with a 50 ms interval, versus
+about -0.049 on 4 ms intervals before the change. After resolving
+steering inside the drive, angles interpolated between recorded
+endpoints ranged from -0.04775 to -0.04773 rad (PIDs 36100, 14536,
+25368, 21360, 37392, 37672, 29872). All 43 Rust tests passed.
+At idle the first 50 ms command still began with a pair of 25 ms
+solves. This car was asleep at e99c2 and was woken at ea84f.
+
+Engine 42e6e93dd720. Include the verified power wake path. The first
+50 ms command now uses 21 drive intervals. Six stops (PIDs 23840,
+21188, 6420, 37396, 32136 and 1712) spanned 60.9 mm. In the first
+3.08 s the largest interpolated path difference between 16 ms and
+hitch phase 4 went from 17.85 to 8.73 mm.
+
+Engine 1e36c18c8520, 46 Rust tests passed. The native camera
+measurements used the same five input clocks on each build. For a
+16 ms vs 500 us comparison, peak relative eye difference in mode 7
+went from 20.89 to 2.68 mm. Mode 13 direction difference went from
+19.64 to 1.12 mrad (before PIDs 5384 and 35660, after 31188 and
+17364). In a steering reversal, interpolated centre crossing ranged
+from 1.79311 to 1.79376 s. The largest relative eye difference
+between phase 4 of the hitch and 500 us was 14.48 mm, down from
+50.86. Modes 10 and 11 still need a native mission exercising them.
+At 500 us on foot the aiming test gave a 0.053 mrad peak direction
+difference vs 16 ms, with a peak 18.82 mm actor difference. On stairs
+the transient actor and relative eye differences reached 48 and 91 mm.
+
+Engine a7aa26f662e3. Guarded the native command loop against repeated
+calls while the PC is blocked. Spend each WAIT and SOUNDFADE from
+the same interval. A 103 + 67 ms command block ran in 11, 43 and
+339 updates at 16, 4 and 0.5 ms (PIDs 38428, 23488, 33536). Variable
+intervals and live QPC also completed (33660, 34472, 38180).
+The integer clock at the start of a wait can still put the last tick
+one fraction early. Check thresholds against per-command elapsed time.
+
+Engine 35c1912d6301. Restored the original virtual call and timed
+each native wait independently. All 49 Rust tests passed. A textual
+scan via files.read of 45 mission scenes found 4,455 apparent waits
+and 120 SOUNDFADE instructions, six of the waits in a command block.
+These counts use sequential text and do not resolve jumps or events.
+The inventory retained counts only. No game files were extracted.
+
+hf1_scripts.py passed on PIDs 39472, 31232, 29012, 21856, 36916
+and 33668 at 16, 4 and 0.5 ms, short, mixed and hitch. At 500 us a
+pair took exactly 340 updates. A register operand, fade and wait took
+358, the loop took 306. Each constant step included five concurrent
+programs. Two earlier attempts to load the separate graphics probe
+timed out waiting for the game thread while bringing up its D3D11
+device. No new dump. The test only needs the shipping clock owner,
+so now waits for its active mission loop. A repeat with the same
+probe on PID 21856 created its graphics frame in 691 ms, ran 584
+frames by 6.40 s and unloaded both owners normally.
+
+### 2026-12-22 Hf1 camera instrumentation and small objects
+
+On PIDs 23280 and 38780, the optional D3D11 test pass took 20.086
+and 9.693 seconds during high CPU load. A thread sample caught the
+game in NtGetContextThread during hook installation. The x64 test
+probe now registers that pass only on a stereo start request. Timing
+tests follow the ordinary graphics path. This change does not address
+the cost if a mod actually requests the pass. On host 55e7e197d2b2,
+hf1_cameras.py completed 15 launches in modes 8, 9, 7, 13 and 1 at
+16, 4 and 0.5 ms. The two additional behind cameras peaked at 3.515
+and 5.285 mm relative eye error against the 16 ms run. On foot at
+0.5 ms the maximum direction difference was 0.053 mrad.
+
+Before that host a 521 ms interval advanced explosion debris by
+1,042 ms on PID 40376. Both debris and loose glass forced at least
+1 ms. The physical object passes skipped a zero instead. Use the
+actual simulation interval. With a 30 Hz display for coherent reads,
+PIDs 33492, 32880, 38324 gave 496, 436 and 422 ms of vertical
+acceleration in the expected intervals at 16, 4, 0.5 ms respectively.
+For PID 38324 the x residual was 0.025 mm. The independent physical
+object test read 72 consecutive falling positions on all schedules.
+At 16 ms using the final velocity over the whole step overshot by
+92.16 mm after 72 steps.
+
+On host 110c837ac604 the free-flight midpoint also applies to the
+script body. The 52 Rust tests include multiple substeps and masses.
+hf1_fragments.py passed on PIDs 41472, 26096 and 12216. Across all
+72 steps, peak vertical error was 0, 0 and 0.005 mm at script register
+precision. The separate explosion debris residuals were 0.0593, 0.0263
+and 0.0255 mm. The initial attempt to start a new hotel probe on PID
+42304 waited for full RAM preparation during machine load. The loader
+kept the page reader at its memory limit and the test correctly failed
+its preparation prerequisite. No new crash dump.
+
+Slot 155 starts directly for the glass test. A first check on PID 38044
+followed six released shards for 252 to 256 ms each. At 16, 4 and 0.5 ms
+PIDs 38028, 16448 and 10116 broke eight panes each, with measured arcs
+within 0.0235, 0.0529 and 0.0139 mm of their expected positions. The
+0.5 ms test measured 242 ms of acceleration in 241.5 to 242.5 ms.
+
+Scanned the native CT_ACTOR_TYPE chunks from 60 distinct scene2 files
+through files.read. The only authored type 9 among these was one chair
+in mise11-vila. world.near confirmed the live actor at slot 275 on PID
+42616. This is separate from the public physical object path.
+
+With engine 89845C04E970, 55 Rust tests and all three hf1_rigid.py
+cases passed. PIDs 42608, 35420 and 37864 used 16, 4 and 0.5 ms.
+Peak error during the measured ascent was 0.0051 mm or less. The
+half-millisecond run sampled the protection from sleep through step
+159 and its release at 160. The old five-pass counter expired after
+2.5 ms on this clock. Final supported heights differed by 2.055 mm.
+
+Checked the visible chair on the villa stair landing. Actor meshes
+reported @zidle.zidle01 with 142 triangles. The model was @zidle01
+and mass was 9.498. PID 42564 hit surface 13 at x=97.921 with a
+Thompson shot. PID 39160 walked into the box and pressed Action.
+Neither test started a physics step. The explosion moved the actor
+and its mesh up by 1.028 m, leaving the level's static box in place.
+No scene assets or saved games were changed.
+
+## December 22. Villa exit and standing jump crash
+
+The owner's Hf1 dump Game_37812_20261222_162001.dmp records a read
+at 2488 from Game+197e8f. The actor is Tommy, on foot, with seat 1,
+pending vehicle action 6, no current vehicle and no target vehicle.
+The animation pair is 248 and 95. Inventory slot 0 was empty and
+slot 1 still held item 15. No grenade had left the inventory.
+
+On profile 4 save 275, PID 29012 already showed this action before
+teleport or item grant. PIDs 39068 and 37168 reproduced it with the
+FPS client unloaded and the latter with MML_LOAD_INDEX=off as well.
+On PID 17900 the same player changed from state (9,6) inside the car
+to (1,6) on foot. The mission calls HUMAN_FROMCAR on arrival. The
+vehicle was still present for ten early observations. Loading the
+villa's later save 277 on PID 8360 gave (1,0) instead.
+
+Verified the independent trigger on PID 37684 with both options off.
+Load 275 from the menu, wait for the scripted exit, then jump from
+standing at the starting position with an empty inventory. The new
+Game_37684_20261222_162833.dmp has the same instruction, read address,
+animation pair and pending passenger transition as the owner's dump.
+No chair or item required. On PID 33980 the native player controls
+lock and release before Jump cleared the pending action. Clip 95
+returned to idle. With the same reset, PID 27384 completed the real
+grenade throw, clip 163 and ITEM_LOST. PID 43844 also threw after
+skipping the locked opening sequence on 277. An earlier input attempt
+on 277 during the sequence did not consume the grenade.
+
+Only the diagnostic process state was reset. The persistent bug remains
+open. See [the verified exit path](../knowledge/notes/game.md#hf1-villa-passenger-exit).
+
+### December 22. Grenades and the villa chair
+
+Returned the owner to the chair with controls released on PID 33144.
+The owner's real grenades made EXPLOSION events 47 and 51 at 24.607
+and 54.708 seconds. Both had power 400 and radius 15 m. The distances
+to @zidle's origin were 0.4095 and 0.8958 m. Both attempts left the
+body asleep with zero integration steps. From the recorded blast
+positions, both root rays and both eligible child rays hit the same
+static box. A source at the diagnostic position 0.36 m above the
+origin was already inside that box. Its ray to the root was clear.
+The synthetic impulse test demonstrates the actor's response once
+reached. It cannot establish normal grenade interaction in this room.
+
+### December 22. Chair count across the Hf1 archive catalog
+
+The x64 bridge offers files.read but files.game is retail only. Used
+the release host's Hf1ArchiveNames in a local read-only catalog tool.
+Its 36,314 entries included 79 distinct scene2.bin resources, matching
+the startup inventory. Read all 79 through the game's file service.
+Parsed 218,413,116 bytes, 13,631 actor records, and 303 placements of
+@zidle01.i3d across 35 scenes. Only @zidle in mise11-vila had type 9
+in the actor table. See [the count method](../knowledge/notes/game.md#hf1-villa-chair-and-explosion-occlusion).
+
+### December 22. Hf1 unusual actors and unused content
+
+Extended the [archive survey](../knowledge/notes/hf1_scene_findings.md)
+to 3,879 base program records, 92 difference files and 93 recordings.
+The seven additional type 9 objects are five bins and two crates in
+dif07d1.chg with matching records in record07d1.rep. The chair remains
+unique among base placements. Found a lamp with dog data, two cans
+using bottle physics, script-created box bodies for seven pool balls,
+a dormant seagull flock and a guard conversation that turns itself off.
+Documented the potential missing-joint failure for a dog on a lamp.
+
+Compared vehicle models with the 89 physics configurations, car index,
+encyclopedia and 81 live catalog entries. Verified the lone type 36
+truck's tilt threshold and the three missing car shadow filesets.
+Created two diagnostic views of 12 models with the x64 SDK reader under
+build/engine-labs/fast64, scene_research_plate_b.png for geometry and
+scene_research_plate_c.png with 45 maps. Cross-checked the scene entry
+slots against profile 4 and script autosave IDs. Read-only game access
+throughout, no mission switch, installation change or restart.
+
+### December 22. Live view of the two cans
+
+Loaded slot 490 in the running Hf1 game and verified the two type 10
+actors at Vincenzo's desk using world.near and world.ray. Saved the
+close view and player view locally as armory-cans-490.jpg and
+armory-cans-490-player.jpg in build/engine-labs/fast64. Released the
+camera and placed Tommy in front of the desk. Control remained free.
+
+### December 22. Static sphere and pole queries and the slot 490 cans
+
+The old StaticShape converter wrote both radii to half[-2]. This
+overwrote the sphere's centre Y and left half[0] zero. Both the overlap
+filter and the bridge use half[0]. Corrected the shared host decoder
+for 0x82 and 0x84. The SDK layout, native rays, game physics, input
+and FPS code are unchanged. The new Win32 and x64 stand-in cases
+failed on the old libraries for both primitives. They cover elevation,
+an edge-only overlap, a miss outside it and an unchanged moving radius.
+
+In Hf1 before the fix both narrow sphere queries missed and a phantom
+query at Y equal to the radius succeeded. The native ray travelled
+0.864 m from a point 1 m away. Rechecked both cans after the fix on
+retail 1.0 and 1.2 and on the two ports. Each static radius was 0.136 m,
+centre heights were -0.909 and -1.808, both rims were found and both phantom
+and outside queries were empty. The moving radii remained 0.202 m.
+The paired engine_ports.py --case scene passed. Both Hoboken samples
+had 342 boxes, 61 poles, 2 spheres and 737 triangles, with the same
+digest d4c0a760bf0a. This is a new measurement after the correction.
+
+Replayed the five recorded Colt trajectories with native NewShoot
+on both retail builds. The bottle Hit taps recorded zero calls until
+the rim control, which gave one call each. Two ordinary Fire trials
+from the same Hf1 restore point displaced the upper can toward the
+cartons. The lower can stayed behind the desk's solid collision.
+See [measurements and reproduction](../knowledge/notes/hf1_scene_findings.md).
+Local comparison frames are under build/engine-labs/fast64/armory-490-colt-*.
+
+Verified the loaded retail ASI 80dccf63f70d in both labs and in
+Mafia10Fixes. The latter returned Windows error 740 on normal launch.
+A child-only RunAsInvoker session verified the menu with ordinary
+privileges and left system settings alone. Checked the loaded MmlEngine
+images f706c5e8a247 (Win32) and 4d68425c77d7 (x64). Kept installed mods
+and graphics libraries. Backups in build/before-hf1-can-{shapes,scene}-20261222.zip.
+Restored both Free Ride saves byte for byte. Relaunched Hf1 using the
+parent Game.exe and restored armory490-20261222. Verified the position,
+inventory, camera release, free controls, FPS client and original slot
+490 checksum.
+
+The first port run passed the new shape cases and later stopped at
+the camera input fixture. All six tests in test_engine_port.py passed
+on the repeat, with the original input checks. The first run_tests.py
+attempt during compilation also reported a queued bridge timeout
+count mismatch. The stand-in exited at its 150 s deadline while
+Python was still checking bridge methods.
+
+### December 22. Harbor shutter supports
+
+Loaded 380 in the live Hf1 session through the main menu. Inspected both
+type 5 actors and their type 6 shutters. Corrected the earlier gate
+description in the scene notes. Saved port-380-strut-west.jpg,
+port-380-strut-east.jpg and port-380-strut-aim.jpg in build/engine-labs/fast64.
+Released the inspection camera and verified the normal crosshair ray
+on pr_tyck2.Box07. Left both targets intact and paused under guard fire.
+
+### December 22. Hf1 frame pacing gaps and publication review
+
+Separated the confirmed passenger exit crash, measured movement and camera
+differences, and untested FPS scenarios in [Known gaps](ROADMAP.md#known-gaps).
+Checked GitHub main against local HEAD (f34bc81) and the v0.1 assets.
+The adapter and its packaging tools are local. Recorded the proposed
+preview checks in [Status](STATUS.md#publication-and-artifacts).
+
+Counted 20 source mod.json files declaring all four targets. Generated
+manifests and per-target variants require a separate check. Both local
+port packages have 24 mod IDs in common. Hf1 also has fps_unlock 0.3.0
+from x64.json. The retail mod of the same ID has its own implementation.
+Clarified the manifest defaults and native DLL architecture in the mod guide.
+The running Hf1 host exposed 257 SDK functions and listed 72 as missing.
+These counts describe availability only. No gameplay changes or publication.
+
+### December 22. Win32 mods on the x64 host
+
+The owner selected automatic recognition of old x86 SDK DLLs including
+retail manifests. Native x64 features may exceed Win32 support. Backed up
+359 source and documentation files in build/pre-compat32-hf1-20261222.zip
+before introducing the [worker](COMPAT32.md). Both halves compile. The
+first isolated C, Rust and C++ tests passed, including a hit event inside
+a command, a post from a second thread, a failed load, a worker exit,
+hot reload with preserved state and refusal of AMD64 on Win32.
+
+The interactive reference on 4d68425c77d7, PID 45568, used profile 4
+slot 490 after preparation. Five one-second windows took 1.4167, 1.4759,
+1.3921, 1.3577 and 1.2958 ms/frame. Median 1.3921 ms. The two hello
+clients ran natively with fps_unlock. Submitted the mission in 66.73 ms.
+
+### December 22. Frame, file and model checks
+
+Backed up 384 files in build/native-parity-20261222-A.zip. Added owned
+CPU jobs, Rust frame statistics and the shared game_files and skin_get
+readers to both engine hosts. Reviewed the distinction between caller
+size and Win32 element stride. The 56 clock tests passed. Rejected a
+spin-before-wait experiment (median 2.5761 ms on slot 490).
+
+With Hf1 2c4848e3399e, PID 19636 native and 46868 Win32, the installed
+SDK reported 262 native and 235 compatible functions. Both saw 3,143
+models and returned Tommy's 18 named joints, 778 vertices, 952 triangles
+and the same position, normal, UV and skin checksum 8266.502335481346.
+Verified an eight-byte frame_stats consumer with a canary, early stop
+after two file callbacks, nested requests, submit, join and cancellation.
+Five one-second windows took a median 1.4658 and 1.4182 ms respectively.
+The native hello clients accounted for 0.0047 ms together and the two
+Win32 clients for 0.0700 ms. Overall frame noise exceeded that difference.
+First Present after restore took 72.493 and 65.649 ms respectively.
+
+### December 22. Sidecar channels and effects on both ports
+
+The original Win32 half of a mixed mod can open a channel to its
+unchanged entry64 sidecar under the game's PID. Reload the pair and
+check both new generations. Host-side address tokens also retire on the
+engine's frame release path. Kept build/native-parity-20261222-B.zip.
+
+The Hf1 startup check for LinkTo must precede the frame index's own
+detour. Checking it later correctly rejected the modified entry and
+withheld the effects API. Win32 uses direct calls from the source
+overlay. Verified both lab scenes and eight native SDK functions via
+tests/game/engine_ports.py --case scene --case effects. Hf1 ran the
+native and the retail Win32 versions of storm, wind and exhaust_fx in
+tests/game/hf1_compat32.py --effects. All three paths saw 23 records,
+a smoke_particle2.I3D emitter and a single pipe at 0.8. The wind callback
+moved particles and the replacement hook skipped native smoke. Rain
+reached 20000 drops. Unload restored the dry scene and removed each hook.
+The tests also restored the modified particle record byte-for-value.
+
+### December 22. Physical prop lifetime and provider callbacks
+
+Backed up build/native-parity-20261222-C.zip. Verified the Hf1 mission
+factory's 0x20 case, script InitBox and ExternalImpuls, the actor's
+InternalPlacementReset, its saved parent in GameDone and NoShadowFrame.
+The source adapter uses the named classes directly. Both use a second
+frame reference and defer replacement until the actor's destruction.
+The old address may be recycled immediately on Win32.
+
+Ran tests/game/engine_ports.py --case bodies. The bat advanced 0.310 m
+on Win32 and 0.315 m on Hf1 at the first qualifying sample. Moved it,
+applied a second impulse, attached it and checked minimum mass on a new
+body. Added a public SDK test using a basic custom prop provider and a
+synthetic grip provider. Both ports and Win32 on Hf1 (PID 45352) returned
+one create, impulse, remove, grab, release and cancel. Verified nested
+frame reads, stable caller identity, the older pre-walk request size
+and the borrowed release velocity. Native adoption, debris, contact and
+walking are separate extensions. This is not a ragdoll mod qualification.
+
+### December 22. Dropped weapon ownership across restore
+
+Backed up build/native-parity-20261222-D.zip. The Hf1 save reader
+inlines the append. Observing only AddObject loses every restored item.
+Compare the list prefix on entry to 0x166910 and register the suffix
+at return. Win32 notifies the same lifecycle from its source adapter.
+
+Ran engine_ports.py --case drops on both ports (PIDs 44352 and 41232)
+and hf1_compat32.py --win32 --drops (41580). Paulie threw item 6.
+The holder moved it, capped a 30 m/s release at 12 m/s and unloaded.
+Release sequence reached 2. A private restore replaced id 1 by 2.
+Rejected the stale handle and duplicate pickup, verified 3/7 ammo.
+
+Hf1 604937599a07 reported 282 native and 262 worker functions. Same
+save 490, foreground, five one-second windows each. PID 13480 native
+median 1.2677 ms per frame and 68.325 ms to first Present on restore.
+PID 47444 Win32 median 1.6596 ms and 65.642 ms to first Present. The
+two sample mods together measured 0.0035 ms native and 0.0809 ms via
+the worker per frame. The total difference exceeds the measured SDK
+cost. These are individual runs, not an estimate of causal overhead.
+
+### December 22. Physical road seats
+
+Backed up build/native-parity-20261222-E.zip. Verified C_car::SetOwner
+at Hf1 0x2f240, its 232-byte seat array at +2488, the model link at
+18b2d4, human mass +7f4, current, pending and last cars +d0/+d8/+e0,
+seat +f8 and the forced exit at 19ab40. A temporary car can set the
+same do-not-save flag as a wreck. Check the three zeroed energies written
+by CarExplosion and the separate replaced flag on the original instead
+of rejecting working temporary cars.
+
+engine_ports.py --case seats passed on Win32 46204 and Hf1 46924.
+hf1_compat32.py --win32 --seats passed on Hf1 39460. The starting taxi
+reported four seats with the player driving. A newly spawned Bolt Ace
+Tudor had two available seats. Refused the living actor and invalid or
+occupied seats, checked the full world matrix across attachment, moved
+the dead actor from passenger to driver, forced an exit and confirmed
+both slots free. No address from a JSON response is used by the mod.
+
+### December 22. Animated player entry
+
+Backed up build/native-parity-20261222-F.zip. Win32 forwards choice,
+resolved vehicle, slide and finish from the source. On Hf1 the return
+at 19984b under Use_Actor is the traffic conversion. Null selects the
+game's abort path. Filter the sorted action list before selection.
+SetOwner, LockVehicle, Intern_UseCar(false) and Do_StopAnim undo one
+matching reservation. Suppress the synthetic exit and reject reuse.
+
+engine_ports.py --case entry passed on 45788 and 42468. On the first
+worker run the actor was correctly outside after cancellation, but the
+Win32 mod reported seat zero. The serializer sent a zeroed slot on a
+null return. Suppress the write for road_seat_of, railway_passenger and
+railway_carriage_frame. Verify distinct sentinel values for all three.
+The paired rerun on 48276 and 16876 and the worker rerun on 47292 each
+reported three resolved events, one early veto, two real reservations,
+one nested cancellation and one native player entry. The exit notification
+was advisory. Wrong-seat cancellation and an empty pull failed.
+
+The extended entry case passed on Win32 43088, Hf1 46552 and Hf1 with
+the Win32 probe 11384. Turn the taxi around at the original stop so
+the passenger door faces the open part of the street. Exercise action
+selection and prevent an automatic slide into the driver's seat. All
+three runs reported phase counts [1,5,1,4,3], four reservations, one
+cancel, no failures and the player seated on the right.
+
+### December 22. Transport callbacks
+
+Backed up build/native-parity-20261222-G.zip before the transport changes.
+Car and railway Hit hold a nested, thread-local response only for the
+duration of the game call. A native death response includes the matching
+shot id and model. The clone event is before the new human is initialized.
+Reject stale model, record or carrier combinations on revalidation.
+On Hf1 the two Hit virtuals are at 25210 and 92680. The traffic response
+is at b3390 and the railway kill at 94d70. The traffic theft call returns
+at 18425e and the duplicate reaches SetFrameSector before entity creation.
+The source build uses the same event types directly.
+
+A first shot attempt after the exit animation left the player at the door
+and spent no ammunition. Let him walk clear before positioning the shooter.
+The native Win32 and Hf1 runs 48964 and 48744 registered five and four
+shot responses on the selected taxi. Win32 on Hf1 49780 registered four.
+The worker now also validates size fields in comma-separated declarations.
+Exercise a four-byte frame_info prefix with a canary, retain the older
+occupant and texture audit settings prefixes. test_compat32.py passed (2).
+
+### December 22. Dog AI and hit response
+
+Backed up build/native-parity-20261222-H.zip. Hf1 C_dog slots 13 and 31
+are 3ab60 and 3d760. The source port uses C_dog::AI and C_dog::Hit.
+Observe hits after the native response and preserve the previous energy.
+Use the game's standing transition 13 then SetAnim(0), as in retail. The
+effect entry respects the mission options and native blood manager.
+Prefix checks include the four-byte MmlDogState and its next field.
+The installed Hf1 image passed the vtable, field, option and call checks.
+
+Motel Clark 60 starts in a sequence where the dog has a model and health
+but initially does not receive AI. Pose and damage worked there. Use
+Old Prison 465 for the full check. Win32 47984, Hf1 45204, Win32 on Hf1
+52080 each found four dogs, paused and removed the filter, reloaded the
+mod and observed the two native hit outcomes 10 -> 9 -> -1. Final flags
+3, invalid calls and resume after death rejected, effects accepted.
+
+### December 22. Additional wheel support
+
+Backed up build/native-parity-20261222-I.zip. Bind C_car::IsCarUsable
+at 27370 and its Hf1 stationary entry check at 30402. Verify the all-checks
+argument from ISCARUSABLE at 77c51, both wheel loops, the speed branch
+and opposite-side bits. The Hf1 adapter scopes synthetic on-ground flags
+to the game query. The Win32 source composes masks in the two local tests.
+Drop the owner on unload. A nested query cannot call the same provider
+recursively. No fallbacks change the suspension or native contacts.
+
+The game omits trailing zero script registers. Preserve a second nonzero
+sentinel in the test. On a stationary airborne taxi Win32 46652, Hf1
+46168 and the worker on Hf1 46072 accepted masks 7 and 15 and rejected
+0, 5 and 3. No wheel gained a solver contact. Idle entry queries reached
+the provider in every case. Removal and reload restored native failure.
+
+### December 22. Body collision ownership
+
+Saved the J and J2 snapshots. The Hf1 UpdateDynColl at 198e20 calls
+1d2790 from 1990f5 for dead actors even when colls_active is false.
+The matching retail calls are 576286 (1.2) and 4966f6 (1.0).
+A one-time DeactivateColls(false) returned success but the next animation
+tick restored the upper sphere until the character stopped moving.
+Skip this update only for an owned dead body. On release restore just the
+previously registered set, refresh its position at the current pose and
+restore colls_active. Ignore stale claims when the actor or mission retires.
+
+Native Win32 51280, Hf1 35396 and Win32 on Hf1 51328 saw exactly
+2, 1, 0, 0, 1, 0, 1 moving volumes for the living actor, death, acquisition,
+renewal, release, reacquisition and mod reload. Removal with a held claim
+followed by another reload caused no mod faults. The live retail checks
+are separate from this result.
+
+### December 22. Driver handover and the projectile path
+
+The optional traffic test matched a driver's death and the carrier's
+shot id, then pulled the driver from another vehicle. Win32 47816 and
+Hf1 52408 needed 15 and 11 attempts. On Hf1 the worker saw 95 vehicle
+hits without a death on one run. At the diagnostic 10 ms step, 52740
+saw one death and one driver clone in 27 attempts, 70 carrier hits,
+one matching shot id and zero errors. An aimed shot at a model behind
+the windscreen is an intermittent fixture. The input did not change
+the default timing policy.
+
+Snapshot K preserves both hosts before sharing projectile selection.
+The Hf1 gate replaces the moving ray at 1c74b1, resumes at 1c74dc and
+preserves the human type check between 1c7d2a and 1c7d8b. Pass the
+SDK ray origin through the existing continuous shot adapter. On the
+source build use the equivalent sites in C_game::TickShoot. The shot
+index identifies each native record, including same-origin pellets.
+Use the game's original shooter exclusions, extend the list for one ray,
+and restore its pointer-sized callback. Preserve owner-local object bits
+in the worker. ImpactScope matches the actual segment on each side.
+
+Taxi tests 51220, 49956 and worker 27604 all saw four transport hits
+and 5, 7 and 6 moving ray contacts. A candidate can fail mesh testing.
+BULLET_HIT is a ray contact and TRANSPORT_SHOT observes the vehicle's
+response. In the provider tests Win32 52036, Hf1 49352 and worker 45216
+passed 1, 2 and 2 shots through to the level. All then handled four
+external contacts and four capsule hits each, no duplicate impact,
+no residual shapes or providers on reload. The worker made 22 exclusion
+and query calls. Copied and repeated impact segments were refused.
+
+K passed the two compatibility and six engine stand-in tests plus all
+nine Hf1 subframe checks. Each 16, 4 and 0.5 ms burst fired 17 shots in
+1600 ms. The latter completed 4744 updates including 2372 zero integer
+ticks. The outer Game.exe check succeeded and started Hf1 51172 in
+mainmenu with native pacing owned. The installed host 290bf2775ad1 and
+worker c20b309095e6 matched the builds. The live table showed 306 of 329
+functions, the worker 286, and 43 of 43 event types. A listed event
+means that its source is bound, not that every mod path has run.
+
+Snapshot L precedes the native AMD64 hook_mid and optics changes. The
+40-byte prefix stays intact. The MASM gate restores the enabled vector
+state, flags and stack before jumping to the next link. The probe changes
+RAX above 4 GiB, changes R11, destroys XMM1, attempts to overwrite RSP,
+tests the incoming flags, and redirects RIP on a second link. Six engine
+and two compatibility tests passed. The Hf1 adapter checks the scope
+branch at 206597, continuation 2065cb and native 18-vertex call at
+206ade. Wait for Sniper Mode input to execute before querying the camera.
+Free ride has no long weapon slot until one is cleared. At 1024x768,
+native 35460 drew 59 lenses and 59 reticles and the original retail mod
+in 52804 drew 74 and 74. After reload they drew 11 and 10 respectively.
+Both retained scope mode 5 on unload.
+
+## 2026-12-22 - Hf1 force feedback and city blocks
+
+The native controller adapter reads IJoy and the game's manager and gates the
+five vehicle effects on request. The SDK probe's `--feedback` checks passed
+on Hf1 with a native DLL (45404) and the original architecture (46468).
+One device enumerated, invalid indices failed, both bindings were -1 and
+there were no active effects. Both clients acquired, released and reacquired
+the mute and reload cleared it. Physical output still needs a bound wheel.
+
+`--city` passed under both architectures (47844 and 53160). Hoboken had
+328 native blocks, 62 active at baseline. The request covered 81 blocks and
+made all available. The absolute request matched the camera request, the
+moved camera needed ten blocks and reloading the owner cleared its request.
+Reread and backed up 413 source files before the texture work.
+
+## 2026-12-22 - Hf1 texture prefetch, audit and native mesh collection
+
+Hoboken initially indexed 236 drawn textures and zero unseen ones.
+This DXVK D3D8 frontend does not expose D3D9 textures via QueryInterface.
+The private MmlRetainTexture9 export takes a strong reference to the same
+resource. The frontend and host check type and origin. With the new pair
+`--textures` passed natively (44572, 380 ready including 144 still unseen)
+and through Win32 (51480, 444 including 204 unseen). Snapshots were taken
+at different points in the walk. The 4 MiB budget and fence accounting,
+zero-budget index, audit flags, reset event, exclusion and reload passed.
+Fences measure request completion, not physical texture residency.
+
+Hf1's face queue uses 56-byte entries. Native collection runs at stage one
+on the world thread, suppresses rasterization, isolates the requesting
+observer, publishes native vertex/index writes, saves the selected LOD and
+callback bit, and reapplies a D3D8 state block across both graphics layers.
+`--native --collect` (35348) yielded 740 valid draws in the 95 m box. The
+disk held 229 visuals, 629 packets and 10449 triangles with both cameras
+while main draws changed from 1283 to 139. Repeat 29080 returned 12215
+valid geometry and material packets, 407 billboard packets and 42 streaming
+gaps at 800 m. The Win32 table omits queries requiring a D3D9 observer.
+The host validates the native FGroup dispatch, pool managers, queue layout
+and LOD state against the local LS3DF image. Backups O, O2 and P precede
+the shared code and adapter changes.
+
+### 2026-12-22 — Hf1 skinning and shader capabilities
+
+Shared the CPU and GPU skin implementation with Hf1, including skin
+definition lifetimes, motion and shadow draws. The D3D9 adapter initially
+reported the D3D8 shader limit. Its device already accepted SM3 shaders.
+Keep the D3D8 limits in ConvertCaps8 and the D3D8 shader entry points.
+Verified the signed-off LS3DF dispatch, calls, fields and light globals.
+
+`tests/game/hf1_compat32.py --skins` passed native PID 49700 and Win32
+PID 37940. Eight weights per weighted vertex on Tommy matched LS3D within
+1.1921e-7 for positions and normals across all 778 vertices and 19 bone
+records. Both clients rejected an invalid bone, drew five GPU groups for
+each of the custom and stock skins and none after release or reload.
+No skin faults. A separate live screenshot check saw the same lit player
+on both paths. PID 26368 reported 325 native slots, 301 worker slots
+and 43 event types. The four remaining slots concern physics providers.
+
+### 2026-12-22 — Hf1 advanced prop physics and full native SDK surface
+
+Hf1 now supports prop_physics_provider_ex, prop_physics_motion,
+prop_physics_contact and prop_spawn_casings. The host shares the three
+sphere comparison and the atomic casing batch logic with the retail
+games. The adapter verifies its own actor dispatch, collision grid,
+inlined pose refresh, slide distances, ejection sites and sound profiles.
+See [native physics](../knowledge/notes/hf1_prop_dynamics.md).
+
+The dynamics test on PIDs 47588 and 21608 refused and then accepted
+the same physical actor. The provider held it clear of its old grid
+while receiving walk contacts. The engine regained the body with
+1.25 m/s lateral speed and 1.5 rad/s spin. Both clients reported two
+spatial impacts, stopped the entire batch on a refused second casing
+and left no active casing after withdrawal. The live casing test on
+PIDs 52720 and 48120 observed seven Thompson cases, two shotgun
+shells and one magazine each, a successful controlled weapon impact
+and zero surviving mod cases after reload. Wait for the weapon to
+return to its ready state between pump shots.
+
+PID 46484 returned 329 native functions, 43 events, no missing entries
+and 305 functions in the Win32 worker. The two tables have different
+process boundaries. The [coverage table](COMPAT32.md#coverage) lists
+all 23 additions since the 306-function build, including the 19 also
+usable by a Win32 DLL. Backups R and S cover the host, ports, ABI,
+documentation, tools and tests.
+
+### 2026-12-22 — Definition lifetime and SDK regression checks
+
+The extended skin test observed two attribute records for one visible
+GPU LOD after one replacement. Recycled weight pointers could refer
+to an old vertex buffer. Share attributes by mesh, LOD and definition
+generation and retire the entry at the last GPU LOD. Release only device
+buffers on reset. Check null instance sources when resolving a mesh.
+PIDs 51972 and 31140 passed five alternating replacements in place.
+Both returned to zero active attribute records after release and reload.
+The original 778-vertex CPU comparison still agreed within 1.2e-7.
+PIDs 53692 and 51460 repeated dynamics with 1080 sweeps and 36 touches.
+The collection test on 52868 returned 12218 valid geometry and material
+packets, 407 billboards and 42 streaming gaps. The two tests compared
+the complete live SDK with the public header in addition to the scenario
+assertions. Backup S2 precedes the lifetime change.
+
+Twenty profile and staging tests passed including new rejected locations
+and mutated instruction bytes for optics, vehicle feedback, city streaming,
+skin dispatch, native collection and props. The save weapon call at
+1c333f had two identical checks. Keep the one in save validation so
+an invalid save method is identified by its specific diagnostic.
+
+## 2026-12-22 — Hf1 SDK regression and offscreen buffer checks
+
+The extended AMD64 hook fixture chains a changed low EAX into a second
+callback with full-width RAX and R11. It verifies control flow, the
+read-only stack pointer, an x87 stack value, XMM1 and YMM3 on AVX hosts.
+The DirectInput 7 fixture exercises device enumeration, invalid lists,
+steering gates, owner arbitration and release. It stopped two running
+driving effects, suppressed five stock starts and left another effect
+and the other manager intact. A physical wheel remains untested.
+
+The first paired geometry pass ended in a presentation-thread access
+violation. See the [stack and reproduction](../knowledge/notes/vb_selftest.md).
+After owner approval the private device stopped presenting and gained
+an offscreen target, event query and pixel check. Both the Win32 and
+x64 engine ports passed the car case (52992, 41048), then five consecutive
+self-tests followed by the car case in the same process (49204, 46452).
+All 14 calls drew 30 times and returned 4096 pixels. No changes were made
+to overlays or global graphics settings. The pre-change backup is T.
+
+With this build the offline suite passed 578 checks and the MCP smoke
+suite passed 80. The DXVK, engine port, compatibility and source-port
+test programs passed 2, 7, 2 and 7 cases respectively. All exited zero.
+Hf1 repeated feedback, city residency, optics, texture work, skinning,
+dynamics and gun debris with native and retail Win32 DLLs. The two
+controller bindings remained -1. The native collector obtained 12247
+valid draw records, 407 billboards and 42 unavailable regions. In a
+separate four-burst Thompson run (51204) 148 rounds created 148 cases.
+The provider received 148 removals and no props remained. Keeping each
+burst below magazine capacity avoids counting the game's automatic reload
+as another manual refill. Backup U holds these sources and tests.
+
+## 2026-12-22 — Installed Hf1 SDK and compatibility validation
+
+The installed Hf1 DLL starts with SHA-256 `1e6bc685bc5d`, the Win32
+worker with `d15d49530156`. The two compatibility tests passed after
+the worker started reporting the first synchronous load error. On PID
+53716 the unmodified Ragdoll 0.1.74 DLL (`fc57d31a6edb`) reached its own
+load routine and refused the actual game ID. Both `mod.load` and
+`mods.list` reported its request for Mafia 1.0 or 1.2. The worker
+exited, no MOD_FAULTED event arrived, and the game still answered.
+Keep the real ID by default. Some mods use it to pick addresses.
+The [compatibility contract](COMPAT32.md) describes the boundary.
+
+The final worker passed 17 Hf1 scenarios with Win32 DLLs. These covered
+effects, bodies, drops, seats, entry, riders, dogs, support, corpses,
+bullets, optics, feedback, city streaming, textures, skins, dynamics
+and casings. A separate native Rust mod on PID 50584 exercised
+`Host::hook_mid64` only inside its own DLL. It checked the low prefix,
+flags and full-width values, raised RAX by 2^32 and R10 by two, then
+removed the hook and checked the original result. It passed 2500 calls
+in each of three generations with two live reloads. All test files were
+removed and installed hashes checked after exit.
+
+The native pair passed all 36 default comparisons across two invocations.
+The first completed 14 before the moving-target attack failed to record
+a hit on Hf1. An unchanged repeat of orders and the remaining 21 passed.
+In a prior run Win32 PID 39336 shut down before the first tick with
+zero frames and no crash dump. The next launch passed and the cause
+remains unknown. The two renderer builds, the source game, Hf1 binary
+profile, SDK member list, generated method list and Rust crate verified.
+All 20 engine staging and profile tests passed.
+
+The retail host `e23577ae6547` passed the
+[offscreen check](../knowledge/notes/vb_selftest.md) on 1.0 and 1.2.
+Backed up and deployed the same host and symbols to the configured
+owner copy. PID 47748 reached the main menu, loaded the matching host
+and reported 322 SDK functions. The other seven are the Hf1 loading
+and frame pacing services. No mod fault appeared in that session.
+Only the child process used the documented launch compatibility setting.
+Closed that verified PID after the check.
+
+## 2026-12-22 — Retail validation rerun
+
+The full retail run on the labs as installed exited one. Mafia 1.2
+passed 624 checks and failed 33. Mafia 1.0 passed 506 and failed 32,
+including an interrupted city restore before the end of the run. The
+next 1.0 restore refused to overwrite slot 599. The file matched the
+temporary restore data byte for byte. It was kept in the local build
+folder. Regular player saves were left alone.
+
+Repeat the affected groups with the versions each group expects. The
+0.1.74 Ragdoll build passed 107 assertions on each build. One sampled
+carjack pose on 1.2 and one booth clearance on 1.0 failed. Both scenarios
+then passed together on both games, 19 checks each. The two assertions
+that require no development hotkeys passed with the published 0.1.71
+DLL in both games. Restored the original mod files by hash.
+
+With graphics consumers enabled both games passed 32 world-ray checks
+each, including the independent CPU reference and changing occlusion.
+Both passed 23 rendering control assertions with the historical settings
+layout from 18b6a54. The live layout has no foam slider. The current water
+material uses world rays by default. Some old tests assume planar
+reflection, painted sky or a particular flat-water luminance. These
+assertions remain unqualified with this version of river_water.
+
+With shadows enabled, both games passed the five surface-fit checks at
+5 km. The depth test used current receivers, but in one long view the
+required width plus padding exceeded 16384 texels at the requested
+density. Observed 0.117973 and 0.118041 m per texel against 0.117188.
+At a custom 1 km far plane both passed all 12 current-depth checks.
+Both passed the 11 shadow-render assertions, including cutouts, depth
+writes and the device mirror. On 1.2 a game-thread round trip after
+a survey took 9.2 to 11.6 seconds. On 1.0 the first five captures
+after surveys took 13.4 to 14.9 seconds even when the survey already
+reported done. For this repeat, wait for the survey and raw screenshot
+via the same bridge with a longer deadline. A subsequent capture took
+0.172 seconds. The usual three-second MCP deadline was left intact.
+
+Restored all temporary graphics manifests and configuration overrides.
+The foreground window cases with the kit observer passed 80 checks
+on 1.2 (55268) and 75 on 1.0 (46728), including focus, cursor release,
+live resizing and recovery after forced reset failures. These targeted
+runs are separate from the unsuccessful full retail run.
+
+## 2026-12-22 — Retain native skinning on failed GPU preparation
+
+Backup V contains 426 files and was verified before this change. A one-vertex
+morph fixture with a refused lock reproduced a wrong positive from
+`SkinGpuDrawsLod` on the first attempt. Move the pose and lighting stamp
+changes after the complete pose. Track the [current read separately from
+compatibility](../knowledge/notes/skinning.md#gpu-pose-readiness-on-both-hosts).
+Avoid per-LOD GPU lookups without a requester. The fixture now also
+checks a second failure, missing cache, bad stride, a retry after the
+morph flag clears, collection and CPU copies without a GPU requester.
+
+On Hf1 `b8209f0f6370` the native and Win32 clients (45620, 53608) each
+matched 778 vertices and 19 bones within 1.2e-7 m. Both saw five GPU
+draws with custom and stock weights, then none after release and reload.
+PID 46672 collected 12109 valid city draws, 407 billboards and 42 gaps.
+Paired geometry, shaders, views and graphics passed again on the Win32
+source port and Hf1. Hf1 PID 51844 repeated 7500 local Rust mid-hook
+calls across three generations and five consecutive offscreen buffer
+tests. Each test completed 30 draws with 4096 pixels and no waits.
+
+Both retail labs used host `d6a7a37d9619`. PIDs 43884 and 47688
+matched the same 778-vertex skin within 2.4e-7 m and returned to CPU
+drawing without a fault. Each passed another 23 native draw and scene
+collection assertions including recovery from a deliberate observer
+fault. Both offscreen tests reported 30 draws, 4096 pixels and 31
+renames. The original probe DLLs were restored by hash. Updated the
+owner host after backup and verified the loaded module in PID 49428.
+The main menu opened with profile 0, Ragdoll loaded and no mod fault.
+
+The final build passed 8 engine tests including the new pose failure
+test, 2 Win32 compatibility tests, 578 offline checks, 20 engine profile
+and staging tests and 80 MCP checks. All five programs exited zero.
+Verified both renderer packages, the source build, the Hf1 profile,
+the method and SDK tables and the Rust crate. The Hf1 package digest
+starts with `a5c9eacd18a851ba`. Its 86 files include 28 mod manifests,
+the Win32 compatibility worker and the separate AMD64 sidecar.
+
+## 2026-12-22 — Hf1 SDK frame comparison
+
+Compared the 306-function host `290bf2775ad1` with the 329-function
+host `b8209f0f6370` using the same C and Rust clients in each mode.
+Restored slot 490 from the foreground menu after preparation in each
+fresh process, with no input. Ran A B B A A B in native mode and
+then in Win32 mode. A temporary native Rust subscriber skipped 40
+FRAME events and measured 512 successive intervals per process.
+All 6144 intervals contained MISSION_TICK, RENDER_BEGIN and PRESENT
+in order. All runs had one simulation step per frame and zero mod
+faults. The load counter reported no painted loading frames or waits.
+
+Times are in ms. The table gives the median of three process results
+per row. The first column of times is the transition's first present.
+The two pre-submit columns measure FRAME after the preceding present
+to PRESENT before submission, including intervening callbacks.
+The p95 is the median of the three per-process 95th percentiles.
+The period also includes submission and any wait before the next FRAME.
+
+| Clients | Host | First | Pre-submit median | Pre-submit p95 | Period |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Native | 306 | 67.041 | 1.6234 | 1.7744 | 9.9995 |
+| Native | 329 | 68.299 | 1.6066 | 1.7117 | 9.9997 |
+| Win32 | 306 | 66.309 | 1.6335 | 1.7776 | 9.9990 |
+| Win32 | 329 | 66.533 | 1.6346 | 1.8107 | 9.9985 |
+
+The time ranges overlap. The observed cadence was about 100 FPS
+with the pacing owner active and `max_fps=0` on both hosts. This
+comparison cannot establish maximum throughput or isolate GPU time.
+Removed the subscriber and verified the original installation marker
+`74e4b9a55c70` and all 94 installed payload hashes.
+
+The regular launcher opened the updated game. After a clean window
+exit on the first launch, PID 27452 reached profile 4 and the main
+menu with the three expected runtime DLLs, FPS Unlock, Hello C and
+Hello Rust. Checked the full native ABI and worker subset again in
+that process. Both missing lists were empty. The startup stream
+served 335259 of 335259 requests and the RAM library was ready.
+
+## 2026-12-22 — Mafia 2027 x64 archive identification
+
+Compared the [three game sets](MAFIA_RE_X64.md#mafia-2027-archive-comparison)
+in memory with the installed Hf1 images. Verified the outer ZIP and
+three embedded ZIPs by CRC, all 12 delta target hashes and the lab
+profile. The standard game matches all 11 executable section sets but
+fails the reader import check. Mods and Deluxe7 fail all five mission
+entry comparisons. No files were extracted, launched or installed.
+The existing Hf1 profile and running game were left untouched.
+
+## 2026-12-22 — Feasibility of automatic game recognition
+
+[An offline experiment](MAFIA_RE_X64.md#automatic-recognition-experiment)
+identified scene, archive and controller providers in seven game sets.
+The three launchers were excluded. Both mixed-library controls failed
+as expected. In the 355-range x64 comparison, Mods and Deluxe7 yielded
+321 and 320 unique candidates respectively. All five mission ranges
+had candidates at new locations in both games. This was a static
+comparison only. No new profile, hook or loader change was installed.
+
+## 2026-12-22 UTC — Hf1 source build and native examples
+
+The publication target is `main`, starting at `f34bc81`. Keep game inputs,
+developer config, binaries and release tags separate. See the [x64 guide](HF1_QUICKSTART.md)
+for the source of the Windows Ultra 600 m Music / Steam Hotfix 1 package,
+its full SHA-256, native DLL layout, per-install profile and mod tutorial.
+The installer was never executed in this check. `tools/hf1.py verify`
+accepted the installed 11 images and separately the original package plus
+four matching 1.2 inputs. The fresh build rejected both retail executables
+as an installed x64 game and rejected a different package.
+
+### Building without local reference files
+
+Two Git tree exports in directories with spaces started without local
+dependencies, game executables, private configuration or x86 source.
+The first used `build --tests -j 6` with the offline test script added
+during compilation. The five suites ran 37 cases. The original Hf1
+archive and local x86 source tests skipped in the export and both passed
+in the development checkout. The other 35 passed in the export.
+The second used the ordinary `build -j 4` in a clean Python 3.10 virtual
+environment populated from `ports/requirements.txt`. It passed the five
+setup checks, direct renderer verification and both example-only builds.
+The inputs include the three pinned DirectX 8.1 headers, independent of
+the x86 source checkout. Both bundles had 89 entries including the marker.
+
+A one-lab config worked with both exported builds. A background launch
+correctly refused a host from a different checkout. After staging from
+the first export, its MCP server started Hf1, confirmed the native and
+worker capabilities, loaded, reloaded and unloaded LoadRemover and
+closed PID 31684. The second export's desktop launcher and native host
+ran the standalone C mod compiled from the guide using the public header.
+The first menu appeared before the requested profile became active.
+Waiting for `start.state` to finish confirmed profile 4 and the real
+main menu on PID 21388. Startup, reload and a fresh load produced three
+messages. The test mod was removed. The original updated local launcher,
+marker and all 97 managed payloads, including local graphics options,
+were rechecked after the temporary installations.
+
+A bare launch without a local override reached the game's profile 0.
+The local [launcher](MAFIA_RE_X64.md#hf1-desktop-startup) now reads an
+optional `mml/launcher.json`. CLI profile selection takes precedence.
+Checked absent settings, 0, 999 and seven malformed or out-of-range values.
+Two plain launches with local profile 4 and one explicit profile 0 passed.
+The local launcher starts with `96a51eba643f`, host `52113ca9f789` and
+Win32 worker `c6068c705013`.
+
+### SDK and live checks
+
+The [C example](../mods/examples/load_remover/README.md) claims the
+thirteenth loading policy bit. This leaves the ABI layout unchanged.
+The host snapshots it at load start and preserves native captures.
+In `tests/game/hf1_examples.py` slot 490 requested 72 progress draws
+in each run. Painted counts were 0 by default, 3 with progress shown,
+and 0 with early scene submission disabled. Verified conflict rejection,
+release, reload, live settings changes and independent FPS ownership.
+The loading SDK still passed the three slot 460 policies and slot 10's
+delayed input. The [C++ example](../mods/examples/fps_unlock/x64.md)
+passed the menu and slot 490 clock tests at 60, 144 and uncapped,
+including a second owner and release. A requested cap is an upper bound.
+
+For a matched performance check, alternate previous host `b8209f0f6370`,
+current defaults and the current host with LoadRemover enabled at its
+defaults. All used the same D3D8/D3D9 pair, foreground profile 4 save
+490, 2,733,715,714 resident bytes and 2,231 prepared models. One selection
+per fresh process, four processes per condition. Medians in milliseconds
+from the menu selection after preparation follow.
+
+| Condition | Control | First scene submission with control | First submission range |
+|---|---:|---:|---:|
+| Previous host | 50.638 | 67.560 | 65.447–68.978 |
+| Current host, no loading client | 49.854 | 67.151 | 65.752–67.804 |
+| Current host, LoadRemover active | 50.781 | 67.173 | 66.882–73.399 |
+
+All twelve first submissions included control. These small overlapping
+samples show no clear regression here. They cannot establish a speedup
+or predict other missions, GPU display latency or cold startup.
+
+The full offline suite exited 0 with 578 checks on repeat. During concurrent
+compilation the first run missed a synthetic F7 and then the cumulative
+F8 count. Both passed without changes on the rerun. MCP smoke passed 80.
+The local staging, engine, Win32 worker, DXVK, source reference and timing
+suites passed 20, 8, 2, 2, 7 and 3. The clock, Rust SDK and MCP unit tests
+passed 56, 2 and 17 respectively. One SDK doc test is ignored. The generated
+members, Rust game tables and both retail address checks passed.
+
+Paired live engine checks passed menu, checkpoint 490, geometry, shaders,
+views, graphics, tools and scene comparison. Native and Win32 mods on
+Hf1 passed slot 490 and prop dynamics. Both retail builds passed 40
+targeted checks each for camera ownership, draw capture, frame lifetime,
+visibility, projectile providers, road seats and hidden vehicle geometry.
+The [known gaps](ROADMAP.md#known-gaps) and earlier full retail results
+still apply. No new game profile was qualified by these tests.

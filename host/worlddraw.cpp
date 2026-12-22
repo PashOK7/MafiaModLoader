@@ -143,14 +143,29 @@ int DrawWorldAdd(MmlMod *mod, const MmlDrawShape *shape, std::string *err) {
 
 bool DrawWorldWanted() { return !g_shapes.empty(); }
 
-// render.cpp, at the world's stage 1 after the mods' RENDER_WORLD, the game's state kept around it
-void DrawWorldNow(void *device9) {
-    auto *d = static_cast<IDirect3DDevice9 *>(device9);
-    DWORD now = GetTickCount();
-    g_shapes.erase(std::remove_if(g_shapes.begin(), g_shapes.end(),
-                                  [&](const Shape &s) { return !s.once && static_cast<int>(s.until - now) <= 0; }), g_shapes.end());
-    if (g_shapes.empty()) return;
-    if (!d) { g_why = "no Direct3D 9 device (the game on plain Direct3D 8)"; g_shapes.erase(std::remove_if(g_shapes.begin(), g_shapes.end(), [](const Shape &s) { return s.once; }), g_shapes.end()); return; }
+#ifdef MML_ENGINE_PORT
+// Plain D3D8 has a shader token in place of SetFVF. Use the same
+// tessellation when an embedded engine has no D3D9 device.
+struct Lines8 {
+    void *device;
+    template<unsigned Slot, class... A> HRESULT call(A... args) {
+        using Method = HRESULT (__stdcall *)(void *, A...);
+        return reinterpret_cast<Method>((*static_cast<void ***>(device))[Slot])(device, args...);
+    }
+    void SetTransform(D3DTRANSFORMSTATETYPE t, const D3DMATRIX *m) { call<37>(t, m); }
+    void SetVertexShader(std::nullptr_t) {} // SetFVF replaces the shader in one call
+    void SetFVF(DWORD format) { call<76>(format); }
+    void SetPixelShader(std::nullptr_t) { call<88>(DWORD{}); }
+    void SetTexture(DWORD stage, void *t) { call<61>(stage, t); }
+    void SetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE key, DWORD value) { call<63>(stage, key, value); }
+    void SetRenderState(D3DRENDERSTATETYPE key, DWORD value) { call<50>(key, value); }
+    HRESULT DrawPrimitiveUP(D3DPRIMITIVETYPE kind, UINT count, const void *vertices, UINT size) {
+        return call<72>(kind, count, vertices, size);
+    }
+};
+#endif
+
+template<class Device> static void DrawLines(Device *d) {
     D3DMATRIX identity{};
     identity._11 = identity._22 = identity._33 = identity._44 = 1;
     d->SetTransform(D3DTS_WORLD, &identity);   // (the view and the projection are the frame's camera's at stage 1)
@@ -184,13 +199,34 @@ void DrawWorldNow(void *device9) {
         d->SetRenderState(D3DRS_ZENABLE, top ? D3DZB_FALSE : D3DZB_TRUE);
         for (size_t i = 0; i < g_lines.size(); i += 2 * 30000) {   // (a draw's primitives: well under the device's limit)
             UINT n = static_cast<UINT>(std::min<size_t>(g_lines.size() - i, 2 * 30000) / 2);
-            d->DrawPrimitiveUP(D3DPT_LINELIST, n, &g_lines[i], sizeof(Vertex));
+            if (FAILED(d->DrawPrimitiveUP(D3DPT_LINELIST, n, &g_lines[i], sizeof(Vertex)))) {
+                g_why = "line draw failed";
+                g_drawnLast = 0;
+                return;
+            }
         }
     }
-    g_shapes.erase(std::remove_if(g_shapes.begin(), g_shapes.end(), [](const Shape &s) { return s.once; }), g_shapes.end());
     g_framesDrawn++;
     g_drawnLast = drawn;
     g_why = "drawn";
+}
+
+// render.cpp, at the world's stage 1 after the mods' RENDER_WORLD, the game's state kept around it
+void DrawWorldNow(void *device9) {
+    auto *d = static_cast<IDirect3DDevice9 *>(device9);
+    DWORD now = GetTickCount();
+    g_shapes.erase(std::remove_if(g_shapes.begin(), g_shapes.end(),
+                                  [&](const Shape &s) { return !s.once && static_cast<int>(s.until - now) <= 0; }), g_shapes.end());
+    if (g_shapes.empty()) return;
+    if (d) DrawLines(d);
+#ifdef MML_ENGINE_PORT
+    else if (auto *d8 = RenderDevice(8)) {
+        Lines8 lines{d8};
+        DrawLines(&lines);
+    }
+#endif
+    else g_why = "no compatible device";
+    g_shapes.erase(std::remove_if(g_shapes.begin(), g_shapes.end(), [](const Shape &s) { return s.once; }), g_shapes.end());
 }
 
 void DrawWorldModGone(MmlMod *mod) {

@@ -71,7 +71,7 @@ int Status(const char *, MmlReply *r, void *) {
 MML_EXPORT int mml_mod_load(const MmlHost *host, MmlMod *mod) {
     H = host;
     M = mod;
-    if (!MML_HAS(H, scene_sun)) return 1;   // a loader without the scene's lights
+    if (!MML_HAS(H, scene_sun) || !MML_HAS(H, scene_lights) || !MML_HAS(H, light_set)) return 1;   // a loader without the scene's lights
     Settings();
     for (MmlEventType t : {MML_EVENT_CONFIG_CHANGED, MML_EVENT_MISSION_LOADED, MML_EVENT_MISSION_CLOSE}) H->subscribe(M, t, OnEvent, nullptr);
     H->command(M, "status", "on or off, the lights tinted, the scene's sun and ambient light now", Status, nullptr);

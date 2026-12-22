@@ -1,11 +1,20 @@
 {
   "id": "devtools",
   "name": "Developer tools",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "native",
   "entry": "devtools.dll",
   "enabled": false,
-  "builds": ["1.2", "1.0"],
+  "builds": ["1.2", "1.0", "mafia-re-x86", "mafia-re-x64"],
+  "requires_sdk": [
+    "human_player", "actor_world_position", "action_held", "action_pressed", "action_capture", "human_kinematic",
+    "log", "camera_ray", "human_kinematic_move", "actor_frame", "frame_world", "camera_action_capture",
+    "mission_state", "camera_provider", "aim_axis_scale", "key_down", "human_invulnerable", "human_items",
+    "item_ammo_capacity", "item_ammo_set", "config_set", "config_number", "scene_wireframe", "hotkey",
+    "config_string", "hud_game", "game_camera_fov", "draw_rect", "draw_text", "reply_append",
+    "key_code", "action_slot", "subscribe", "command", "game_build", "player_car"
+  ],
+  "requires_events": ["MISSION_TICK", "FRAME", "CONFIG_CHANGED", "MISSION_CLOSE", "ACTOR_DESTROYED", "SCRIPT_DEBUG_TEXT"],
   "load_order": 100,
   "depends": [],
   "settings": {

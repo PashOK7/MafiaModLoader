@@ -2,7 +2,12 @@
 #include "host.h"
 #include "d3dmirror.h"
 #include "gfx_vk.h"
+#ifdef MML_ENGINE_PORT
+#include "../ports/scene.h"
+#include "../ports/city.h"
+#else
 #include "mml/game/game.h"
+#endif
 #include <d3d9.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -15,7 +20,22 @@
 #include <unordered_set>
 
 namespace host {
+float RenderCameraEnvelope(const MmlViewCamera &camera) {
+    // A sphere contains all far-frustum corners even when looking straight up or down.
+    const float tx = std::max(std::abs(camera.tan_left), std::abs(camera.tan_right));
+    const float ty = std::max(std::abs(camera.tan_up), std::abs(camera.tan_down));
+    return camera.far_z * std::sqrt(1.0f + tx * tx + ty * ty);
+}
+
 namespace {
+#ifdef MML_ENGINE_PORT
+namespace layout {
+constexpr uintptr_t kFrameParent = 0x140, kFrameFlags = 0xbc, kFrameLocal = 0x60,
+                    kFrameScale = 0xa0, kFrameWorldScale = 0x134;
+}
+#else
+namespace layout = game;
+#endif
 using Microsoft::WRL::ComPtr;
 using Texture = IDirect3DBaseTexture9;
 using Clock = std::chrono::steady_clock;
@@ -48,12 +68,12 @@ struct Resource {
 struct FrameVisit {
     void *frame, *parent;
 };
-// I3D_frame::EnumFrames uses +0x124 and +0x12C in both engines.
+// I3D_frame::EnumFrames walks the first child and following siblings.
 struct FrameLinks {
     void *parent, *child, *previous, *next;
 };
-static_assert(game::kFrameParent + offsetof(FrameLinks, child) == 0x124);
-static_assert(game::kFrameParent + offsetof(FrameLinks, next) == 0x12C);
+static_assert(layout::kFrameParent + offsetof(FrameLinks, child) == (sizeof(void *) == 8 ? 0x148 : 0x124));
+static_assert(layout::kFrameParent + offsetof(FrameLinks, next) == (sizeof(void *) == 8 ? 0x158 : 0x12C));
 struct TextureRange {
     float lo[3]{kUnbounded, kUnbounded, kUnbounded};
     float hi[3]{-kUnbounded, -kUnbounded, -kUnbounded};
@@ -200,10 +220,14 @@ struct PlacementVisual {
 };
 
 bool WorldPose(void *frame, float *world) {
+#ifdef MML_ENGINE_PORT
+    return engine::matrix(frame, world) != 0;
+#else
     __try {
         std::copy_n(game::WorldMatrix(frame), 16, world);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+#endif
 }
 
 bool PlacementGeometry(void *model, FrameVisit visit, const TextureVisualRange &bounds, PlacementVisual &out) {
@@ -214,10 +238,10 @@ bool PlacementGeometry(void *model, FrameVisit visit, const TextureVisualRange &
     const auto visual = reinterpret_cast<uintptr_t>(visit.frame);
     uint32_t flags = 0;
     float world[16], local[16], scale[3], lodScale = 0;
-    if (!MemRead(root + game::kFrameFlags, &flags, sizeof flags) || (flags & 0x80) ||
-        !WorldPose(visit.frame, world) || !MemRead(visual + game::kFrameLocal, local, sizeof local) ||
-        !MemRead(visual + game::kFrameScale, scale, sizeof scale) ||
-        !MemRead(visual + game::kFrameWorldScale, &lodScale, sizeof lodScale)) return false;
+    if (!MemRead(root + layout::kFrameFlags, &flags, sizeof flags) || (flags & 0x80) ||
+        !WorldPose(visit.frame, world) || !MemRead(visual + layout::kFrameLocal, local, sizeof local) ||
+        !MemRead(visual + layout::kFrameScale, scale, sizeof scale) ||
+        !MemRead(visual + layout::kFrameWorldScale, &lodScale, sizeof lodScale)) return false;
     const auto worldBasis = M3::Raw(world);
     const float det = Dot(worldBasis.r[0], Cross(worldBasis.r[1], worldBasis.r[2]));
     if (!std::isfinite(det) || std::fabs(det) < 1e-8f || !Finite(Vector(world + 12)) ||
@@ -409,15 +433,15 @@ void TickTrial(Clock::time_point now) {
 void ObserveTrialDraw(Texture *texture) {
     const auto watch = trialDraws.find(texture);
     if (watch == trialDraws.end()) return;
-    const auto inFlight = std::find_if(trialImages.begin(), trialImages.end(),
+    const auto pendingTrial = std::find_if(trialImages.begin(), trialImages.end(),
         [&](const TrialImage &image) { return image.id == watch->second.id; });
-    if (inFlight != trialImages.end()) {
-        if (inFlight->state == TrialState::Restoring && inFlight->ready->GetData(nullptr, 0, 0) == S_OK) {
-            TraceTrial("ready", *inFlight);
-            trialBytes -= inFlight->bytes;
-            trialImages.erase(inFlight);
+    if (pendingTrial != trialImages.end()) {
+        if (pendingTrial->state == TrialState::Restoring && pendingTrial->ready->GetData(nullptr, 0, 0) == S_OK) {
+            TraceTrial("ready", *pendingTrial);
+            trialBytes -= pendingTrial->bytes;
+            trialImages.erase(pendingTrial);
         } else {
-            TraceTrial("late_draw", *inFlight);
+            TraceTrial("late_draw", *pendingTrial);
             trialFailed = true;
         }
     }
@@ -494,7 +518,7 @@ int FindBlock(const void *visual) {
             break;
         }
         const void *parent = nullptr;
-        if (!MemRead(reinterpret_cast<uintptr_t>(ancestor) + game::kFrameParent, &parent, sizeof(parent))) break;
+        if (!MemRead(reinterpret_cast<uintptr_t>(ancestor) + layout::kFrameParent, &parent, sizeof(parent))) break;
         ancestor = parent;
     }
     if (visualBlocks.size() < 32768) visualBlocks.emplace(visual, block);
@@ -595,7 +619,12 @@ HRESULT NativeTexture(IUnknown *source, IDirect3DTexture9 **out) {
     // The D3D8 translation layer can expose its D3D9 resource via QueryInterface.
     // Untranslated D3D8 and wrappers without this interface use draw observation.
     __try {
+#ifdef MML_ENGINE_PORT
+        *out = EngineRetainTexture(source);
+        return *out ? S_OK : E_NOINTERFACE;
+#else
         return source->QueryInterface(__uuidof(IDirect3DTexture9), reinterpret_cast<void **>(out));
+#endif
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return E_NOINTERFACE;
     }
@@ -625,7 +654,7 @@ bool ScanFrames(std::vector<FrameVisit> &walk, Clock::time_point deadline, bool 
         const auto visit = walk.back();
         walk.pop_back();
         FrameLinks links{};
-        if (!MemRead(reinterpret_cast<uintptr_t>(visit.frame) + game::kFrameParent, &links, sizeof(links)) ||
+        if (!MemRead(reinterpret_cast<uintptr_t>(visit.frame) + layout::kFrameParent, &links, sizeof(links)) ||
             (visit.parent && links.parent != visit.parent)) continue;
         if (visit.parent && links.next) walk.push_back({links.next, visit.parent});
         if (!owns(visit)) continue;

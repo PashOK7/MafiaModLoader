@@ -8,7 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use mml::{Align, EventType, Font, Host};
+use mml::{host_has, Align, EventType, Font, Host};
 use serde::{Deserialize, Serialize};
 
 /// What survives a reload (state_put_json at the unload, state_get_json at the load).
@@ -45,6 +45,9 @@ struct Spawn {
 }
 
 fn place(host: Host) -> Option<[f32; 3]> {
+    if !host_has!(host, human_player, actor_frame, frame_world) {
+        return None;
+    }
     host.position(host.player()?)
 }
 
@@ -53,11 +56,13 @@ fn load(host: Host) -> Result<(), String> {
     counts.loads += 1;
     let s = Rc::new(State { counts: RefCell::new(counts), presses: Cell::new(0) });
 
+    // Engine adapters may have only a subset of the retail SDK.
+    let overlay = host_has!(host, draw_text, draw_text_width, draw_rect, human_player, human_health, money);
     // every frame (the menus and the pause too): count, and draw while a mission is open
     let st = s.clone();
     host.subscribe(EventType::FRAME, move |_| {
         st.counts.borrow_mut().frames += 1;
-        if host.config_number("show", 1.0) == 0.0 || host.mission_name().is_empty() {
+        if !overlay || host.config_number("show", 1.0) == 0.0 || host.mission_name().is_empty() {
             return;
         }
         let mut line = format!("hello_rust: {}", host.mission_name());
@@ -78,23 +83,24 @@ fn load(host: Host) -> Result<(), String> {
     let st = s.clone();
     host.subscribe(EventType::MISSION_TICK, move |_| st.counts.borrow_mut().ticks += 1);
 
-    // a hotkey from the settings, bound again when they change
-    let st = s.clone();
-    let key = host
-        .hotkey(&host.config_string("hotkey", "Ctrl+F9"), move || {
-            st.presses.set(st.presses.get() + 1);
-            let line = match place(host) {
-                Some(p) => format!("Tommy is at {:.1}, {:.1}, {:.1}", p[0], p[1], p[2]),
-                None => "no player here".to_owned(),
-            };
-            host.hud_console(&line, 0xFFFF_FF80);
-        })
-        .ok_or("the hotkey setting is not a key")?;
-    host.subscribe(EventType::CONFIG_CHANGED, move |_| {
-        if !key.rebind(&host.config_string("hotkey", "Ctrl+F9")) {
-            mml::warn!(host, "hotkey {:?} not understood", host.config_string("hotkey", ""));
-        }
-    });
+    if host_has!(host, hotkey, hud_console) {
+        let st = s.clone();
+        let key = host
+            .hotkey(&host.config_string("hotkey", "Ctrl+F9"), move || {
+                st.presses.set(st.presses.get() + 1);
+                let line = match place(host) {
+                    Some(p) => format!("Tommy is at {:.1}, {:.1}, {:.1}", p[0], p[1], p[2]),
+                    None => "no player here".to_owned(),
+                };
+                host.hud_console(&line, 0xFFFF_FF80);
+            })
+            .ok_or("the hotkey setting is not a key")?;
+        host.subscribe(EventType::CONFIG_CHANGED, move |_| {
+            if !key.rebind(&host.config_string("hotkey", "Ctrl+F9")) {
+                mml::warn!(host, "hotkey {:?} not understood", host.config_string("hotkey", ""));
+            }
+        });
+    }
 
     // commands: hello_rust.status, .say, .spawn
     let st = s.clone();
@@ -111,9 +117,12 @@ fn load(host: Host) -> Result<(), String> {
     });
     host.command_json("say", "a line in the log and the game's console (params: {\"text\": \"...\"})", move |a: Say| {
         mml::info!(host, "hello_rust says: {}", a.text);
-        Ok(host.hud_console(&a.text, 0xFFFF_FFFF))
+        Ok(host_has!(host, hud_console) && host.hud_console(&a.text, 0xFFFF_FFFF))
     });
     host.command_json("spawn", "a car 6 m in front of the player (params: {\"car\": name}; the settings' car)", move |a: Spawn| {
+        if !host_has!(host, human_player, actor_frame, frame_world, actor_spawn) {
+            return Err("this engine has no actor spawning support".to_string());
+        }
         let me = host.player().ok_or("no player: no mission")?;
         let m = host.frame_world(host.actor_frame(me).ok_or("the player has no model")?).ok_or("no matrix")?;
         let (fwd, at) = ([m[8], 0.0, m[10]], [m[12], m[13], m[14]]);

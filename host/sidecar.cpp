@@ -93,6 +93,13 @@ std::mutex g_callMx;
 std::condition_variable g_callCv;
 std::deque<std::pair<uint32_t, std::string>> g_calls;
 bool g_callThreads;
+#ifdef MML_ENGINE_PORT
+// Unlike the resident ASI, the engine can shut down before its process.
+std::atomic<bool> g_endWorkers{};
+std::vector<HANDLE> g_watchers;  // starts are serialized by g_mx
+HANDLE g_reader;
+HANDLE g_workers[4]{};
+#endif
 
 bool Send(uint32_t type, uint32_t aux, const json &j, uint32_t waitMs) {
     std::string s = j.is_null() ? std::string() : Dump(j);
@@ -114,7 +121,12 @@ void CallWorker() {
         std::pair<uint32_t, std::string> c;
         {
             std::unique_lock<std::mutex> lk(g_callMx);
+#ifdef MML_ENGINE_PORT
+            g_callCv.wait(lk, [] { return g_endWorkers || !g_calls.empty(); });
+            if (g_endWorkers) return;
+#else
             g_callCv.wait(lk, [] { return !g_calls.empty(); });
+#endif
             c = std::move(g_calls.front());
             g_calls.pop_front();
         }
@@ -264,6 +276,9 @@ void Handle(uint32_t type, uint32_t aux, const std::string &payload) {
 
 DWORD WINAPI Reader(void *) {
     for (;;) {
+#ifdef MML_ENGINE_PORT
+        if (g_endWorkers) return 0;
+#endif
         uint32_t type = 0, aux = 0;
         std::string payload;
         bool any = false;
@@ -276,7 +291,12 @@ DWORD WINAPI Reader(void *) {
 }
 
 bool MakeSection(std::string *err) {
-    if (g_base) return true;
+    if (g_base) {
+#ifdef MML_ENGINE_PORT
+        if (!g_reader || !g_workers[3]) { *err = "no sidecar reader or workers"; return false; }
+#endif
+        return true;
+    }
     wchar_t sec[64], sd[64], ss[64], hd[64], hs[64];
     side::Names(GetCurrentProcessId(), sec, sd, ss, hd, hs);
     g_map = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, side::kSectionBytes, sec);
@@ -300,10 +320,22 @@ bool MakeSection(std::string *err) {
     g_in.spaceEvent = CreateEventW(nullptr, FALSE, FALSE, hs);
     MemoryBarrier();
     s->magic = side::kMagic;
+#ifdef MML_ENGINE_PORT
+    g_reader = CreateThread(nullptr, 0, Reader, nullptr, 0, nullptr);
+    if (!g_reader) { *err = "could not start the sidecar reader"; return false; }
+#else
     CreateThread(nullptr, 0, Reader, nullptr, 0, nullptr);
+#endif
     if (!g_callThreads) {
         g_callThreads = true;
+#ifdef MML_ENGINE_PORT
+        for (auto &worker : g_workers) {
+            worker = CreateThread(nullptr, 0, [](void *) -> DWORD { CallWorker(); return 0; }, nullptr, 0, nullptr);
+            if (!worker) { *err = "could not start the sidecar worker"; return false; }
+        }
+#else
         for (int i = 0; i < 4; i++) std::thread(CallWorker).detach();
+#endif
     }
     return true;
 }
@@ -364,6 +396,7 @@ DWORD WINAPI Watcher(void *proc) {
 // Starts the sidecar (the section made, the rings emptied, the halves that should be loaded sent again).
 bool SidecarStart(std::string *err) {
     std::lock_guard<std::mutex> lk(g_mx);
+    if (g_quitting) { *err = "host shutting down"; return false; }
     if (g_started) return true;
     if (!MakeSection(err)) { g_state = "not started: " + *err; return false; }
     std::string exe = MmlDir() + "sidecar\\mml-sidecar64.exe";
@@ -402,7 +435,25 @@ bool SidecarStart(std::string *err) {
     g_wanted = true;
     g_restarts.push_back(GetTickCount64());
     g_state = "starting";
+#ifdef MML_ENGINE_PORT
+    for (auto it = g_watchers.begin(); it != g_watchers.end();) {
+        if (WaitForSingleObject(*it, 0) != WAIT_OBJECT_0) { ++it; continue; }
+        CloseHandle(*it);
+        it = g_watchers.erase(it);
+    }
+    HANDLE watcher = CreateThread(nullptr, 0, Watcher, g_proc, 0, nullptr);
+    if (!watcher) {
+        TerminateProcess(g_proc, 1);
+        CloseHandle(g_proc);
+        g_proc = nullptr;
+        g_started = false;
+        *err = "could not start the sidecar watcher";
+        return false;
+    }
+    g_watchers.push_back(watcher);
+#else
     CreateThread(nullptr, 0, Watcher, g_proc, 0, nullptr);
+#endif
     Send(side::kHello, 0, Hello(), 1000);
     for (auto &kv : g_halves) {
         kv.second.state = "loading";
@@ -650,16 +701,56 @@ void SidecarChannelsForget(MmlMod *mod) {
 }
 
 void SidecarShutdown() {
+    bool quit;
     {
         std::lock_guard<std::mutex> lk(g_mx);
         g_quitting = true;
         g_wanted = false;
-        if (!g_started) return;
+        quit = g_started;
     }
-    Send(side::kQuit, 0, json(), 200);
+    if (quit) Send(side::kQuit, 0, json(), 200);
+#ifdef MML_ENGINE_PORT
+    // The engine has already cancelled queued game-thread calls. Give the
+    // helper a chance to unload before releasing its section and events.
+    for (HANDLE watcher : g_watchers) {
+        if (WaitForSingleObject(watcher, 3000) == WAIT_TIMEOUT) {
+            std::lock_guard<std::mutex> lk(g_mx);
+            if (g_proc) TerminateProcess(g_proc, 1);
+        }
+        WaitForSingleObject(watcher, INFINITE);
+        CloseHandle(watcher);
+    }
+    g_watchers.clear();
+    {
+        std::lock_guard<std::mutex> lk(g_callMx);
+        g_endWorkers = true;
+    }
+    g_callCv.notify_all();
+    if (g_reader) {
+        SetEvent(g_in.dataEvent);
+        WaitForSingleObject(g_reader, INFINITE);
+        CloseHandle(g_reader);
+        g_reader = nullptr;
+    }
+    for (auto &worker : g_workers) if (worker) {
+        WaitForSingleObject(worker, INFINITE);
+        CloseHandle(worker);
+        worker = nullptr;
+    }
+    for (auto &m : g_textures) for (auto &t : m.second) if (t.second.handle) CloseHandle(t.second.handle);
+    for (auto &m : g_fences) for (auto &f : m.second) if (f.second.handle) CloseHandle(f.second.handle);
+    g_textures.clear();
+    g_fences.clear();
+    if (g_base) UnmapViewOfFile(g_base);
+    g_base = nullptr;
+    for (auto *handle : {&g_in.dataEvent, &g_in.spaceEvent, &g_out.dataEvent, &g_out.spaceEvent, &g_map, &g_job}) {
+        if (*handle) CloseHandle(*handle);
+        *handle = nullptr;
+    }
+#endif
 }
 
-bool SidecarMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok) {
+bool SidecarMethod(const std::string &method, const std::string &, std::string *reply, bool *ok) {
     if (method != "sidecar.restart") return false;
     *ok = false;
     {

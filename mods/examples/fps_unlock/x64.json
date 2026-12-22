@@ -1,0 +1,24 @@
+{
+  "id": "fps_unlock",
+  "name": "High frame rate",
+  "version": "0.3.0",
+  "type": "native",
+  "entry": "fps_unlock.dll",
+  "enabled": true,
+  "builds": ["mafia-re-x64"],
+  "requires_sdk": ["pacing_policy", "pacing_state", "config_number", "config_string", "config_set", "hotkey", "command", "reply_append", "subscribe", "log"],
+  "requires_events": ["FRAME", "CONFIG_CHANGED"],
+  "load_order": 100,
+  "depends": [],
+  "settings": {
+    "title": "FPS",
+    "controls": [
+      {"key": "enabled", "label": "Unlocked"},
+      {"key": "hotkey", "label": "Toggle unlock", "kind": "key"},
+      {"key": "max_fps", "label": "Frame limit (0 for unlimited)", "min": 0, "max": 10000, "step": 1, "unit": "fps"},
+      {"key": "menu", "label": "Unlock menus"},
+      {"key": "show", "label": "Show frame and tick rates"},
+      {"key": "show_hotkey", "label": "Toggle counter", "kind": "key"}
+    ]
+  }
+}

@@ -1,0 +1,844 @@
+// Generated into the local VC6 build only. Read the upstream types directly.
+#include "mml/engine_world.h"
+#include "mml/engine_views.h"
+#include "mml/engine_anims.h"
+#include "mml/engine_recovery.h"
+#include "mml/engine_navigation.h"
+#include "mml/engine_use.h"
+#include "mml/engine_road.h"
+#include "mml/engine_transport.h"
+#include "mml/engine_animals.h"
+#include "mml/engine_bullets.h"
+#include "actors/C_dog.h"
+#include "ai/road_web.h"
+#include "ai/pathweb.h"
+#include "g_material.h"
+#include "vehicles/C_car.h"
+#include "vehicles/C_railway.h"
+#include "actors/C_player.h"
+#include "actors/C_public_physics.h"
+#include "I3D_cache.h"
+#include "Main.h"
+#include "IGraph/IGraph.h"
+#include "ui/g_loadsave.h"
+#include "collision/g_colls.h"
+#include "collision/g_c_glob.h"
+#include <stddef.h>
+#include "camera/g_camera.h"
+extern S_camera_params cameraParams[NUM_CAMERAS];
+
+struct MmlCollisionOffsets {
+    static void report(MmlEngineCollision &c) {
+        c.level = offsetof(g_collision, level);
+        c.dynamic_grid = offsetof(g_collision, dyn_grid);
+        c.callback = offsetof(g_collision, next_coll_callback);
+        c.owners = offsetof(g_collision, next_coll_owners);
+        c.count = offsetof(g_collision, num_next_coll_owners);
+    }
+};
+typedef char MmlCollisionLayout[
+    sizeof(void *) == 4 && offsetof(tCollisionLevel, cells) == 0x2c &&
+    offsetof(tCollTreeLevel, volumes) == 4 && offsetof(g_volume_triface, normal) == 0x10 &&
+    offsetof(g_volume_xtobb, matrix) == 0x38 && offsetof(g_volume_sphere, pos) == 8 &&
+    offsetof(tDynamicCollObject, owner) == 0x44 && offsetof(tDynamicCollObject, matrix) == 0x3c &&
+    offsetof(tDynamicCollObject, bbox) == 0x24 && offsetof(tDynamicCollObject, bsphere) == 0x10 &&
+    offsetof(tDynamicCollObject, flags) == 8 && offsetof(S_dyn_grid, cells) == 0x18 &&
+    offsetof(tDynamicPolicko, objects) == 8 && sizeof(S_material_def) == 0x170 ? 1 : -1];
+#include "I3D/frames/I3d_light.h"
+#include "I3D/visuals/I3d_billboard.h"
+namespace {
+void *__cdecl mmlGame() { return act_mission ? act_mission->GetGame() : NULL; }
+void *__cdecl mmlScene() { return act_mission ? act_mission->GetScene() : NULL; }
+void *__cdecl mmlPlayer(void *g) { return ((C_game *)g)->GetPlayer(); }
+unsigned __cdecl mmlActors(void *const **begin)
+{
+    std::vector<C_actor *> &all = C_actor::GetGlobalActors();
+    *begin = all.empty() ? NULL : (void *const *)&all[0];
+    return all.size();
+}
+int __cdecl mmlType(void *a) { return ((C_actor *)a)->GetType(); }
+void *__cdecl mmlFrame(void *a) { return ((C_actor *)a)->GetFrame(); }
+const char *__cdecl mmlName(void *f) { return ((I3D_frame *)f)->GetName(); }
+const float *__cdecl mmlMatrix(void *f) { return (const float *)&((I3D_frame *)f)->GetMatrix(); }
+int __cdecl mmlAlive(void *a) { return ((C_actor *)a)->GetAlive(); }
+void *__cdecl mmlVehicle(void *h) { return ((C_human *)h)->GetCar(); }
+float __cdecl mmlHealth(void *h, float *maximum)
+{
+    *maximum = ((C_human *)h)->GetMaxProperty(HUMAN_PROPERTY_ENERGY);
+    return ((C_human *)h)->GetProperty(HUMAN_PROPERTY_ENERGY);
+}
+void __cdecl mmlSetHealth(void *h, float v, unsigned hud)
+{
+    ((C_human *)h)->SetProperty(HUMAN_PROPERTY_ENERGY, v);
+    if (hud) mafiaIndicators.PlayerSetLives(hud);
+}
+int __cdecl mmlMoney(void *g, int *shown)
+{
+    *shown = ((C_game *)g)->score_on;
+    return ((C_game *)g)->GetScore();
+}
+void __cdecl mmlSetMoney(void *g, int v) { ((C_game *)g)->ScoreSet(v); }
+void __cdecl mmlVector(float *out, const S_vector &v)
+{
+    out[0] = v.x; out[1] = v.y; out[2] = v.z;
+}
+void __cdecl mmlActorPose(void *a, float *p, float *d)
+{
+    mmlVector(p, ((C_actor *)a)->GetPos());
+    mmlVector(d, ((C_actor *)a)->GetDir());
+}
+void *__cdecl mmlFrameParent(void *f) { return ((I3D_frame *)f)->GetParent(); }
+void __cdecl mmlMotion(void *ptr, int track, MmlEngineMotion *out)
+{
+    C_human *h = (C_human *)ptr;
+    out->state = h->action_state;
+    out->clip = h->GetAnimId();
+    out->fall = h->fall;
+    mmlVector(out->velocity, h->GetVelocity());
+    mmlVector(out->previous, h->GetLastVelocity());
+    out->ramp = h->velocity_ramp;
+    if (track) h->GetAnimMachine().GetActiveAnimTime(out->time_ms, out->length_ms);
+}
+void __cdecl mmlClearFall(void *h) { ((C_human *)h)->fall = 0.0f; }
+unsigned __cdecl mmlObjects(unsigned group, void *const **begin)
+{
+    *begin = NULL;
+    if (!act_mission) return 0;
+    if (group == MML_ENGINE_TRAFFIC) {
+        std::vector<C_traffic_car::S_ELEMENT *> &entries = C_traffic_car::GetElems();
+        if (!entries.empty()) *begin = (void *const *)&entries[0];
+        return entries.size();
+    }
+    if (group == MML_ENGINE_TEMPORARY_ACTORS && !act_mission->GetGame()) return 0;
+    std::vector<C_actor *> &actors = group == MML_ENGINE_MISSION_ACTORS ?
+        act_mission->GetActors() : act_mission->GetGame()->GetTemporaryActors();
+    if (!actors.empty()) *begin = (void *const *)&actors[0];
+    return actors.size();
+}
+void *__cdecl mmlTrafficCar(void *entry)
+{
+    C_traffic_car::S_ELEMENT *e = (C_traffic_car::S_ELEMENT *)entry;
+    return e->active ? e->car : NULL;
+}
+void *__cdecl mmlLastCar() { return mafiaIndicators.radar_player_car; }
+int __cdecl mmlFrameAccess(void *ptr, MmlEngineFrame *out)
+{
+    // Use a registered model to resolve the inherited Release entry. It
+    // belongs to LS3DF for the life of this source executable.
+    static void *release = NULL;
+    if (!release) {
+        std::vector<C_actor *> &all = C_actor::GetGlobalActors();
+        for (unsigned i = 0; i != all.size(); ++i) {
+            I3D_frame *model = all[i] ? all[i]->GetFrame() : NULL;
+            if (model) { release = (*(void ***)model)[0]; break; }
+        }
+    }
+    I3D_frame *f = (I3D_frame *)ptr;
+    if (!release || !f || (*(void ***)f)[0] != release || f->m_RefCount <= 0) return 0;
+    out->local = (float *)&f->m_LocalMatrix;
+    out->rotation = (float *)&f->m_Rot;
+    out->scale = (float *)&f->m_Scale;
+    out->flags = &f->m_FrmFlags;
+    out->type = f->GetType();
+    return 1;
+}
+const char *__cdecl mmlModelName(void *ptr)
+{
+    return ((I3D_model *)ptr)->GetFileName();
+}
+void *__cdecl mmlFind(void *ptr, const char *name)
+{
+    return ((I3D_frame *)ptr)->FindChildFrame(name, 0xffff);
+}
+void __cdecl mmlKids(void *ptr, MmlEngineVisit callback, void *context)
+{
+    ((I3D_frame *)ptr)->EnumFrames((I3D_ENUMPROC *)callback, (uint)context, 0xffff, NULL);
+}
+void __cdecl mmlUpdate(void *ptr) { ((I3D_frame *)ptr)->Update(); }
+void __cdecl mmlOn(void *ptr, int on) { ((I3D_frame *)ptr)->SetOn(on != 0); }
+void __cdecl mmlQuat(float *out, const float *matrix)
+{
+    ((S_quat *)out)->Make(*(const S_matrix *)matrix);
+}
+unsigned __cdecl mmlItemTable(const void **data)
+{
+    typedef char MmlItemSizeCheck[sizeof(S_item_def) == 0xbc ? 1 : -1];
+    *data = gameItemTable;
+    return numOfGameItems;
+}
+int __cdecl mmlSlot(void *ptr, int n, MmlEngineSlot *out)
+{
+    G_Inventory &inv = ((C_human *)ptr)->GetInventory();
+    S_GameItem *it = NULL;
+    if (n == 0) it = &inv.GetRightHand();
+    else if (n >= 1 && n <= 5) it = &inv.GetPocket(n - 1);
+    else if (n == 6) it = &inv.GetBigWeapon();
+    else if (n >= 7 && n < 11 && (unsigned)(n - 7) < inv.NumItems()) it = &inv.GetItem(n - 7);
+    else if (n == 11) it = &inv.GetCarItem();
+    if (!it || !it->id) return 0;
+    out->id = it->id;
+    out->loaded = &it->ammo_loaded;
+    out->reserve = &it->ammo_spare;
+    return 1;
+}
+int __cdecl mmlItemEdit(void *ptr, int id, int loaded, int reserve, int give)
+{
+    C_human *h = (C_human *)ptr;
+    G_Inventory &inv = h->GetInventory();
+    S_GameItem item;
+    item.id = (ushort)id;
+    item.ammo_loaded = loaded;
+    item.ammo_spare = reserve;
+    bool ok = give ? inv.Insert(&item, false) : inv.Remove(&item, NULL);
+    h->ChangeWeaponModel();
+    if (give && h->GetType() == ACTOR_ENTITY)
+        ((C_entity *)h)->WeaponChoose(inv.GetItemInRightHand(NULL));
+    return ok;
+}
+void __cdecl mmlApplyHit(const MmlEngineHit *hit)
+{
+    S_vector dir(hit->dir[0], hit->dir[1], hit->dir[2]);
+    S_vector pos(hit->pos[0], hit->pos[1], hit->pos[2]);
+    S_vector normal(0,0,0);
+    ((C_actor *)hit->human)->Hit(hit->type, dir, pos, normal, hit->damage, (C_actor *)hit->attacker, hit->part, NULL);
+}
+void __cdecl mmlVisitLights(void *s, MmlEngineVisit visit, void *ctx, int flares)
+{
+    ((I3D_scene *)s)->EnumFrames((I3D_ENUMPROC *)visit, (uint)ctx, ENUMF_BACKDROP | ENUMF_LIGHT | (flares ? ENUMF_VISUAL : 0), NULL);
+}
+int __cdecl mmlReadLight(void *ptr, MmlEngineLight *out)
+{
+    I3D_frame *f = (I3D_frame *)ptr;
+    if (!f || f->m_RefCount <= 0) return 0;
+    if (f->GetType() == FRAME_VISUAL && ((I3D_visual *)f)->GetVisualType() == I3D_VISUAL_LENSF)
+        return ((I3D_lensflare *)f)->MmlGlowCount() > 1 ? MML_ENGINE_SKY_FLARE : 0;
+    if (f->GetType() != FRAME_LIGHT) return 0;
+    if (out) {
+        I3D_light *l = (I3D_light *)ptr;
+        out->type = l->ltype;
+        out->power = l->MmlPower();
+        memcpy(out->color, &l->MmlColor(), sizeof out->color);
+        out->range[0] = l->near_range;
+        out->range[1] = l->far_range;
+        l->MmlCone(out->cone);
+        out->sectors = (void *const *)l->sectors.array;
+        out->sector_count = l->sectors.size();
+    }
+    return MML_ENGINE_LIGHT;
+}
+void __cdecl mmlSetLight(void *ptr, const float *color, const float *power, const float *range, int on)
+{
+    I3D_light *l = (I3D_light *)ptr;
+    if (color) l->SetDiffuse(color[0], color[1], color[2]);
+    if (power) l->SetDiffusePower(*power);
+    if (range) l->SetRange(range[0], range[1]);
+    if (on >= 0) l->SetOn(on != 0);
+}
+void *__cdecl mmlLine(void *self, const float *from, const float *delta, float *at, float *normal, unsigned m, unsigned s)
+{
+    return (void *)((g_collision *)self)->_TestLineH(*(const S_vector *)from, *(const S_vector *)delta,
+        (S_vector *)at, (S_vector *)normal, m, s);
+}
+void *__cdecl mmlSphere(void *self, const float *from, const float *delta, float radius, float *at,
+                        float *normal, unsigned m, unsigned s)
+{
+    return (void *)((g_collision *)self)->_TestSphereB(*(const S_vector *)from, *(const S_vector *)delta, radius,
+        (S_vector *)at, (S_vector *)normal, m, s);
+}
+void __cdecl mmlExclude(void *self, void *objects, unsigned count, void *callback)
+{
+    ((g_collision *)self)->DynSetNextCollOwnerMult((tDynamicCollObject **)objects, count, (gcCallback)callback);
+}
+MmlEngineCollision mmlCollision = {sizeof(MmlEngineCollision), &gifCollision, 0, 0, 0, 0, 0, mmlLine,
+    mmlSphere, mmlExclude, &materialList, &numOfMaterials};
+const MmlEngineLights mmlLights = { sizeof(MmlEngineLights), mmlVisitLights, mmlReadLight, mmlSetLight };
+const MmlEngineCombat mmlCombat = { sizeof(MmlEngineCombat), mmlApplyHit, 1 };
+void *__cdecl mmlAllocateItems(unsigned bytes) { return new char[bytes]; }
+void __cdecl mmlPublishItems(void *records, unsigned count)
+{
+    gameItemTable = (S_item_def *)records;
+    numOfGameItems = count;
+}
+const MmlEngineInventory mmlInventory = { sizeof(MmlEngineInventory), mmlItemTable, mmlSlot, mmlItemEdit,
+    mmlAllocateItems, mmlPublishItems };
+void *__cdecl mmlCreateFrame(int type) { return driver ? driver->CreateFrame((I3D_FRAME_TYPE)type) : NULL; }
+int __cdecl mmlOpenModel(void *f, const char *file)
+{
+    return model_cache.Open((I3D_model *)f, file, 0, NULL, NULL, NULL);
+}
+void *__cdecl mmlAnimation(const char *file)
+{
+    I3D_animation_set *set = NULL;
+    anim_cache.Create(file, &set, NULL, NULL);
+    return set;
+}
+void __cdecl mmlAnimate(void *f, int add)
+{
+    if (!act_mission) return;
+    if (add) act_mission->AddAnimModel((I3D_model *)f, true);
+    else act_mission->DelAnimModel((I3D_model *)f);
+}
+void __cdecl mmlIntoSector(void *f)
+{
+    act_mission->GetScene()->SetFrameSector((I3D_frame *)f);
+}
+void *__cdecl mmlCreateShow() { return igraph ? igraph->CreateIShow() : NULL; }
+float __cdecl mmlMusicVolume() { return mafiaLoadSave.GetSettings().music_volume; }
+void __cdecl mmlPauseCity(void *game, int pause) { ((C_game *)game)->CityMusicPaused(pause != 0); }
+int __cdecl mmlWheelMaterial(int type, int row)
+{
+    if (type <= 0 || row < 0 || (unsigned)type >= C_Vehicle::v_tyre.size()) return -1;
+    const std::vector<S_SRFC> *v = C_Vehicle::v_tyre[type].surfaces;
+    return v && (unsigned)row < v->size() ? (*v)[row].material : -1;
+}
+
+void __cdecl mmlPlayerLock(void *p, int lock)
+{
+    C_player *player = (C_player *)p;
+    player->LockControls(lock != 0);
+    player->Do_Breath();
+}
+typedef char MmlMatrixPairs[
+    offsetof(C_Vehicle, start_dir) == offsetof(C_Vehicle, start_pos) + 12 &&
+    offsetof(C_Vehicle, start_up) == offsetof(C_Vehicle, start_pos) + 24 &&
+    offsetof(C_Vehicle, start_right) == offsetof(C_Vehicle, start_pos) + 36 &&
+    offsetof(C_Vehicle, inv_model_matrix) == offsetof(C_Vehicle, model_matrix) + 64 &&
+    offsetof(C_Vehicle, start_inv_matrix) == offsetof(C_Vehicle, start_matrix) + 64 ? 1 : -1];
+void __cdecl mmlKinematicState(void *human, const float *point)
+{
+    C_human *h = (C_human *)human;
+    if (point) h->SetPos(S_vector(point[0], point[1], point[2]));
+    else {
+        h->fall = 0;
+        if (h->action_state == HUMAN_ACTION_FALL) h->action_state = HUMAN_ACTION_STAND;
+    }
+}
+const MmlEngineControl mmlControl = {
+    sizeof(MmlEngineControl), offsetof(C_Vehicle, model_matrix), offsetof(C_Vehicle, start_matrix),
+    offsetof(C_Vehicle, still_timer), offsetof(C_Vehicle, still_pos), offsetof(C_Vehicle, rest_timer),
+    offsetof(C_Vehicle, start_pos), 1, mmlPlayerLock, mmlKinematicState
+};
+
+const MmlEngineCars mmlCars = {
+    sizeof(MmlEngineCars),
+    offsetof(C_car, model_pos) - offsetof(C_Vehicle, model_pos),
+    offsetof(C_Vehicle, model_pos),
+    offsetof(C_Vehicle, world_pos),
+    offsetof(C_Vehicle, angular_velocity),
+    offsetof(C_Vehicle, mass),
+    offsetof(C_Vehicle, velocity),
+    offsetof(C_Vehicle, speed),
+    offsetof(C_Vehicle, rotations),
+    offsetof(C_Vehicle, max_rotations),
+    offsetof(C_Vehicle, engine_on),
+    offsetof(C_Vehicle, tank_fuel),
+    offsetof(C_Vehicle, tank_size),
+    offsetof(C_Vehicle, motor_energy),
+    offsetof(C_Vehicle, motor_max_energy),
+    offsetof(C_Vehicle, steer_max),
+    offsetof(C_Vehicle, steer_target),
+    offsetof(C_Vehicle, steer),
+    offsetof(C_Vehicle, steering_linearity),
+    offsetof(C_Vehicle, analog_steer),
+    offsetof(C_Vehicle, wanted_gear),
+    offsetof(C_Vehicle, gear),
+    offsetof(C_Vehicle, num_gears),
+    offsetof(C_Vehicle, clutch_engagement),
+    offsetof(C_Vehicle, model_dir),
+    offsetof(C_Vehicle, vehicle_flags),
+    offsetof(C_Vehicle, time_step),
+    offsetof(C_Vehicle, cut_time),
+    offsetof(C_Vehicle, wheels),
+    offsetof(C_Vehicle, num_wheels),
+    offsetof(S_wheel, frame),
+    offsetof(S_wheel, contact_pos),
+    offsetof(S_wheel, support_force) + sizeof(float),
+    offsetof(S_wheel, ground_normal),
+    offsetof(S_wheel, ground_velocity),
+    offsetof(S_wheel, roll_dir),
+    offsetof(S_wheel, tyre_force),
+    offsetof(S_wheel, spring_force),
+    offsetof(S_wheel, spring_stiffness),
+    offsetof(S_wheel, spring_length),
+    offsetof(S_wheel, compression),
+    offsetof(S_wheel, tyre),
+    offsetof(S_wheel, surface),
+    offsetof(S_wheel, material),
+    offsetof(S_wheel, slip_sin),
+    offsetof(S_wheel, flags),
+    mmlWheelMaterial,
+    offsetof(C_Vehicle, brake_value),
+    offsetof(C_Vehicle, handbrake_value),
+    offsetof(C_Vehicle, gear_ratios),
+    offsetof(S_wheel, pos),
+    offsetof(S_wheel, world_pos),
+    offsetof(S_wheel, radius),
+    offsetof(S_wheel, radius_2),
+    offsetof(S_wheel, damping_extend),
+    offsetof(S_wheel, damping_compress),
+    offsetof(S_wheel, grip_long),
+    offsetof(S_wheel, grip_lat),
+    1, 1
+};
+int __cdecl mmlRoadNode(const float at[3], float out[3])
+{
+    C_roads *roads = act_mission ? act_mission->GetRoads() : NULL;
+    if (!roads || roads->GetNodes().empty() || roads->GetNodes().size() > 0xffff) return -1;
+    unsigned short i = roads->GetNearNode(S_vector(at[0], at[1], at[2]));
+    if (i == 0xffff || i >= roads->GetNodes().size()) return -1;
+    memcpy(out, &roads->GetNodes()[i].pos, 3 * sizeof(float));
+    return i;
+}
+typedef char MmlWebLayoutCheck[
+    sizeof(C_web_node) == sizeof(MmlEngineWebNode) &&
+    sizeof(C_web_connection) == sizeof(MmlEngineWebLink) &&
+    offsetof(C_web_node, flags) == offsetof(MmlEngineWebNode, kind) &&
+    offsetof(C_web_node, id) == offsetof(MmlEngineWebNode, id) &&
+    offsetof(C_web_node, conns) == offsetof(MmlEngineWebNode, links) &&
+    offsetof(C_web_node, num_conns) == offsetof(MmlEngineWebNode, count) ? 1 : -1];
+unsigned __cdecl mmlPedestrianWeb(const MmlEngineWebNode **nodes)
+{
+    C_web_path *web = act_mission ? act_mission->GetWebPath() : NULL;
+    *nodes = web ? (const MmlEngineWebNode *)web->GetNodes() : NULL;
+    return *nodes ? web->NumNodes() : 0;
+}
+const MmlEngineNavigation mmlNavigation = { sizeof(MmlEngineNavigation), mmlRoadNode, mmlPedestrianWeb };
+
+unsigned __cdecl mmlCarEntry(unsigned index, const char **id, const char **name)
+{
+    unsigned count = mafiaCarDatabase.NumCars();
+    if (index < count) {
+        S_car_index *row = mafiaCarDatabase.GetCar(index);
+        if (row) {
+            *id = row->id;
+            *name = row->name;
+        }
+    }
+    return count;
+}
+void __cdecl mmlReleaseModel(void *f) { ((I3D_frame *)f)->Release(); }
+void __cdecl mmlUnlinkModel(void *f)
+{
+    I3D_frame *frame = (I3D_frame *)f;
+    frame->LinkTo(NULL, 0);
+    I3D_scene *scene = act_mission ? act_mission->GetScene() : NULL;
+    if (scene && frame->m_pOwner == scene) scene->DeleteFrame(frame);
+}
+void __cdecl mmlTurnActor(void *f, void *a, const char *name, const float *v)
+{
+    I3D_frame *frame = (I3D_frame *)f;
+    if (name) frame->SetName(name);
+    S_vector dir(v[0], v[1], v[2]);
+    if (a) ((C_actor *)a)->SetDir(dir);
+    frame->SetDir(dir, 0.0f);
+    frame->Update();
+}
+void *__cdecl mmlMakeActor(int kind) { return act_mission->CreateActor(kind); }
+int __cdecl mmlStartActor(void *a, void *f, int kind, int calm)
+{
+    C_actor *actor = (C_actor *)a;
+    if (!actor->Init((I3D_frame *)f)) {
+        actor->Release();
+        return 0;
+    }
+    actor->SetOwnFrame(kind != ACTOR_CAR);
+    actor->SetNotSaved(true);
+    if (kind == ACTOR_CAR) ((C_car *)actor)->SetTemporary(true);
+    act_mission->GetGame()->AddTemporaryActor(actor);
+    if (calm) ((C_car *)actor)->CalmVehicle(100);
+    return 1;
+}
+void __cdecl mmlRemoveActor(void *a)
+{
+    if (mafiaIndicators.radar_player_car == a) mafiaIndicators.radar_player_car = NULL;
+    act_mission->GetGame()->RemoveTemporaryActor((C_actor *)a);
+}
+const MmlEngineActors mmlActorFactory = { sizeof(MmlEngineActors), mmlCarEntry, mmlReleaseModel, mmlUnlinkModel,
+    mmlTurnActor, mmlMakeActor, mmlStartActor, mmlRemoveActor };
+const MmlEngineResources mmlResources = { sizeof(MmlEngineResources), mmlCreateFrame, mmlOpenModel,
+    mmlAnimation, mmlAnimate, mmlIntoSector, mmlCreateShow, mmlMusicVolume, mmlPauseCity };
+const float *__cdecl mmlLocalBox(void *frame)
+{
+    return (const float *)&((I3D_frame *)frame)->GetHRBoundVolume();
+}
+int __cdecl mmlNearestCarriage(void *rail, const float *point)
+{
+    S_vector at = *(const S_vector *)point;
+    return ((C_railway *)rail)->GetNearestVagon(&at);
+}
+void __cdecl mmlPlatform(void *human, int enter)
+{
+    ((C_human *)human)->Intern_UseRailway(enter != 0);
+}
+void *__cdecl mmlGridLine(void *collision, void *grid, const float *from, const float *delta,
+                          float *hit, float *normal, unsigned flags)
+{
+    return (void *)((g_collision *)collision)->TestLineInVehicle((std::vector<tDynamicCollObject *> *)grid,
+        *(const S_vector *)from, *(const S_vector *)delta, (S_vector *)hit, (S_vector *)normal, flags);
+}
+const MmlEngineRailway mmlRailway = {
+    sizeof(MmlEngineRailway), offsetof(C_railway, num_wagons), offsetof(C_railway, wagon_frames),
+    offsetof(C_railway, drive_speed), offsetof(C_railway, safe_speed), offsetof(C_railway, rlw_state),
+    offsetof(C_railway, dyn_colls), sizeof(std::vector<tDynamicCollObject *>),
+    offsetof(C_human, car), offsetof(C_human, using_car), offsetof(C_human, wagon),
+    mmlNearestCarriage, mmlPlatform, mmlGridLine
+};
+typedef char MmlCameraLayout[
+    offsetof(G_Camera, camera) == sizeof(void *) &&
+    offsetof(G_Camera, car) == 3 * sizeof(void *) &&
+    offsetof(G_Camera, mode) == 4 * sizeof(void *) &&
+    sizeof(S_camera_params) == 68 && offsetof(S_camera_params, name) == 48 &&
+    NUM_CAMERAS == 17 ? 1 : -1];
+void *__cdecl mmlCameraManager(void *g) { return &((C_game *)g)->GetCamera(); }
+void __cdecl mmlCameraMode(void *m, unsigned mode, unsigned char begin)
+{
+    ((G_Camera *)m)->SetMode(mode, begin != 0);
+}
+void __cdecl mmlCameraCar(void *m, void *car) { ((G_Camera *)m)->SetCar((C_car *)car); }
+const MmlEngineGameCamera mmlGameCamera = { sizeof(MmlEngineGameCamera), cameraParams,
+    mmlCameraManager, mmlCameraMode, mmlCameraCar };
+
+const MmlEngineFrames mmlFrames = {
+    sizeof(MmlEngineFrames), mmlFrameAccess, mmlFind, mmlKids, mmlUpdate, mmlOn, mmlQuat, mmlLocalBox
+};
+}
+extern "C" __declspec(dllimport) const MmlEngineViews *__cdecl MmlSceneViews();
+extern "C" __declspec(dllimport) const MmlEngineCamera *__cdecl MmlSceneCamera();
+extern "C" __declspec(dllimport) const MmlEngineGeometry *__cdecl MmlSceneGeometry();
+#include "mml/engine_pedestrians.h"
+#include "ai/C_person_traffic.h"
+unsigned __cdecl mmlWalkers(void *const **elements)
+{
+    *elements = (void *const *)C_traffic_generator::array.begin();
+    return C_traffic_generator::array.size();
+}
+void __cdecl mmlHitWalker(MmlEngineHit *h)
+{
+    S_vector dir(h->dir[0], h->dir[1], h->dir[2]);
+    ((C_traffic_element *)h->human)->Hit(h->type, dir, h->part, (C_actor *)h->attacker, h->damage);
+}
+const MmlEnginePedestrians mmlPedestrians = {
+    sizeof(MmlEnginePedestrians), offsetof(C_traffic_generator, elements), offsetof(C_traffic_generator, num_elements),
+    sizeof(C_traffic_element), offsetof(C_traffic_element, active), offsetof(C_traffic_element, pos),
+    offsetof(C_traffic_element, frame), offsetof(C_traffic_element, energy), offsetof(C_traffic_element, anim),
+    offsetof(C_traffic_element, coll) + offsetof(tDynamicCollObject, frame), offsetof(C_actor, pos),
+    mmlWalkers, mmlHitWalker
+};
+
+void __cdecl mmlRebase(void *p, float *matrix)
+{
+    S_matrix m;
+    memcpy(&m, matrix, sizeof(m));
+    ((C_animations_machine_de_luxe *)p)->RecompileMatrix(m);
+}
+void __cdecl mmlGrid(void *p, int insert)
+{
+    if (insert) gifCollision.DynInsert((tDynamicCollObject *)p);
+    else gifCollision.DynUpdate((tDynamicCollObject *)p);
+}
+void __cdecl mmlStartWalker(void *p)
+{
+    C_traffic_element *e = (C_traffic_element *)p;
+    e->frame->SetWorldPos(e->pos);
+    e->frame->SetDir(e->dir, 0.0f);
+    e->frame->Update();
+    e->SetAnim();
+}
+int __cdecl mmlContactWalker(void *car, const float *v, void *model)
+{
+    C_game *g = (C_game *)mmlGame();
+    S_vector vel(v[0],v[1],v[2]), zero(0,0,0);
+    return g && g->GetDonOcas() && g->GetDonOcas()->Collision((C_actor *)car, zero, vel, zero, 0.0f, (I3D_frame *)model);
+}
+typedef C_traffic_element Walker;
+typedef C_animations_machine_de_luxe TrackMachine;
+typedef char MmlStepLayout[(sizeof(S_anim_step) == 20 && offsetof(S_anim_step, stance) == 12 &&
+    offsetof(S_anim_step, flags) == 16 && sizeof(S_matrix) == 64) ? 1 : -1];
+const MmlEngineRecovery mmlRecovery = {
+    sizeof(MmlEngineRecovery),
+    offsetof(C_actor, pos), offsetof(C_actor, dir), offsetof(C_human, anim_id),
+    offsetof(C_human, anim_steps), offsetof(C_human, anim_step), offsetof(C_human, action_state),
+    offsetof(C_human, anim_machine), offsetof(TrackMachine, track), offsetof(TrackMachine, prev_track),
+    offsetof(TrackMachine, track_offset), offsetof(TrackMachine, land_height),
+    offsetof(Walker, machine), offsetof(Walker, pos), offsetof(Walker, dir), offsetof(Walker, anim_pos),
+    offsetof(Walker, anim_end), offsetof(Walker, wait_time), offsetof(Walker, hit_car), offsetof(Walker, hit_wait),
+    offsetof(Walker, anim), offsetof(Walker, anim_next), offsetof(Walker, anim_after),
+    offsetof(Walker, anim_once), offsetof(Walker, anim_after_once), offsetof(Walker, coll_wait),
+    offsetof(Walker, in_coll), offsetof(Walker, coll), offsetof(tDynamicCollObject, cell),
+    offsetof(tDynamicCollObject, bsphere), mmlRebase, mmlGrid, mmlStartWalker, mmlContactWalker
+};
+
+const char *__cdecl mmlClip(unsigned i, unsigned *id)
+{
+    *id = _anim_info_[i].id;
+    return _anim_info_[i].name;
+}
+int __cdecl mmlPlay(void *h, const char *name, int simple)
+{
+    return ((C_human *)h)->Do_PlayAnim(name, simple != 0, true);
+}
+void __cdecl mmlStop(void *h) { ((C_human *)h)->Do_StopAnim(); }
+void __cdecl mmlChange(void *h, const char *own, const char *file)
+{
+    ((C_human *)h)->ChangeAnim((char *)own, (char *)file);
+}
+int __cdecl mmlRequested(void *h) { return ((C_human *)h)->next_anim_id; }
+void __cdecl mmlWalkerAnim(void *ptr, int *playing, int *requested, int *state)
+{
+    C_traffic_element *e = (C_traffic_element *)ptr;
+    *playing = e->anim;
+    *requested = e->anim_next;
+    *state = e->coll_wait;
+}
+
+typedef C_using_object::S_using_object MmlUsingRecord;
+struct MmlDropOffsets : C_PhThing {
+    static void report(MmlEngineDrops &api) {
+        api.velocity = offsetof(MmlDropOffsets, velocity);
+        api.impact_group = offsetof(MmlDropOffsets, hit_sound);
+    }
+};
+static void __cdecl mmlDropSettle(void *actor) { ((C_actor *)actor)->SetActState(ACTSTATE_INACTIVE); }
+static int __cdecl mmlDropCollect(void *player, void *u)
+{
+    C_human *h = (C_human *)player;
+    MmlUsingRecord *record = (MmlUsingRecord *)u;
+    S_GameItem item = record->item;
+    item.using_object = NULL;
+    if (!h->GetInventory().Insert(&item, false)) return 0;
+    act_mission->GetGame()->GetUsingObject().DelObject(record);
+    h->ChangeWeaponModel();
+    return 1;
+}
+typedef char MmlUsingLayout[(sizeof(MmlUsingRecord) == 0x38 && offsetof(MmlUsingRecord, item) == 0x28 &&
+    offsetof(S_GameItem, ammo_loaded) == 4 && offsetof(S_GameItem, using_object) == 12) ? 1 : -1];
+void *__cdecl mmlActionRegistry()
+{
+    C_game *g = act_mission ? act_mission->GetGame() : NULL;
+    return g ? &g->GetUsingObject() : NULL;
+}
+void __cdecl mmlActionAdd(void *r, void *u) { ((C_using_object *)r)->AddObject((MmlUsingRecord *)u); }
+void __cdecl mmlActionErase(void *r, void *u) { ((C_using_object *)r)->DelObject((MmlUsingRecord *)u); }
+
+typedef char MmlParticleLayout[sizeof(S_particle_def)==0xa4 && sizeof(S_EXHAUST)==24 &&
+    offsetof(S_VEH_PARTICLE, velocity_end)==offsetof(S_VEH_PARTICLE, velocity)+12 ? 1 : -1];
+static unsigned __cdecl mmlWeatherGet(void *s, int n) {
+    return ((I3D_scene *)s)->GetWeatherSystemParam((WS_PARAM)n);
+}
+static void __cdecl mmlWeatherSet(void *s, void *g, int n, unsigned v) {
+    ((I3D_scene *)s)->SetWeatherSystemParam((WS_PARAM)n, v);
+    if (g && (n == WS_PARAM_ON || n == WS_PARAM_COUNT)) ((C_game *)g)->OsefujPocasi(true, n);
+}
+static void __cdecl mmlWeatherReset(void *s) { ((I3D_scene *)s)->WeatherSystemReset(); }
+static unsigned char *__cdecl mmlParticleDefs(unsigned *n) {
+    *n = numOfGameParticles;
+    return (unsigned char *)gameParticleTable;
+}
+static const float *__cdecl mmlEmitter(int n) {
+    return n > 0 && (unsigned)n < C_Vehicle::v_particle.size() ?
+        (const float *)&C_Vehicle::v_particle[n].velocity : NULL;
+}
+static const unsigned char *__cdecl mmlPipes(void *v, unsigned *n) {
+    C_Vehicle *car = (C_Vehicle *)v;
+    *n = car->exhausts.size();
+    return *n ? (const unsigned char *)&car->exhausts[0] : NULL;
+}
+static const MmlEngineEffects mmlEffects = {
+    sizeof(MmlEngineEffects), mmlWeatherGet, mmlWeatherSet, mmlWeatherReset,
+    mmlParticleDefs, mmlEmitter, mmlPipes, offsetof(C_Vehicle, detail_flags),
+    offsetof(C_Vehicle, exhaust_particle), offsetof(C_Vehicle, max_speed),
+    offsetof(C_Vehicle, exhaust_speed_min), .1f, NULL, NULL, NULL
+};
+
+static void *__cdecl mmlPropBody(void *f, float mass, const float *v)
+{
+    C_public_physics *a = new C_public_physics;
+    if (!a) return NULL;
+    if (!a->Init((I3D_frame *)f)) {
+        a->Release();
+        return NULL;
+    }
+    S_THING_BOX box;
+    box.weight = mass;
+    box.velocity = S_vector(v[0], v[1], v[2]);
+    box.friction = 0.45f;
+    a->InitBox(&box);
+    AddRef((I3D_frame *)f);
+    a->SetOwnFrame(true);
+    a->SetNotSaved(true);
+    act_mission->GetGame()->AddTemporaryActor(a);
+    return a;
+}
+static void __cdecl mmlSavePropPose(void *p, int detach)
+{
+    C_actor *a = (C_actor *)p;
+    a->InternalPlacementReset();
+    if (detach) a->saved_parent = NULL;
+}
+static void __cdecl mmlPropImpulse(void *a, const float *v, const float *at)
+{
+    ((C_public_physics *)a)->ExternalImpuls(S_vector(v[0], v[1], v[2]), S_vector(at[0], at[1], at[2]));
+}
+static void __cdecl mmlPropShadow(void *f) { C_actor::NoShadowFrame((I3D_frame *)f); }
+static const MmlEnginePropBodies mmlPropBodies = {
+    sizeof(MmlEnginePropBodies), mmlPropBody, mmlSavePropPose, mmlPropImpulse, mmlPropShadow
+};
+
+typedef char MmlSeatLayout[(offsetof(C_car::S_INPOINT, owner) == 16 &&
+    offsetof(C_car::S_INPOINT, occupied) == 12 && offsetof(C_car::S_INPOINT, small_seat) == 13) ? 1 : -1];
+static unsigned __cdecl mmlRoadSlots(void *car, const void **first)
+{
+    const std::vector<C_car::S_INPOINT> &entries = ((C_car *)car)->GetVSeats();
+    *first = entries.empty() ? NULL : &entries[0];
+    return entries.size();
+}
+static int __cdecl mmlWreck(void *ptr)
+{
+    const C_car *c = (C_car *)ptr;
+    return c->replaced_by_wreck || (c->IsNotSaved() && c->car_energy == 0 && c->motor_energy == 0 && c->gearbox_energy == 0);
+}
+static int __cdecl mmlSeatOwner(void *car, void *human, int index, float mass)
+{
+    return ((C_car *)car)->SetOwner((C_actor *)human, index, mass);
+}
+static void __cdecl mmlExitCar(void *human) { ((C_human *)human)->ZasrateVybliknutiZAuta_ve3rano(); }
+static const MmlEngineRoad mmlRoadSeats = {
+    sizeof(MmlEngineRoad), sizeof(C_car::S_INPOINT), offsetof(C_human, car), offsetof(C_human, using_car),
+    offsetof(C_human, last_car), offsetof(C_human, seat), offsetof(C_human, properties) + HUMAN_PROPERTY_MASS * sizeof(float),
+    mmlRoadSlots, mmlWreck, mmlSeatOwner, mmlExitCar
+};
+
+static int __cdecl mmlEntryCan(void *h, void *c, int s) { return ((C_human *)h)->Can_EnterToCar((C_car *)c, s, true); }
+static void __cdecl mmlEntryUse(void *h, void *c, int s, int alternate)
+{
+    ((C_human *)h)->Use_Actor((C_car *)c, HUMAN_USE_IN, s, alternate);
+}
+static int __cdecl mmlEntryPull(void *h, void *c, int s) { return ((C_human *)h)->Do_ThrowCocotFromCar((C_car *)c, s); }
+static void __cdecl mmlEntryCancel(void *h, void *c)
+{
+    ((C_car *)c)->LockVehicle(false);
+    ((C_human *)h)->Intern_UseCar(false);
+    ((C_human *)h)->Do_StopAnim();
+}
+static int __cdecl mmlEntryChoice(void *c, void *record) { return ((C_car *)c)->GetUSindex((MmlUsingRecord *)record); }
+static const MmlEngineEntry mmlEntry = {
+    sizeof(MmlEngineEntry), mmlEntryCan, mmlEntryUse, mmlEntryPull, mmlEntryCancel, mmlEntryChoice
+};
+
+static unsigned __cdecl mmlRailRoster(void *rail, void *const **first)
+{
+    const std::vector<S_rail_human *> &riders = ((C_railway *)rail)->persons;
+    *first = riders.empty() ? NULL : (void *const *)&riders[0];
+    return riders.size();
+}
+static const MmlEngineTransport mmlRiders = {
+    sizeof(MmlEngineTransport), offsetof(C_traffic_car::S_ELEMENT, driver_model),
+    offsetof(C_traffic_car::S_ELEMENT, passenger_model), offsetof(C_car, driver_killed),
+    offsetof(C_railway, driver), offsetof(S_rail_human, frame_model),
+    offsetof(S_rail_human, wagon_index), offsetof(S_rail_human, old_state), mmlRailRoster
+};
+
+typedef char MmlBulletLayout[
+    sizeof(MmlEngineBullet) == sizeof(S_shoot) &&
+    offsetof(MmlEngineBullet, shooter) == offsetof(S_shoot, actor) &&
+    offsetof(MmlEngineBullet, primitive) == offsetof(S_shoot, coll) &&
+    offsetof(MmlEngineBullet, current) == offsetof(S_shoot, curr_pos) &&
+    offsetof(MmlEngineBullet, hit) == offsetof(S_shoot, hit) &&
+    offsetof(MmlEngineBullet, point) == offsetof(S_shoot, hit_pos) &&
+    offsetof(MmlEngineBullet, material) == offsetof(S_shoot, material) ? 1 : -1];
+
+static void *__cdecl mmlBulletRecord(void *game, unsigned index, unsigned *count)
+{
+    C_game *g = (C_game *)game;
+    *count = g->shoots.size();
+    return index < *count ? &g->shoots[index] : NULL;
+}
+static void *__cdecl mmlBulletRay(void *grid, const float *from, const float *delta, float *point,
+                                   float *normal, unsigned flags)
+{
+    return ((g_collision *)grid)->TestLineHDynamic(*(const S_vector *)from, *(const S_vector *)delta,
+        (S_vector *)point, (S_vector *)normal, flags);
+}
+static int __cdecl mmlBulletPart(void *human, const float *from, const float *delta, float length_squared)
+{
+    return ((C_human *)human)->TestShotCollision(*(const S_vector *)from, *(const S_vector *)delta, length_squared);
+}
+static const MmlEngineBullets mmlBullets = {
+    sizeof(MmlEngineBullets), offsetof(C_human, colls), offsetof(C_human, num_colls),
+    offsetof(C_traffic_element, coll), offsetof(tDynamicCollObject, flags), offsetof(tDynamicCollObject, owner),
+    mmlBulletRecord, mmlBulletRay, mmlBulletPart
+};
+
+static void __cdecl mmlApplyCollisions(void *actor, int mode)
+{
+    C_human *human = (C_human *)actor;
+    if (mode == -2) human->UpdateDynColl();
+    else if (mode < 0) human->DeactivateColls(false);
+    else human->ActivateColls(mode);
+}
+static const MmlEngineBodyCollision mmlBodyGrid = {
+    sizeof(MmlEngineBodyCollision), offsetof(C_human, colls), offsetof(C_human, num_colls),
+    offsetof(C_human, colls_active), offsetof(tDynamicCollObject, flags),
+    offsetof(tDynamicCollObject, cell), mmlApplyCollisions
+};
+
+struct MmlAnimalOffsets {
+    static void report(MmlEngineAnimals &d) {
+        d.move = offsetof(C_dog, move_dir);
+        d.state = offsetof(C_dog, state);
+        d.health = offsetof(C_dog, energy);
+        d.volumes = offsetof(C_dog, colls);
+    }
+};
+static void __cdecl mmlResumeDog(void *actor)
+{
+    C_dog *dog = (C_dog *)actor;
+    dog->ChooseAction(C_dog::DOG_STATE_STAND, 0);
+    dog->SetAnim(0.0f);
+}
+static void __cdecl mmlShootDog(void *actor, const float *origin, const float *dir, float damage, void *attacker)
+{
+    ((C_dog *)actor)->Hit(HIT_SHOT, *(const S_vector *)dir, *(const S_vector *)origin, S_vector(0,0,0),
+                          damage, (C_actor *)attacker, 0, NULL);
+}
+static int __cdecl mmlImpactBlood(const float *point, const float *velocity, float amount)
+{
+    if (!act_mission || !act_mission->GetGame() || act_mission->GetOptions().game_effects <= OPTION_LOW) return 0;
+    S_vector p = *(const S_vector *)point, v = *(const S_vector *)velocity;
+    act_mission->GetGame()->GetBloodManager().AddBlood(p, v, amount, 0, false);
+    return 1;
+}
+
+void mmlBindWorld()
+{
+    MmlCollisionOffsets::report(mmlCollision);
+    const MmlEngineWorld bindings = { sizeof(MmlEngineWorld), mmlGame, mmlPlayer, mmlActors, mmlType,
+        mmlFrame, mmlName, mmlMatrix, mmlAlive, mmlVehicle, mmlHealth, mmlSetHealth, mmlMoney, mmlSetMoney, mmlScene,
+        mmlActorPose, mmlFrameParent, mmlMotion, mmlClearFall, mmlObjects, mmlTrafficCar, mmlLastCar, &mmlFrames,
+        MmlSceneCamera(), &mmlInventory, &mmlCombat, mmlModelName, &mmlLights, MmlSceneGeometry(), &mmlCollision, &mmlResources, &mmlCars, &mmlControl, &mmlActorFactory, &mmlRailway, &mmlGameCamera, &mmlEffects, &mmlPropBodies };
+    mml_engine_bind_world(&bindings);
+    mml_engine_bind_views(MmlSceneViews());
+    mml_engine_bind_navigation(&mmlNavigation);
+    const MmlEngineUse uses = { sizeof(MmlEngineUse), sizeof(MmlUsingRecord), mmlActionRegistry,
+        mmlActionAdd, mmlActionErase };
+    mml_engine_bind_use(&uses);
+    MmlEngineDrops drops = { sizeof(MmlEngineDrops), sizeof(MmlUsingRecord), 0, 0, mmlDropSettle, mmlDropCollect };
+    MmlDropOffsets::report(drops);
+    mml_engine_bind_drops(&drops);
+    mml_engine_bind_road(&mmlRoadSeats);
+    mml_engine_bind_support();
+    mml_engine_bind_entry(&mmlEntry);
+    mml_engine_bind_transport(&mmlRiders);
+    MmlEngineAnimals dogs = { sizeof(MmlEngineAnimals), offsetof(C_actor, pos), offsetof(C_actor, dir),
+        0, 0, 0, 0, mmlResumeDog, mmlShootDog, mmlImpactBlood };
+    MmlAnimalOffsets::report(dogs);
+    mml_engine_bind_animals(&dogs);
+    mml_engine_bind_body_collision(&mmlBodyGrid);
+    mml_engine_bind_bullets(&mmlBullets);
+    mml_engine_bind_pedestrians(&mmlPedestrians);
+    MmlEngineAnims clips = { sizeof(MmlEngineAnims), 0, mmlClip, mmlPlay, mmlStop, mmlChange, mmlRequested, mmlWalkerAnim };
+    while (clips.count < 4096 && _anim_info_[clips.count].id != 0xffff) ++clips.count;
+    if (clips.count < 4096) mml_engine_bind_anims(&clips);
+    mml_engine_bind_recovery(&mmlRecovery);
+    MmlSourceOrders::bind();
+}

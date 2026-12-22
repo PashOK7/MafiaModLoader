@@ -34,7 +34,7 @@ struct Frame {
 
 struct Result {
     uint64_t id, setup;
-    uint32_t status, reserved;
+    uint32_t status, submitUs; // formerly reserved, zero for earlier workers
 };
 
 static_assert(sizeof(Setup) == 24 && sizeof(Ready) == 128);

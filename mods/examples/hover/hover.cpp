@@ -24,7 +24,9 @@ unsigned g_steps;
 float Held(int slot) {   // the action, its primary or secondary binding (the next slot)
     if (slot < 0) return 0;
     float a = H->action_held(slot), b = H->action_held(slot + 1);
-    return a > b ? a : b;
+    // A released analogue pedal can still return a small nonzero value.
+    const float pedal = a > b ? a : b;
+    return pedal <= 0.01f ? 0.0f : pedal;
 }
 
 void Capture(bool on) {
@@ -69,6 +71,11 @@ int OnStep(MmlVehicleStep *st, void *) {
 void Toggle(void *) {
     g_on = !g_on;
     if (g_on) {
+        MmlHumanMotionState motion{};
+        motion.size = sizeof motion;
+        void *player = H->human_player(M);
+        if (player && H->human_motion_state(M, player, 0, &motion) && motion.vehicle)
+            H->vehicle_wake(M, motion.vehicle);
         g_speed = 0;
         g_y = NAN;   // (the height it starts from: the car's body at the hook's first step)
     }
@@ -94,7 +101,9 @@ void OnEvent(const MmlEvent *ev, void *) {
 
 int Status(const char *, MmlReply *r, void *) {
     char out[160];
-    snprintf(out, sizeof out, "{\"on\":%s,\"speed\":%.2f,\"height\":%.2f,\"steps\":%u}", g_on ? "true" : "false", g_speed, g_y, g_steps);
+    char height[48] = "null";   // The first step has not supplied a height yet.
+    if (std::isfinite(g_y)) snprintf(height, sizeof height, "%.2f", g_y);
+    snprintf(out, sizeof out, "{\"on\":%s,\"speed\":%.2f,\"height\":%s,\"steps\":%u}", g_on ? "true" : "false", g_speed, height, g_steps);
     H->reply_append(r, out, static_cast<size_t>(-1));
     return 0;
 }
@@ -109,7 +118,9 @@ MML_EXPORT uint32_t mml_mod_api(void) { return MML_API_VERSION; }
 MML_EXPORT int mml_mod_load(const MmlHost *host, MmlMod *mod) {
     H = host;
     M = mod;
-    if (!MML_HAS(host, vehicle_body)) return 1;   // a loader without control
+    if (!MML_HAS(host, vehicle_wake) || !MML_HAS(host, human_motion_state) ||
+        !MML_HAS(host, human_player) || !MML_HAS(host, vehicle_hook) || !MML_HAS(host, action_capture) ||
+        !MML_HAS(host, action_held) || !MML_HAS(host, action_slot) || !MML_HAS(host, world_ray)) return 1;
     g_accel = H->action_slot("Accelerate");
     g_brake = H->action_slot("Brake");
     g_left = H->action_slot("Steer Left");

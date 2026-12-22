@@ -33,8 +33,13 @@
 #include <unordered_map>
 #include <vector>
 #include "json.hpp"
+#ifdef MML_ENGINE_PORT
+#include "../ports/hf1_skin.h"
+#include "../ports/services.h"
+#else
 #include "mml/game/game_build.h"
 #include "mml/game/game.h"
+#endif
 #include "shaders/VsSkin.h"
 #include "shaders/PsSkin.h"
 #include "shaders/VsSkinDepth.h"
@@ -45,13 +50,33 @@ using json = nlohmann::json;
 namespace host {
 namespace {
 
-// ---- LS3D's layouts (both builds)
+// LS3D single mesh, skin records and mesh levels, in native pointer units.
+constexpr int kPointer = sizeof(void *);
+#ifdef MML_ENGINE_PORT
+EngineSkinSites native{};
+constexpr int kSmFlags = 0x21c, kSmMesh = 0x228, kSmLods = 0x230, kSmBoneCount = 0x290, kSmBones = 0x298, kSmStamp = 0x2a0;
+constexpr int kLodLight = 8, kLodLight2 = 0xc, kLodSkin = 0x48, kLodCache = 0x50, kLodCacheFirst = 0x60, kLodStamp = 0x68;
+constexpr int kSkinRecords = 8, kSkinRigid = 0x10, kRecSize = 0x70, kWeights = 0x68;
+constexpr int kMeshLevels = 0x10, kLevelVerts = 0xc, kLevelVb = 0x10, kLevelFirst = 0x20;
+constexpr int kSmSource = 0x10, kFrameChild = 0x148, kFrameNext = 0x158, kName = 0x110, kType = 0x130;
+constexpr int kVisualType = 0x218, kSmMorph = 0x2a8, kSmFlat = 0x80;
+constexpr int kLevelGroups = 0x30, kLevelFlags = 0x54, kLevelEnvScale = 0x58, kLodEnvU = 0x38, kLodEnvV = 0x3c;
+constexpr int kLodDrawFirst = 0x28, kGroupMaterial = 8, kAlpha = 0x288, kOpacity = 0x44;
+constexpr int kLightType = 0x19c, kLightCone = 0x1e8;
+#else
 constexpr int kSmFlags = 0x1D8, kSmMesh = 0x1E0, kSmLods = 0x1E4, kSmBoneCount = 0x21C, kSmBones = 0x220, kSmStamp = 0x224;
-constexpr uint32_t kSmInstance = 0x10000;   // (an instance: its +0x08 the mesh whose LODs it shares)
 constexpr int kLodLight = 0x04, kLodLight2 = 0x08, kLodSkin = 0x30, kLodCache = 0x34, kLodCacheFirst = 0x3C, kLodStamp = 0x40;
 constexpr int kSkinRecords = 0x08, kSkinRigid = 0x0C, kRecSize = 0x68;
 constexpr int kMeshLevels = 0x0C, kLevelVerts = 0x08, kLevelVb = 0x0C, kLevelFirst = 0x14;
 constexpr int kJointFlags = 0x204, kJointModel = 0x1C4, kFrameLocal = 0x50;
+constexpr int kSmSource = 8, kFrameChild = 0x124, kFrameNext = 0x12c, kName = game::kFrameName, kType = game::kFrameType;
+constexpr int kWeights = 0x64, kGroupMaterial = 4, kAlpha = 0x214, kOpacity = 0x38;
+constexpr int kLightType = 0x154, kLightCone = 0x1a0;
+constexpr int kVisualType = 0x1D4, kSmMorph = 0x22C, kSmFlat = 0x80;
+constexpr int kLevelGroups = 0x1C, kLevelFlags = 0x3C, kLevelEnvScale = 0x40, kLodEnvU = 0x24, kLodEnvV = 0x28;
+constexpr int kLodDrawFirst = 0x18;
+#endif
+constexpr uint32_t kSmInstance = 0x10000;
 constexpr int kMaxLods = 8, kMaxInfluences = 8;
 constexpr int kSrcStride = 0x20;   // (the mesh's own vertices: position, normal, uv)
 
@@ -100,6 +125,13 @@ M44 SetRot(const M44 &s) {
 }
 const float kIdentity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 
+#ifdef MML_ENGINE_PORT
+// Use the original joint cache, including in-place parent updates, and
+// let LS3D record vertex locks in its pool's own unlock list.
+const float *JointMatrix(void *joint) { return native.jointMatrix(joint); }
+uint8_t *Locked(void *buffer) { return buffer ? native.lockVertices(buffer, 0, 0) : nullptr; }
+int StrideOf(void *buffer) { return F<int>(buffer, 0x1c); }
+#else
 using FrameFn = void(__fastcall *)(void *frame);   // (thiscall with no arguments: the same)
 void UpdateMatrix(void *frame) {
     reinterpret_cast<FrameFn>(ModuleBase("LS3DF.dll") + game::Ls3d().frameUpdateMatrix)(frame);
@@ -157,6 +189,7 @@ uint8_t *Locked(void *w) {
     return F<uint8_t *>(w, 0);
 }
 int StrideOf(void *w) { return F<int>(w, game::Ls3d().vbStride); }
+#endif
 
 // ---- a skin given by a mod: its bones and each vertex's influences, a LOD each
 struct Bone { std::string joint; float bind[16]; };
@@ -302,8 +335,20 @@ void ReadFileOf(const std::string &modelKey) {
 // from its bone records), the bones' palette now and as last drawn, the rest pose (the morph's: a face's expression),
 // the lights LightVertices chose for it, the Direct3D 9 objects it is drawn from
 template <class T> void SafeRelease(T *&p) { if (p) { p->Release(); p = nullptr; } }
+// Instances share a mesh's weights only for the lifetime of that definition.
+// A new definition can reuse the same address. Key on its generation instead.
+// Declare before g_vis so its iterators stay valid during process shutdown.
+struct Attrs {
+    IDirect3DDevice9 *dev = nullptr;
+    IDirect3DVertexBuffer9 *vb = nullptr;
+    uint32_t verts = 0, users = 0;
+};
+using AttrMap = std::map<std::tuple<const void *, int, unsigned>, Attrs>;
+AttrMap g_attrs;
+
 struct GpuLod {
-    bool ok = false;
+    bool compatible = false;           // the definition and vertex layout support GPU skinning
+    bool ready = false;                // current pose and rest data both succeeded
     std::string why;                   // (not on the GPU: why)
     std::shared_ptr<Lod> own;          // LS3D's own skin as influences (a mesh without a mod's)
     const Lod *L = nullptr;            // what it uses: the mod's LOD or own
@@ -320,7 +365,7 @@ struct GpuLod {
     float envScale = 1, envU = 0, envV = 0;
     IDirect3DDevice9 *dev = nullptr;
     IDirect3DVertexBuffer9 *restVb = nullptr;
-    void *attrKeyMesh = nullptr;       // (the attributes' buffer is the mesh's, shared: g_attrs)
+    AttrMap::iterator attrs = g_attrs.end();
     ~GpuLod();
 };
 
@@ -355,9 +400,9 @@ const char *NodeName(const char *n) {
 }
 void *FindJoint(void *root, const std::string &name, int depth = 0) {
     if (!root || depth > 64) return nullptr;
-    for (void *c = F<void *>(root, 0x124); c; c = F<void *>(c, 0x12C)) {
-        const char *n = F<const char *>(c, game::kFrameName);
-        if (n && F<int>(c, game::kFrameType) == 10 && (_stricmp(NodeName(n), name.c_str()) == 0 || _stricmp(n, name.c_str()) == 0)) return c;
+    for (void *c = F<void *>(root, kFrameChild); c; c = F<void *>(c, kFrameNext)) {
+        const char *n = F<const char *>(c, kName);
+        if (n && F<int>(c, kType) == 10 && (_stricmp(NodeName(n), name.c_str()) == 0 || _stricmp(n, name.c_str()) == 0)) return c;
         if (void *f = FindJoint(c, name, depth + 1)) return f;
     }
     return nullptr;
@@ -376,7 +421,7 @@ Vis *Bind(void *mesh) {
         std::string file;
         ModelFile(mesh, &file);
         v.model = file.empty() ? std::string() : ModelKey(file);
-        if (const char *n = F<const char *>(mesh, game::kFrameName)) v.name = NodeName(n);
+        if (const char *n = F<const char *>(mesh, kName)) v.name = NodeName(n);
         it = g_vis.emplace(mesh, std::move(v)).first;
     }
     Vis &v = it->second;
@@ -386,7 +431,15 @@ Vis *Bind(void *mesh) {
     ReadFileOf(v.model);
     v.looked = g_defsGen;   // (a file just read added its skins)
     auto d = g_defs.find(v.model + "|" + Lower(v.name));
-    if (d == g_defs.end() || d->second.empty()) { v.def.reset(); v.gpu.clear(); return &v; }
+    if (d == g_defs.end() || d->second.empty()) {
+        if (v.def) {
+            v.gpu.clear();
+            v.def.reset();
+            v.joints.clear();
+            v.error.clear();
+        }
+        return &v;
+    }
     const std::shared_ptr<Def> &use = d->second.back();
     if (v.def != use || v.gen != use->gen) {   // (bound again: a new skin)
         v.def = use;
@@ -408,17 +461,22 @@ Vis *Bind(void *mesh) {
     return &v;
 }
 
+#ifdef MML_ENGINE_PORT
+using UpdateLodFn = void (*)(void *, int);
+using VbPosFn = void (*)(void *, uint8_t *, int, int);
+#else
 using UpdateLodFn = void(__fastcall *)(void *mesh, void *edx, int lod);
-UpdateLodFn oUpdateLod;
 using VbPosFn = void *(__fastcall *)(void *mesh, void *edx, uint8_t *dest, int stride, int lod);
+#endif
+UpdateLodFn oUpdateLod;
 VbPosFn oVbPos0;
 
 // The LOD skinned into its cache with the mod's influences. False: not done (LS3D's own then).
 bool SkinLod(void *mesh, Vis &v, int lod) {
     if (lod < 0 || lod >= static_cast<int>(v.def->lods.size()) || lod >= kMaxLods) return false;
     const Lod &L = v.def->lods[lod];
-    void *rec = F<void *>(mesh, kSmLods + 4 * lod), *data = F<void *>(mesh, kSmMesh);
-    void *level = data ? F<void *>(data, kMeshLevels + 4 * lod) : nullptr;
+    void *rec = F<void *>(mesh, kSmLods + kPointer * lod), *data = F<void *>(mesh, kSmMesh);
+    void *level = data ? F<void *>(data, kMeshLevels + kPointer * lod) : nullptr;
     if (!rec || !level || !F<void *>(rec, kLodSkin)) return false;
     if (F<uint32_t>(level, kLevelVerts) != L.vertices) {
         if (v.error.empty()) {
@@ -489,13 +547,10 @@ bool GpuWanted() {
     return false;
 }
 constexpr uint32_t kSingleMorph = 0x524D4D53;   // 'SMMR' at the visual's +0x1D4 (a single mesh's 'SNGM')
-constexpr int kVisualType = 0x1D4, kSmMorph = 0x22C, kSmFlat = 0x80;
-constexpr int kLevelGroups = 0x1C, kLevelFlags = 0x3C, kLevelEnvScale = 0x40, kLodEnvU = 0x24, kLodEnvV = 0x28;
-constexpr int kLodDrawFirst = 0x18;
 
 // LS3D's own skin of a mesh's LOD as influences, read from its bone records (the joints by their place in +0x220)
 std::shared_ptr<Lod> OwnLod(void *mesh, int lod, std::vector<void *> *joints, std::string *why) {
-    void *rec = F<void *>(mesh, kSmLods + 4 * lod), *level = F<void *>(F<void *>(mesh, kSmMesh), kMeshLevels + 4 * lod);
+    void *rec = F<void *>(mesh, kSmLods + kPointer * lod), *level = F<void *>(F<void *>(mesh, kSmMesh), kMeshLevels + kPointer * lod);
     void *skin = F<void *>(rec, kLodSkin);
     if (!skin) { *why = "no skin"; return nullptr; }
     uint32_t verts = F<uint32_t>(level, kLevelVerts), rigid = F<uint32_t>(skin, kSkinRigid);
@@ -523,7 +578,7 @@ std::shared_ptr<Lod> OwnLod(void *mesh, int lod, std::vector<void *> *joints, st
         const uint8_t *r = records + b * kRecSize;
         uint32_t one = *reinterpret_cast<const uint32_t *>(r + 0x40), blended = *reinterpret_cast<const uint32_t *>(r + 0x44);
         uint32_t other = *reinterpret_cast<const uint32_t *>(r + 0x48);
-        const float *weights = *reinterpret_cast<float *const *>(r + 0x64);
+        const float *weights = *reinterpret_cast<float *const *>(r + kWeights);
         if (v + one + blended > verts || other > static_cast<uint32_t>(bones)) { *why = "the bone records do not fit the vertices"; return nullptr; }
         for (uint32_t k = 0; k < one; k++, v++) L->n[v] = 1, L->idx[v * kMaxInfluences] = static_cast<uint16_t>(b + 1), L->w[v * kMaxInfluences] = 1;
         for (uint32_t k = 0; k < blended; k++, v++) {
@@ -542,13 +597,18 @@ std::shared_ptr<Lod> OwnLod(void *mesh, int lod, std::vector<void *> *joints, st
 GpuLod *GpuFor(void *mesh, Vis &v, int lod) {
     if (lod < 0 || lod >= kMaxLods) return nullptr;
     if (v.gpu.size() <= static_cast<size_t>(lod)) v.gpu.resize(lod + 1);
-    if (v.gpu[lod]) return v.gpu[lod]->ok ? v.gpu[lod].get() : nullptr;
+    if (v.gpu[lod]) return v.gpu[lod]->compatible ? v.gpu[lod].get() : nullptr;
     v.gpu[lod].reset(new GpuLod);
     GpuLod &g = *v.gpu[lod];
-    void *rec = F<void *>(mesh, kSmLods + 4 * lod), *data = F<void *>(mesh, kSmMesh);
-    void *level = data ? F<void *>(data, kMeshLevels + 4 * lod) : nullptr;
+    void *rec = F<void *>(mesh, kSmLods + kPointer * lod), *data = F<void *>(mesh, kSmMesh);
+    void *level = data ? F<void *>(data, kMeshLevels + kPointer * lod) : nullptr;
     if (!rec || !level) { g.why = "no LOD"; return nullptr; }
-    if (!(*reinterpret_cast<uint32_t *>(ModuleBase("LS3DF.dll") + game::Ls3d().vertexPath) & 1)) { g.why = "LS3D transforms through Direct3D here"; return nullptr; }
+#ifdef MML_ENGINE_PORT
+    const auto path = *native.vertexPath;
+#else
+    const auto path = *reinterpret_cast<uint32_t *>(ModuleBase("LS3DF.dll") + game::Ls3d().vertexPath);
+#endif
+    if (!(path & 1)) { g.why = "LS3D transforms through Direct3D here"; return nullptr; }
     if (F<uint32_t>(mesh, kSmFlags) & kSmFlat) { g.why = "lit flat (one colour a LOD)"; return nullptr; }
     uint32_t flags = F<uint32_t>(level, kLevelFlags);
     if (flags & 8) {
@@ -572,7 +632,7 @@ GpuLod *GpuFor(void *mesh, Vis &v, int lod) {
         if (!g.own) return nullptr;
         g.L = g.own.get();
     }
-    g.ok = true;
+    g.compatible = true;
     return &g;
 }
 
@@ -596,10 +656,14 @@ void Palette(GpuLod &g) {
 
 // The LOD's rest pose from the mesh's own vertices (a single morph's after its morph: they move with the face)
 bool RestPose(void *mesh, GpuLod &g, int lod) {
-    void *level = F<void *>(F<void *>(mesh, kSmMesh), kMeshLevels + 4 * lod);
-    uint8_t *src = Locked(F<void *>(level, kLevelVb));
+    void *data = F<void *>(mesh, kSmMesh);
+    void *level = data ? F<void *>(data, kMeshLevels + kPointer * lod) : nullptr;
+    void *vb = level ? F<void *>(level, kLevelVb) : nullptr;
+    if (!vb) return false;
+    const int ss = StrideOf(vb);
+    if (ss < 24) return false;
+    uint8_t *src = Locked(vb);
     if (!src) return false;
-    int ss = StrideOf(F<void *>(level, kLevelVb));
     src += size_t(F<uint32_t>(level, kLevelFirst)) * ss;
     g.rest.resize(size_t(g.verts) * 6);
     for (uint32_t i = 0; i < g.verts; i++) memcpy(&g.rest[i * 6], src + size_t(i) * ss, 24);
@@ -611,29 +675,47 @@ bool RestPose(void *mesh, GpuLod &g, int lod) {
 bool GpuUpdateLod(void *mesh, Vis &v, int lod) {
     GpuLod *g = GpuFor(mesh, v, lod);
     if (!g) return false;
-    void *rec = F<void *>(mesh, kSmLods + 4 * lod);
-    if (!F<void *>(rec, kLodCache) || !F<void *>(mesh, kSmBones)) return false;   // (LS3D's first call makes them)
+    // An earlier pose does not qualify this draw. Keep the CPU copy and
+    // lighting paths available on a cache miss, lock failure or exception.
+    const bool retry = !g->ready;
+    g->ready = false;
+    void *rec = F<void *>(mesh, kSmLods + kPointer * lod);
+    if (!rec || !F<void *>(rec, kLodCache) || !F<void *>(mesh, kSmBones)) return false;
+    const bool morph = F<uint32_t>(mesh, kVisualType) == kSingleMorph && (F<uint8_t>(mesh, kSmMorph) & 1);
+    if ((retry || morph || g->rest.empty()) && !RestPose(mesh, *g, lod)) return false;
+    Palette(*g);
+    // LS3D must still see the previous stamp if it has to run PoseLod.
     F<int>(rec, kLodLight) = -700;
     F<int>(rec, kLodLight2) = -600;
     F<uint32_t>(rec, kLodStamp) = F<uint32_t>(mesh, kSmStamp);
-    Palette(*g);
-    bool morph = F<uint32_t>(mesh, kVisualType) == kSingleMorph && (F<uint8_t>(mesh, kSmMorph) & 1);
-    if ((morph || g->rest.empty()) && !RestPose(mesh, *g, lod)) return false;
+    g->ready = true;
     return true;
+}
+
+void *MeshSource(void *mesh) {
+    for (int i = 0; mesh && i < 8 && (F<uint32_t>(mesh, kSmFlags) & kSmInstance); ++i)
+        mesh = F<void *>(mesh, kSmSource);
+    return mesh;
 }
 
 // The GPU's LOD of a drawn mesh (an instance's: its mesh's), null when it is not drawn by the GPU
 GpuLod *GpuOfLod(void *mesh, int lod) {
-    for (int i = 0; i < 8 && (F<uint32_t>(mesh, kSmFlags) & kSmInstance); i++) mesh = F<void *>(mesh, 0x08);
+    if (SceneCollecting()) return nullptr;
+    mesh = MeshSource(mesh);
     auto it = g_vis.find(mesh);
     if (it == g_vis.end() || lod < 0 || static_cast<size_t>(lod) >= it->second.gpu.size() || !it->second.gpu[lod]) return nullptr;
-    return it->second.gpu[lod]->ok ? it->second.gpu[lod].get() : nullptr;
+    return it->second.gpu[lod]->ready ? it->second.gpu[lod].get() : nullptr;
 }
 
 // LS3D's own functions called from the hooks, timed for the frame's record (ProfHotScope: no __try beside it)
 void LodGame(void *mesh, void *edx, int lod) {
+#ifdef MML_ENGINE_PORT
+    (void)edx;
+    oUpdateLod(mesh, lod);
+#else
     ProfHotScope t(kHotSkinLodGame);
     oUpdateLod(mesh, edx, lod);
+#endif
 }
 
 void UpdateLodHooked(void *mesh, void *edx, int lod) {
@@ -649,12 +731,16 @@ void UpdateLodHooked(void *mesh, void *edx, int lod) {
     }
     // (an instance's PoseLod calls its mesh's through the vtable: here again)
     if (!v) { LodGame(mesh, edx, lod); return; }
+#ifdef MML_ENGINE_PORT
+    const bool gpu = SkinGpuWanted() && !SceneCollecting();
+#else
     const bool gpu = GpuWanted() && g_gpuWhy.empty();
+#endif
     if (!gpu && !HasSkin(*v)) { LodGame(mesh, edx, lod); return; }
     double t0 = NowMs();
     bool done = false, onGpu = false;
     __try {
-        void *rec = lod >= 0 && lod < kMaxLods ? F<void *>(mesh, kSmLods + 4 * lod) : nullptr;
+        void *rec = lod >= 0 && lod < kMaxLods ? F<void *>(mesh, kSmLods + kPointer * lod) : nullptr;
         // (the first time LS3D binds the joints and makes the cache: its own PoseLod does it)
         if (rec && (!F<void *>(mesh, kSmBones) || !F<void *>(rec, kLodCache))) LodGame(mesh, edx, lod);
         if (gpu) done = onGpu = GpuUpdateLod(mesh, *v, lod);
@@ -672,29 +758,41 @@ void UpdateLodHooked(void *mesh, void *edx, int lod) {
     if (onGpu) g_gpuSkins++, g_gpuMs += NowMs() - t0;
     else g_ours++, g_ms += NowMs() - t0;
 }
+#ifdef MML_ENGINE_PORT
+void hkUpdateLod(void *mesh, int lod) { UpdateLodHooked(mesh, nullptr, lod); }
+#else
 void __fastcall hkUpdateLod(void *mesh, void *edx, int lod) {
     ProfHotScope t(kHotSkinLod);
     UpdateLodHooked(mesh, edx, lod);
 }
+#endif
 
 // The rigid vertices' positions into the drawn buffer: from the cache for a mesh whose skin moves them too; none for a
 // LOD the GPU draws (its drawn buffer is not drawn).
 void *VbPos0Game(void *mesh, void *edx, uint8_t *dest, int stride, int lod) {
+#ifdef MML_ENGINE_PORT
+    (void)edx;
+    oVbPos0(mesh, dest, stride, lod);
+    return nullptr;
+#else
     ProfHotScope t(kHotSkinCopyGame);
     return oVbPos0(mesh, edx, dest, stride, lod);
+#endif
 }
 void *VbPos0Hooked(void *mesh, void *edx, uint8_t *dest, int stride, int lod) {
-    bool gpu = false;
-    __try { gpu = !g_vis.empty() && GpuOfLod(mesh, lod); } __except (EXCEPTION_EXECUTE_HANDLER) { g_faults++; }
-    if (gpu) return nullptr;
+    if (GpuWanted()) {
+        bool gpu = false;
+        __try { gpu = !g_vis.empty() && GpuOfLod(mesh, lod); } __except (EXCEPTION_EXECUTE_HANDLER) { g_faults++; }
+        if (gpu) return nullptr;
+    }
     void *r = VbPos0Game(mesh, edx, dest, stride, lod);
+    if (g_defs.empty()) return r;
     __try {
-        void *m = mesh;
-        for (int i = 0; i < 8 && (F<uint32_t>(m, kSmFlags) & kSmInstance); i++) m = F<void *>(m, 0x08);
+        void *m = MeshSource(mesh);
         auto it = g_vis.find(m);
         if (it == g_vis.end() || !HasSkin(it->second) || lod < 0 || lod >= static_cast<int>(it->second.def->lods.size())) return r;
         const Lod &L = it->second.def->lods[lod];
-        void *rec = F<void *>(m, kSmLods + 4 * lod);
+        void *rec = F<void *>(m, kSmLods + kPointer * lod);
         void *skin = rec ? F<void *>(rec, kLodSkin) : nullptr;
         if (!skin || !F<void *>(rec, kLodCache)) return r;
         uint32_t rigid = F<uint32_t>(skin, kSkinRigid);
@@ -710,6 +808,11 @@ void *VbPos0Hooked(void *mesh, void *edx, uint8_t *dest, int stride, int lod) {
     }
     return r;
 }
+#ifdef MML_ENGINE_PORT
+void hkVbPos0(void *mesh, uint8_t *dest, int stride, int lod) {
+    VbPos0Hooked(mesh, nullptr, dest, stride, lod);
+}
+#else
 void *__fastcall hkVbPos0(void *mesh, void *edx, uint8_t *dest, int stride, int lod) {
     ProfHotScope t(kHotSkinCopy);
     return VbPos0Hooked(mesh, edx, dest, stride, lod);
@@ -719,7 +822,7 @@ void *__fastcall hkVbPos0(void *mesh, void *edx, uint8_t *dest, int stride, int 
 // GPU draws.
 VbPosFn oVbPos;
 bool GpuDrawsLod(void *mesh, int lod) {
-    __try { return !g_vis.empty() && GpuOfLod(mesh, lod); } __except (EXCEPTION_EXECUTE_HANDLER) { g_faults++; return false; }
+    __try { return GpuWanted() && !g_vis.empty() && GpuOfLod(mesh, lod); } __except (EXCEPTION_EXECUTE_HANDLER) { g_faults++; return false; }
 }
 void *__fastcall hkVbPos(void *mesh, void *edx, uint8_t *dest, int stride, int lod) {
     ProfHotScope t(kHotSkinCopy);
@@ -727,6 +830,7 @@ void *__fastcall hkVbPos(void *mesh, void *edx, uint8_t *dest, int stride, int l
     ProfHotScope g(kHotSkinCopyGame);
     return oVbPos(mesh, edx, dest, stride, lod);
 }
+#endif
 
 // LightVertices for a LOD the GPU draws: LS3D's own choice of the lights, run on one vertex of our own; what it chose
 // (its globals) becomes the vertex shader's constants. LS3D lights again only when the bones or the sector's lights
@@ -735,30 +839,39 @@ using LightFn = uint32_t(__fastcall *)(void *dest, int destStride, void *level, 
                                        void *invWorld, uint32_t mask, uint32_t changed, void *lodRec);
 LightFn oLighting;
 void CaptureLights(GpuLod &g) {
+#ifdef MML_ENGINE_PORT
+    const float *amb = native.lightAmbient;
+    const auto *slots = reinterpret_cast<const uint8_t *>(native.lightSlots);
+    const int count = std::clamp(*native.lightCount, 0, 8);
+#else
     const game::Ls3dBuild &l = game::Ls3d();
     const uintptr_t base = ModuleBase("LS3DF.dll");
     const float *amb = reinterpret_cast<const float *>(base + l.lightAmbient);
     int count = std::min(8, *reinterpret_cast<const int *>(base + l.lightCount));
+    const auto *slots = reinterpret_cast<const uint8_t *>(base + l.lightSlots);
+#endif
     float *c = g.light;
     memset(c, 0, sizeof g.light);
     c[0] = amb[0], c[1] = amb[1], c[2] = amb[2], c[3] = static_cast<float>(count);   // c120
     for (int i = 0; i < count; i++) {
-        const float *s = reinterpret_cast<const float *>(base + l.lightSlots + i * 0x50);
+        const float *s = reinterpret_cast<const float *>(slots + i * 0x50);
         uint8_t *light = *reinterpret_cast<uint8_t *const *>(s + 0x10);
         float *o = c + (124 - 120) * 4 + i * 16;
-        int type = light ? *reinterpret_cast<const uint8_t *>(light + 0x154) : 1;
+        int type = light ? *reinterpret_cast<const uint8_t *>(light + kLightType) : 1;
         o[0] = s[0], o[1] = s[1], o[2] = s[2], o[3] = static_cast<float>(type);
         o[4] = s[4], o[5] = s[5], o[6] = s[6], o[7] = s[0xC];
         o[8] = s[8], o[9] = s[9], o[10] = s[10], o[11] = s[0xD];
         o[12] = s[0xF];
-        if (light && type == 2) o[13] = *reinterpret_cast<float *>(light + 0x1A0), o[14] = *reinterpret_cast<float *>(light + 0x1B0),
-                                 o[15] = *reinterpret_cast<float *>(light + 0x1C0);
+        if (light && type == 2) o[13] = *reinterpret_cast<float *>(light + kLightCone), o[14] = *reinterpret_cast<float *>(light + kLightCone + 0x10),
+                                 o[15] = *reinterpret_cast<float *>(light + kLightCone + 0x20);
     }
     g.lit = true;
 }
 uint32_t LightingGame(void *dest, int destStride, void *level, void *posNorm, int stride, void *visual, void *invWorld,
                       uint32_t mask, uint32_t changed, void *lodRec) {
+#ifndef MML_ENGINE_PORT
     ProfHotScope t(kHotSkinLightGame);
+#endif
     return oLighting(dest, destStride, level, posNorm, stride, visual, invWorld, mask, changed, lodRec);
 }
 uint32_t LightingHooked(void *dest, int destStride, void *level, void *posNorm, int stride, void *visual, void *invWorld,
@@ -766,9 +879,9 @@ uint32_t LightingHooked(void *dest, int destStride, void *level, void *posNorm, 
     GpuLod *g = nullptr;
     int lod = -1;
     __try {
-        if (!g_vis.empty() && visual && lodRec)
+        if (GpuWanted() && !g_vis.empty() && visual && lodRec)
             for (int i = 0; i < kMaxLods && !g; i++)
-                if (F<void *>(visual, kSmLods + 4 * i) == lodRec) lod = i, g = GpuOfLod(visual, i);
+                if (F<void *>(visual, kSmLods + kPointer * i) == lodRec) lod = i, g = GpuOfLod(visual, i);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         g_faults++;
         g = nullptr;
@@ -793,9 +906,11 @@ uint32_t LightingHooked(void *dest, int destStride, void *level, void *posNorm, 
 }
 uint32_t __fastcall hkLighting(void *dest, int destStride, void *level, void *posNorm, int stride, void *visual, void *invWorld,
                                uint32_t mask, uint32_t changed, void *lodRec) {
+#ifndef MML_ENGINE_PORT
     ProfHotScope t(kHotSkinLight);
     ProfHotScope byClass(g_profVisual >= 0 ? kHotLighting + g_profVisual : kHotSkinLight);   // (the visual's class: prof.cpp)
     if (g_profVisual < 0) byClass.t0 = 0;   // (no class known: counted once, as skin.lighting)
+#endif
     return LightingHooked(dest, destStride, level, posNorm, stride, visual, invWorld, mask, changed, lodRec);
 }
 
@@ -803,6 +918,20 @@ bool g_hookTried, g_hooked;
 std::string g_hookWhy;
 bool EnsureHooks() {
     if (g_hookTried) return g_hooked;
+#ifdef MML_ENGINE_PORT
+    if (!native.pose || !native.rigid || !native.lighting || !native.jointMatrix ||
+        !native.lockVertices || !native.vertexPath || !native.lightSlots || !native.lightAmbient || !native.lightCount) {
+        g_hookWhy = "missing Hf1 single-mesh sites";
+        return false;
+    }
+    g_hookTried = true;
+    // The existing Hf1 copy hook also serves motion vectors.
+    struct { uintptr_t at; void *detour; void **orig; const char *name; } hooks[] = {
+        {reinterpret_cast<uintptr_t>(native.pose), reinterpret_cast<void *>(&hkUpdateLod), reinterpret_cast<void **>(&oUpdateLod), "PoseLod"},
+        {reinterpret_cast<uintptr_t>(native.rigid), reinterpret_cast<void *>(&hkVbPos0), reinterpret_cast<void **>(&oVbPos0), "CopyRigidPositions"},
+        {reinterpret_cast<uintptr_t>(native.lighting), reinterpret_cast<void *>(&hkLighting), reinterpret_cast<void **>(&oLighting), "LightVertices"},
+    };
+#else
     if (!game::g_ls3d) { g_hookWhy = "no game known"; return false; }
     g_hookTried = true;
     const game::Ls3dBuild &l = game::Ls3d();
@@ -817,6 +946,7 @@ bool EnsureHooks() {
         {base + l.smCopySkinned, reinterpret_cast<void *>(&hkVbPos), reinterpret_cast<void **>(&oVbPos), "CopySkinnedPositions"},
         {base + l.lightingProcess, reinterpret_cast<void *>(&hkLighting), reinterpret_cast<void **>(&oLighting), "LightVertices"},
     };
+#endif
     std::string err;
     for (auto &h : hooks) {
         if (HookAdd(nullptr, h.at, h.detour, h.orig, &err)) continue;
@@ -829,54 +959,7 @@ bool EnsureHooks() {
     return true;
 }
 
-// ---- LS3D's own skin of a model's mesh, as skin_set takes one: bone 0 the mesh's own space, then the .4ds's records
-struct Got {
-    ModelSkinLod rest;
-    std::string mesh;
-    int lods = 0;
-    std::vector<MmlSkinBone> bones;
-    std::vector<uint8_t> n;
-    std::vector<uint16_t> idx;
-    std::vector<float> w;
-};
-std::map<MmlMod *, Got> g_got;   // (each mod's last skin_get: its arrays live until the next)
-
-bool FromLs3d(const ModelSkinLod &l, Got *g, std::string *err) {
-    g->bones.clear();
-    MmlSkinBone root{};
-    root.joint = "";
-    memcpy(root.bind, kIdentity, sizeof root.bind);
-    g->bones.push_back(root);
-    for (const auto &b : l.bones) {
-        MmlSkinBone o{};
-        o.joint = b.joint.c_str();
-        memcpy(o.bind, b.bind, sizeof o.bind);
-        g->bones.push_back(o);
-    }
-    g->n.assign(l.vertices, 0);
-    g->idx.assign(size_t(l.vertices) * kMaxInfluences, 0);
-    g->w.assign(size_t(l.vertices) * kMaxInfluences, 0.0f);
-    uint32_t v = 0;
-    for (size_t b = 0; b < l.bones.size(); b++) {
-        for (uint32_t k = 0; k < l.bones[b].one && v < l.vertices; k++, v++) {
-            g->n[v] = 1, g->idx[v * kMaxInfluences] = static_cast<uint16_t>(b + 1), g->w[v * kMaxInfluences] = 1;
-        }
-        for (uint32_t k = 0; k < l.bones[b].blended && v < l.vertices; k++, v++) {
-            float w = k < l.bones[b].weights.size() ? l.bones[b].weights[k] : 1.0f;
-            g->idx[v * kMaxInfluences] = static_cast<uint16_t>(b + 1), g->w[v * kMaxInfluences] = w;
-            g->n[v] = 1;
-            if (w < 1.0f) {   // (the other bone, 1-based among the records: 0 the mesh's own space, our bone 0)
-                g->idx[v * kMaxInfluences + 1] = static_cast<uint16_t>(l.bones[b].other), g->w[v * kMaxInfluences + 1] = 1.0f - w;
-                g->n[v] = 2;
-            }
-        }
-    }
-    if (v + l.rigid != l.vertices) {
-        *err = "the .4ds's records cover " + std::to_string(v) + " and " + std::to_string(l.rigid) + " rigid of " + std::to_string(l.vertices) + " vertices";
-        return false;
-    }
-    return true;
-}
+// SkinGet and its owner-scoped arrays live with the shared .4ds reader in models.cpp.
 
 bool ToLod(const MmlSkinLod &in, Lod *out, std::string *err) {
     if (!in.vertices || !in.bones || !in.bone || !in.count || !in.index || !in.weight) { *err = "a LOD needs vertices, bones and the arrays"; return false; }
@@ -949,17 +1032,14 @@ IDirect3DVertexShader9 *g_vsSkin, *g_vsDepth, *g_vsMotion;
 IDirect3DPixelShader9 *g_psSkin;
 bool g_gpuChecked;
 
-// The mesh's attributes that do not move (uv, tangent, bones, weights: 72 bytes a vertex), shared by its instances
-struct Attrs { IDirect3DDevice9 *dev = nullptr; IDirect3DVertexBuffer9 *vb = nullptr; uint32_t verts = 0; unsigned frame = 0; };
-std::map<std::tuple<const void *, int, const void *>, Attrs> g_attrs;
 std::map<std::string, std::vector<ModelSkinLod>> g_rests;   // the .4ds's LODs (their triangles), by model|mesh
 constexpr UINT kRestStride = 24, kAttrStride = 72;
 
 void AtlasRelease();
 void ReleaseDevice() {
     SafeRelease(g_decl); SafeRelease(g_vsSkin); SafeRelease(g_vsDepth); SafeRelease(g_vsMotion); SafeRelease(g_psSkin);
-    for (auto &kv : g_attrs) SafeRelease(kv.second.vb);
-    g_attrs.clear();
+    // The logical LOD bindings survive a device reset. Recreate their buffers on demand.
+    for (auto &[key, a] : g_attrs) { SafeRelease(a.vb); a.dev = nullptr; }
     for (auto &kv : g_vis) for (auto &g : kv.second.gpu) if (g) { SafeRelease(g->restVb); g->dev = nullptr; }
     AtlasRelease();
     g_shDev = nullptr;
@@ -1012,13 +1092,16 @@ std::string CheckDevice(IDirect3DDevice9 *d) {
 // The attributes' buffer of a LOD: the uvs from the mesh's own vertices, the tangents from MikkTSpace, the bones.
 Attrs *AttrsFor(IDirect3DDevice9 *d, void *mesh, const Vis &v, GpuLod &g, int lod) {
     void *data = F<void *>(mesh, kSmMesh);
-    auto key = std::make_tuple(static_cast<const void *>(data), lod, static_cast<const void *>(g.own ? nullptr : g.L));
-    Attrs &a = g_attrs[key];
+    if (g.attrs == g_attrs.end()) {
+        g.attrs = g_attrs.try_emplace(std::make_tuple(data, lod, g.own ? 0u : v.gen)).first;
+        ++g.attrs->second.users;
+    }
+    Attrs &a = g.attrs->second;
     if (a.vb && a.dev == d && a.verts == g.verts) return &a;
     SafeRelease(a.vb);
     a.dev = d;
     a.verts = g.verts;
-    void *level = F<void *>(data, kMeshLevels + 4 * lod);
+    void *level = F<void *>(data, kMeshLevels + kPointer * lod);
     uint8_t *src = Locked(F<void *>(level, kLevelVb));
     if (!src || g.rest.size() < size_t(g.verts) * 6) return nullptr;
     int ss = StrideOf(F<void *>(level, kLevelVb));
@@ -1082,6 +1165,10 @@ Rows &RowsOf() { static Rows *r = new Rows; return *r; }
 int g_rows;
 
 GpuLod::~GpuLod() {
+    if (attrs != g_attrs.end() && !--attrs->second.users) {
+        SafeRelease(attrs->second.vb);
+        g_attrs.erase(attrs);
+    }
     SafeRelease(restVb);
     if (row >= 0) { Rows &r = RowsOf(); r.free.push_back(row); if (row < static_cast<int>(r.owner.size())) r.owner[row] = nullptr; }
 }
@@ -1213,25 +1300,23 @@ void SkinFrameBegin() {
 
 // What a draw of a mesh skinned on the GPU binds (geom.cpp's visual, its draw's BaseVertexIndex: its LOD).
 bool SkinGpuFor(void *dev9, const void *visual, int base, SkinGpuDraw *out) {
-    if (!SkinGpuWanted() || !visual || g_vis.empty()) return false;
+    if (!SkinGpuWanted() || !visual || SceneCollecting() || g_vis.empty()) return false;
     auto *d = static_cast<IDirect3DDevice9 *>(dev9);
     __try {
-        void *mesh = const_cast<void *>(visual);
-        for (int i = 0; i < 8 && (F<uint32_t>(mesh, kSmFlags) & kSmInstance); i++) mesh = F<void *>(mesh, 0x08);
+        void *mesh = MeshSource(const_cast<void *>(visual));
         auto it = g_vis.find(mesh);
         if (it == g_vis.end()) return false;
         Vis &v = it->second;
         int lod = -1;
         for (size_t i = 0; i < v.gpu.size() && lod < 0; i++) {
-            void *rec = F<void *>(mesh, kSmLods + 4 * static_cast<int>(i));
-            if (v.gpu[i] && v.gpu[i]->ok && rec && F<int>(rec, kLodDrawFirst) == base) lod = static_cast<int>(i);
+            void *rec = F<void *>(mesh, kSmLods + kPointer * static_cast<int>(i));
+            if (v.gpu[i] && v.gpu[i]->ready && rec && F<int>(rec, kLodDrawFirst) == base) lod = static_cast<int>(i);
         }
         if (lod < 0) return false;
         GpuLod &g = *v.gpu[lod];
         if (g.pal.empty() || g.rest.empty() || !MakeDevice(d) || !Upload(d, g)) return false;
         Attrs *a = AttrsFor(d, mesh, v, g, lod);
         if (!a) return false;
-        a->frame = g_frame;
         out->decl = g_decl;
         out->rest = g.restVb;
         out->attrs = a->vb;
@@ -1242,10 +1327,10 @@ bool SkinGpuFor(void *dev9, const void *visual, int base, SkinGpuDraw *out) {
         memcpy(out->c, g.light, sizeof g.light);
         // c121: the vertices' alpha (LightVertices's: the first material's opacity times the fading), the
         // environment map's mode, the palette's width
-        void *level = F<void *>(F<void *>(mesh, kSmMesh), kMeshLevels + 4 * lod);
+        void *level = F<void *>(F<void *>(mesh, kSmMesh), kMeshLevels + kPointer * lod);
         void *group = F<void *>(level, kLevelGroups);
-        void *mat = group ? F<void *>(group, 4) : nullptr;
-        float alpha = F<float>(mesh, 0x218) * F<float>(mesh, 0x214) * (mat ? F<float>(mat, 0x38) : 1.0f);
+        void *mat = group ? F<void *>(group, kGroupMaterial) : nullptr;
+        float alpha = F<float>(mesh, kAlpha + 4) * F<float>(mesh, kAlpha) * (mat ? F<float>(mat, kOpacity) : 1.0f);
         alpha = static_cast<float>(static_cast<int>(alpha * 255.0f + 0.5f) & 0xFF) / 255.0f;
         float width = static_cast<float>(g_atlas[0].w);
         float *c = out->c;
@@ -1260,7 +1345,7 @@ bool SkinGpuFor(void *dev9, const void *visual, int base, SkinGpuDraw *out) {
 }
 
 bool SkinGpuDrawsLod(void *mesh, int lod) {
-    if (g_vis.empty()) return false;
+    if (g_vis.empty() || !SkinGpuWanted() || SceneCollecting()) return false;
     __try { return GpuOfLod(mesh, lod) != nullptr; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
@@ -1333,7 +1418,7 @@ void SkinGpuChanged() {
     for (auto &kv : g_vis) {
         __try {
             for (int lod = 0; lod < kMaxLods; lod++) {
-                void *rec = F<void *>(kv.first, kSmLods + 4 * lod);
+                void *rec = F<void *>(kv.first, kSmLods + kPointer * lod);
                 if (!rec) continue;
                 F<uint32_t>(rec, kLodStamp) = 0xFFFFFFFFu;
                 F<int>(rec, kLodLight) = -700;
@@ -1345,23 +1430,17 @@ void SkinGpuChanged() {
     }
 }
 
-namespace {
-} // namespace
-
 void SkinBeforeReset() { ReleaseDevice(); }
 
 void SkinMissionClose() {
-    g_vis.clear();
-    for (auto &kv : g_attrs) SafeRelease(kv.second.vb);
-    g_attrs.clear();
+    g_vis.clear();  // the last instance of each LOD releases its shared attributes
     g_rests.clear();
 }
 
 void SkinModGone(MmlMod *mod) {
     if (mod) DropDefs([&](const Def &d) { return d.mod == mod; });
     if (std::find(g_gpuAsks.begin(), g_gpuAsks.end(), mod) != g_gpuAsks.end()) SkinGpuAsk(mod, false);
-    auto it = g_got.find(mod);
-    if (it != g_got.end()) g_got.erase(it);
+
 }
 
 int SkinSet(MmlMod *mod, const char *model, const char *mesh, const MmlSkinLod *lods, int count, std::string *err) {
@@ -1380,35 +1459,39 @@ int SkinSet(MmlMod *mod, const char *model, const char *mesh, const MmlSkinLod *
     return 1;
 }
 
-int SkinGet(MmlMod *mod, const char *model, const char *mesh, int lod, MmlSkinMesh *out, std::string *err) {
-    if (!out || !model) { *err = "no model or no out"; return 0; }
-    std::vector<ModelSkinLod> lods;
-    std::string name;
-    if (!ModelSkin(ModelKey(model).c_str(), mesh ? mesh : "", &lods, &name, err)) return 0;
-    if (lod < 0 || lod >= static_cast<int>(lods.size())) { *err = "no LOD " + std::to_string(lod); return 0; }
-    Got &g = g_got[mod];
-    g.rest = std::move(lods[lod]);
-    g.mesh = name;
-    g.lods = static_cast<int>(lods.size());
-    if (!FromLs3d(g.rest, &g, err)) return 0;
-    memset(out, 0, sizeof *out);
-    strncpy_s(out->mesh, g.mesh.c_str(), _TRUNCATE);
-    out->lods = g.lods;
-    out->skin = MmlSkinLod{g.rest.vertices, static_cast<uint32_t>(g.bones.size()), g.bones.data(), g.n.data(), g.idx.data(), g.w.data()};
-    out->rigid = g.rest.rigid;
-    out->pos = g.rest.pos.data();
-    out->normal = g.rest.nrm.data();
-    out->uv = g.rest.uv.data();
-    out->index = g.rest.idx.data();
-    out->triangles = static_cast<int>(g.rest.idx.size() / 3);
-    return 1;
-}
+
 
 // (game_hooks.cpp, at the game's start once the builds are known) hooked only when a skin is there to use: a file is
 // looked for at a mesh's first skinning, so the hook goes in at once
+#ifdef MML_ENGINE_PORT
+void EngineSkinBind(const EngineSkinSites &sites) { native = sites; }
+bool EngineSkinReady() { return g_hooked && EngineLifetimeReady() && EngineGroupsReady(); }
+void EngineSkinFrameGone(void *object) {
+    // Stamp invalidation must never walk a visual left over from an
+    // earlier spawn, even if the allocator has already reused its address.
+    if (!g_vis.empty()) g_vis.erase(object);
+}
+void EngineSkinSource(void *visual) {
+    if (!SkinGpuWanted() || !visual) return;
+    visual = MeshSource(visual);
+    if (!visual) return;
+    auto it = g_vis.find(visual);
+    if (it == g_vis.end()) return;
+    // Collection reads CPU vertices. Force the native cache to be
+    // regenerated for the query and the GPU palette on the next draw.
+    for (int i = 0; i < static_cast<int>(it->second.gpu.size()); ++i) {
+        if (void *rec = F<void *>(visual, kSmLods + kPointer * i)) {
+            F<uint32_t>(rec, kLodStamp) = 0xffffffffu;
+            F<int>(rec, kLodLight) = -700;
+        }
+    }
+}
+void SkinStart() { if (!EnsureHooks()) HWARN("skin: %s", g_hookWhy.c_str()); }
+#else
 void SkinStart() {
     if (game::g_ls3d) EnsureHooks();
 }
+#endif
 
 bool SkinMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok) {
     if (method.rfind("skin.", 0) != 0) return false;
@@ -1422,8 +1505,8 @@ bool SkinMethod(const std::string &method, const std::string &paramsJson, std::s
             json vis = json::array();
             for (auto &kv : g_vis) {
                 if (!kv.second.def && p.value("all", false) == false) continue;
-                char a[16];
-                snprintf(a, sizeof a, "0x%08X", static_cast<unsigned>(reinterpret_cast<uintptr_t>(kv.first)));
+                char a[2 * sizeof(void *) + 3];
+                snprintf(a, sizeof a, "0x%0*llX", int(2 * sizeof(void *)), static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(kv.first)));
                 json j = {{"mesh", a}, {"model", kv.second.model}, {"name", kv.second.name}, {"skin", kv.second.def ? kv.second.def->source : "LS3D's"},
                           {"skinned", kv.second.skinned}};
                 if (!kv.second.error.empty()) j["error"] = kv.second.error;
@@ -1444,8 +1527,8 @@ bool SkinMethod(const std::string &method, const std::string &paramsJson, std::s
             std::map<std::string, unsigned> whyNot;
             for (auto &kv : g_vis)
                 for (auto &g : kv.second.gpu)
-                    if (g && g->ok) onGpu++;
-                    else if (g) offGpu++, whyNot[g->why]++;
+                    if (g && g->ready) onGpu++;
+                    else if (g) offGpu++, whyNot[g->compatible ? "pose unavailable" : g->why]++;
             // the palettes drawn now and before differ by this much at most (a moving person's limbs: not 0)
             float most = 0;
             if (g_atlas[1].data.size() == g_atlas[0].data.size())
@@ -1515,15 +1598,15 @@ bool SkinMethod(const std::string &method, const std::string &paramsJson, std::s
             auto it = g_vis.find(mesh);
             if (it == g_vis.end() || !it->second.def) { *reply = "skin.check: mesh: a mesh skin.state lists with a skin"; return true; }
             Vis &v = it->second;
-            void *rec = lod >= 0 && lod < kMaxLods ? F<void *>(mesh, kSmLods + 4 * lod) : nullptr;
+            void *rec = lod >= 0 && lod < kMaxLods ? F<void *>(mesh, kSmLods + kPointer * lod) : nullptr;
             if (!rec || !F<void *>(rec, kLodCache)) { *reply = "skin.check: that LOD has no cache yet (draw it first)"; return true; }
-            uint32_t verts = F<uint32_t>(F<void *>(F<void *>(mesh, kSmMesh), kMeshLevels + 4 * lod), kLevelVerts);
+            uint32_t verts = F<uint32_t>(F<void *>(F<void *>(mesh, kSmMesh), kMeshLevels + kPointer * lod), kLevelVerts);
             uint8_t *cache = Locked(F<void *>(rec, kLodCache));
             int cs = StrideOf(F<void *>(rec, kLodCache));
             cache += size_t(F<uint32_t>(rec, kLodCacheFirst)) * cs;
             std::vector<float> theirs(size_t(verts) * 6);
             double t0 = NowMs();
-            oUpdateLod(mesh, nullptr, lod);
+            LodGame(mesh, nullptr, lod);
             double tLs3d = NowMs() - t0;
             for (uint32_t i = 0; i < verts; i++) memcpy(&theirs[i * 6], cache + size_t(i) * cs, 24);
             t0 = NowMs();

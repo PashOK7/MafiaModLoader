@@ -157,7 +157,7 @@ impl Module {
     pub fn bounded(bounds: &[(u32, u32)], addr: u32) -> Option<u32> {
         let i = bounds.partition_point(|b| b.0 <= addr);
         let (s, n) = *bounds.get(i.checked_sub(1)?)?;
-        (addr < s + n.max(1)).then_some(s)
+        (addr - s < n.max(1)).then_some(s)
     }
     /// The function holding an address of this module's image (its decompile's base).
     pub fn containing(&self, addr: u32) -> Option<&Func> {
@@ -222,12 +222,22 @@ fn search_notes(q: &str, limit: usize) -> Vec<String> {
     out
 }
 
-pub fn search(query: &str, module: Option<&str>, limit: usize) -> Result<Value, String> {
+pub fn search(query: &str, module: Option<&str>, limit: usize, source_text: bool) -> Result<Value, String> {
     let q = query.to_lowercase();
     let notes = search_notes(&q, limit);
     let functions = search_functions(&q, module, limit)?;
     let functions_10 = search_10(&q, module, limit)?;
-    Ok(json!({ "notes": notes, "functions": functions, "functions_10": functions_10 }))
+    let mut out = json!({ "notes": notes, "functions": functions, "functions_10": functions_10 });
+    match crate::mafia_re::get() {
+        Ok(Some(index)) => {
+            out["mafia_re"] = index.search(&q, module, limit);
+            if source_text { out["mafia_re"]["text"] = index.text(&q, limit); }
+        }
+        Ok(None) if source_text => out["mafia_re_unavailable"] = json!("run python tools/kb_mafia_re.py"),
+        Err(e) => out["mafia_re_unavailable"] = json!(e),
+        _ => {}
+    }
+    Ok(out)
 }
 
 /// 1.0's own names (st0rm94's at his addresses, ours from the 1.0 Ghidra project) matching a name, a note or an
@@ -293,37 +303,70 @@ fn source_lines(file: &'static str) -> Result<std::sync::Arc<Vec<String>>, Strin
     Ok(lines)
 }
 
-/// A function by address ("5409D0", "0x5409D0", "game+0x1409D0"), or by name ("C_mission::Open"): its facts, callers,
-/// callees, and its decompiled code from the reverse folder.
-pub fn function(key: &str, with_code: bool, max_lines: usize) -> Result<Value, String> {
+fn lookup_address(key: &str) -> Result<Option<u32>, String> {
+    let k = key.to_ascii_lowercase();
+    for (prefix, base) in [("game+", 0x400000u32), ("exe+", 0x400000), ("ls3d+", 0x10000000), ("ls3df+", 0x10000000)] {
+        if let Some(rest) = k.strip_prefix(prefix) {
+            return hex(rest).and_then(|off| base.checked_add(off)).map(Some).ok_or("invalid module offset".into());
+        }
+    }
+    Ok(hex(&k))
+}
+
+/// Resolve each build in its own address space. The reverse folder and call graph
+/// describe 1.2 only. Do not attribute their data to a function in 1.0.
+pub fn function(key: &str, build: &str, with_code: bool, max_lines: usize) -> Result<Value, String> {
     let kb = get()?;
     let k = key.trim();
-    let mut found: Option<(&Module, &Func)> = None;
-    let addr = if let Some(rest) = k.strip_prefix("game+").or_else(|| k.strip_prefix("exe+")) {
-        hex(rest).map(|o| 0x400000 + o)
-    } else if let Some(rest) = k.strip_prefix("ls3d+") {
-        hex(rest).map(|o| 0x10000000 + o)
-    } else {
-        hex(k)
-    };
+    if !matches!(build, "1.2" | "1.0") || k.is_empty() {
+        return Err("use a nonempty key and build 1.2 or 1.0".into());
+    }
+    let indexed = crate::mafia_re::get();
+    let index = indexed.as_ref().ok().and_then(|i| i.as_deref());
+    let older = build == "1.0";
+    let mut addr = lookup_address(k)?;
+    if addr.is_none() {
+        for m in &kb.modules {
+            if !older {
+                addr = m.funcs.iter().find(|f| f.name.eq_ignore_ascii_case(k)).map(|f| f.addr);
+            }
+            let names = if older { &m.names10 } else { &m.names };
+            addr = addr.or_else(|| names.iter().find(|n| n.name.eq_ignore_ascii_case(k)).map(|n| n.addr));
+            if addr.is_some() { break; }
+        }
+        if addr.is_none() && let Some(idx) = index {
+            addr = idx.named(build, k)?.and_then(|(_, r)| r.address(build));
+        }
+    }
     if let Some(a) = addr {
         for m in &kb.modules {
-            if let Some(f) = m.at(a).or_else(|| m.containing(a)) { found = Some((m, f)); break; }
+            let bounds = if older { &m.bounds10 } else { &m.bounds };
+            let exact = index.and_then(|i| i.at(m.name, build, a)).is_some() || (!older && m.at(a).is_some());
+            let start = if exact { a }
+                        else if let Some(s) = Module::bounded(bounds, a) { s }
+                        else if !older && bounds.is_empty() && let Some(f) = m.containing(a) { f.addr }
+                        else { continue };
+            let mut out = if older {
+                let n = m.names10.iter().find(|n| n.addr == start).map(|n| n.name.as_str());
+                json!({"address": format!("{start:08X}"), "name": n, "module": m.name})
+            } else if let Some(f) = m.at(start) {
+                facts(m, f, with_code, max_lines)
+            } else {
+                json!({"address": format!("{start:08X}"), "module": m.name})
+            };
+            out["build"] = json!(build);
+            if let Some(idx) = index && let Some(entry) = idx.at(m.name, build, start) {
+                out["mafia_re"] = idx.describe(m.name, entry, build, with_code, max_lines);
+            } else if let Err(e) = &indexed {
+                out["mafia_re_unavailable"] = json!(e);
+            }
+            return Ok(out);
         }
     }
-    if found.is_none() {
-        'outer: for m in &kb.modules {
-            for f in &m.funcs {
-                if f.name.eq_ignore_ascii_case(k) { found = Some((m, f)); break 'outer; }
-            }
-            for n in &m.names {
-                if n.name.eq_ignore_ascii_case(k) {
-                    if let Some(f) = m.at(n.addr).or_else(|| m.containing(n.addr)) { found = Some((m, f)); break 'outer; }
-                }
-            }
-        }
-    }
-    let (m, f) = found.ok_or_else(|| format!("no function '{k}' in the knowledge base (kb_search)"))?;
+    Err(format!("no function '{k}' in the {build} knowledge base (kb_search)"))
+}
+
+fn facts(m: &Module, f: &Func, with_code: bool, max_lines: usize) -> Value {
     let mut v = func_json(m, f);
     let end = m.funcs.iter().find(|g| g.addr > f.addr).map_or(u32::MAX, |g| g.addr);
     let ours: Vec<Value> = m.names.iter().filter(|n| n.addr >= f.addr && n.addr < end).map(|n| name_json(m, n)).collect();
@@ -334,6 +377,10 @@ pub fn function(key: &str, with_code: bool, max_lines: usize) -> Result<Value, S
         match source_lines(m.source) {
             Ok(lines) => {
                 let (a, b) = (f.src.0.saturating_sub(1), f.src.1.min(lines.len()));
+                if a > b {
+                    v["code_unavailable"] = json!("reverse source shorter than the indexed range");
+                    return v;
+                }
                 let take = (b - a).min(max_lines);
                 let mut code = lines[a..a + take].join("\n");
                 if take < b - a { code += &format!("\n... ({} more lines)", b - a - take); }
@@ -342,7 +389,7 @@ pub fn function(key: &str, with_code: bool, max_lines: usize) -> Result<Value, S
             Err(e) => v["code_unavailable"] = json!(e),
         }
     }
-    Ok(v)
+    v
 }
 
 /// A name for an address of the running build's image. The knowledge base is 1.2's: in 1.0 an address takes the 1.0 name
@@ -351,7 +398,9 @@ pub fn function(key: &str, with_code: bool, max_lines: usize) -> Result<Value, S
 /// name on a 1.0 address would be a wrong name).
 fn name_for(kb: &Kb, module: &str, addr: u32) -> Option<String> {
     let m = kb.modules.iter().find(|m| m.name == module)?;
-    if crate::game::current_build() != "1.0" {
+    let build = crate::game::current_build();
+    if build.starts_with("mafia-re-") { return None; }
+    if build != "1.0" {
         return m.containing(addr).and_then(|f| m.best_name(f).map(|n| format!(" ({}+0x{:X})", n, addr - f.addr)));
     }
     name_10(m, &m.twins10, addr)
@@ -418,8 +467,10 @@ pub fn annotate_tap(text: &str) -> String {
 pub fn function_start(module: &str, off: u32) -> Option<u32> {
     let kb = get().ok()?;
     let m = kb.modules.iter().find(|m| m.name == module)?;
-    let addr = m.base + off;
-    let start = if crate::game::current_build() != "1.0" {
+    let addr = m.base.checked_add(off)?;
+    let build = crate::game::current_build();
+    if build.starts_with("mafia-re-") { return None; }
+    let start = if build != "1.0" {
         if m.bounds.is_empty() { m.containing(addr)?.addr } else { Module::bounded(&m.bounds, addr)? }
     } else if !m.bounds10.is_empty() {
         Module::bounded(&m.bounds10, addr)?
@@ -467,9 +518,9 @@ pub fn annotate(text: &str) -> String {
         let after = &text[c.get(0).map_or(0, |m| m.end())..];
         if after.starts_with(" (") && after[2..].split(')').next().is_some_and(|n| n.contains("+0x")) { return c[0].to_string(); }
         let module = c[1].to_lowercase();
-        let off = u32::from_str_radix(&c[2], 16).unwrap_or(0);
+        let Ok(off) = u32::from_str_radix(&c[2], 16) else { return c[0].to_string() };
         let base = kb.modules.iter().find(|m| m.name == module).map(|m| m.base).unwrap_or(0);
-        format!("{}{}", &c[0], name_for(kb, &module, base + off).unwrap_or_default())
+        format!("{}{}", &c[0], base.checked_add(off).and_then(|at| name_for(kb, &module, at)).unwrap_or_default())
     })
     .into_owned()
 }

@@ -5,7 +5,9 @@
   "type": "native",
   "entry": "engine_note.dll",
   "enabled": false,
-  "builds": ["1.2", "1.0"],
+  "builds": ["1.2", "1.0", "mafia-re-x86", "mafia-re-x64"],
+  "requires_sdk": ["human_player", "human_motion_state", "actor_frame", "car_drive_state", "sound_play", "sound_set", "sound_stop", "sound_state", "music_play", "music_stop", "music_game", "hotkey", "config_string", "config_number", "command", "reply_append", "reply_error", "subscribe"],
+  "requires_events": ["MISSION_TICK", "MISSION_CLOSE", "CONFIG_CHANGED"],
   "load_order": 100,
   "depends": []
 }

@@ -77,6 +77,9 @@ using json = nlohmann::json;
 
 namespace host {
 namespace {
+// Native surface readback is independent of LS3D face group callbacks.
+// Only enable passes that have an actual geometry or view source.
+constexpr bool kObjectMotion = true, kShadowSource = true;
 
 template <class T> void SafeRelease(T *&p) { if (p) { p->Release(); p = nullptr; } }
 
@@ -238,7 +241,7 @@ struct ViewTargets {
     unsigned passRuns = 0, passFails = 0;      // times the passes ran over it, failed
     unsigned generation = 0;       // the device they were made on
     MmlGfxView info{};
-    bool depthDone = false;
+    bool depthDone = false, retired = false;
     float show[4] = {};            // view.show: where it is copied onto the frame (800x600 units; w 0: not shown)
 };
 std::vector<std::unique_ptr<ViewTargets>> g_views;
@@ -458,8 +461,27 @@ HRESULT STDMETHODCALLTYPE hkSetDepthStencil(IDirect3DDevice9 *d, IDirect3DSurfac
     return oSetDepthStencil(d, s);
 }
 
+#ifdef MML_ENGINE_PORT
+// LS3D emits cached fog states from several inlined sites in Hf1. Keep
+// its last requested value so the next native draw never sees a stale
+// disable after the world pass, even when the game skips its setter.
+bool fogOverridden;
+DWORD gameFogEnable;
+uint64_t fogRequests;
+#endif
+
 HRESULT STDMETHODCALLTYPE hkSetRenderState(IDirect3DDevice9 *d, D3DRENDERSTATETYPE s, DWORD v) {
+#ifdef MML_ENGINE_PORT
+    const bool nativeFog = fogOverridden && d == g_dev9 && !g_quiet && s == D3DRS_FOGENABLE;
+    HRESULT hr = oSetRenderState(d, s, nativeFog ? FALSE : v);
+    if (nativeFog && SUCCEEDED(hr)) {
+        gameFogEnable = v;
+        if (v) ++fogRequests;
+        v = FALSE;
+    }
+#else
     HRESULT hr = oSetRenderState(d, s, v);
+#endif
     if (g_quiet || FAILED(hr)) return hr;
     switch (s) {
     case D3DRS_FOGENABLE: g_fogNow.on = v; break;
@@ -620,9 +642,7 @@ void ReadStateNow(IDirect3DDevice9 *d) {   // the state as the game set it befor
 }
 
 void HookState(IDirect3DDevice9 *d) {
-    if (g_stateHooked || !d) return;
-    void **vt = *reinterpret_cast<void ***>(d);
-    struct { int slot; void *hook; void **orig; } hooks[] = {
+    static struct { int slot; void *hook; void **orig; uintptr_t address = 0; } hooks[] = {
         {kVtSetRenderState, reinterpret_cast<void *>(&hkSetRenderState), reinterpret_cast<void **>(&oSetRenderState)},
         {kVtSetDepthStencil, reinterpret_cast<void *>(&hkSetDepthStencil), reinterpret_cast<void **>(&oSetDepthStencil)},
         {kVtSetRenderTarget, reinterpret_cast<void *>(&hkSetRenderTarget), reinterpret_cast<void **>(&oSetRenderTarget)},
@@ -636,11 +656,23 @@ void HookState(IDirect3DDevice9 *d) {
         {kVtDrawPrimitiveUP, reinterpret_cast<void *>(&hkDrawPrimitiveUP), reinterpret_cast<void **>(&oDrawPrimitiveUP)},
         {kVtDrawIndexedPrimitiveUP, reinterpret_cast<void *>(&hkDrawIndexedPrimitiveUP), reinterpret_cast<void **>(&oDrawIndexedPrimitiveUP)},
     };
+    auto detach = [] {
+        for (auto &h : hooks) {
+            if (h.address) HookRemoveLink(nullptr, h.address, h.hook);
+            h.address = 0;
+            *h.orig = nullptr;
+        }
+        g_stateHooked = false;
+    };
+    if (!d) { detach(); return; }
+    if (g_stateHooked) return;
+    void **vt = *reinterpret_cast<void ***>(d);
     ReadStateNow(d);
     std::string err;
     for (auto &h : hooks) {
-        if (HookAdd(nullptr, reinterpret_cast<uintptr_t>(vt[h.slot]), h.hook, h.orig, &err)) continue;
-        for (auto &u : hooks) if (*u.orig) HookRemoveLink(nullptr, reinterpret_cast<uintptr_t>(vt[u.slot]), u.hook);
+        const auto address = reinterpret_cast<uintptr_t>(vt[h.slot]);
+        if (HookAdd(nullptr, address, h.hook, h.orig, &err)) { h.address = address; continue; }
+        detach();
         HWARN("gfx: the device's state calls not followed (%s): passes get no fog and a default sun", err.c_str());
         return;
     }
@@ -797,7 +829,7 @@ void ReleaseAll() {
     g_sideFences.clear();
     SafeRelease(g_vsQuad); SafeRelease(g_psDepth); SafeRelease(g_psComposite);
     SafeRelease(g_decl); SafeRelease(g_quad); SafeRelease(g_event9); SafeRelease(g_block); SafeRelease(g_psMotionAll);
-    MotionDeviceGone();
+    if constexpr (kObjectMotion) MotionDeviceGone();
     SafeRelease(g_frameCB); SafeRelease(g_point); SafeRelease(g_linear); SafeRelease(g_vsFull); SafeRelease(g_over);
     SafeRelease(g_event11);
     SafeRelease(g_psStretch); SafeRelease(g_psUpDepth); SafeRelease(g_psUpMotion); SafeRelease(g_psPreComposite);
@@ -963,6 +995,13 @@ bool Acquire(void *d3d8) {
     if (g_d3d8 && g_d3d8 != d3d8) { HLOG("gfx: the game's device changed: made anew"); ReleaseAll(); g_failed = false; }
     if (g_failed || !d3d8) return false;
     g_d3d8 = d3d8;
+#ifdef MML_ENGINE_PORT
+    // DXVK's D3D8 device does not advertise the D3D9 COM interface.
+    // The creation callback supplies its exact device for this lifetime.
+    g_dev9 = static_cast<IDirect3DDevice9 *>(RenderDevice(9));
+    if (!g_dev9) return Fail("the engine did not provide a matching Direct3D 9 device");
+    g_dev9->AddRef();
+#else
     auto qi = (*reinterpret_cast<HRESULT(__stdcall ***)(void *, REFIID, void **)>(d3d8))[0];
     // Direct3D 9Ex shares textures by handle (dxwrapper with D3d8to9 and D3d9to9Ex); DXVK's Direct3D 9 shares through
     // Vulkan whether it was made extended or not (Ultimate ASI Loader's d3d8to9, Mafia Fusion Fix's, makes a plain one)
@@ -974,6 +1013,7 @@ bool Acquire(void *d3d8) {
         return Fail("the game's device is neither Direct3D 9Ex underneath (dxwrapper with D3d8to9 and D3d9to9Ex) nor DXVK's "
                     "Direct3D 9 (a d3d8to9 over DXVK's d3d9.dll)");
     }
+#endif
     std::string why;
     if (gfxvk::Start(g_dev9, &why)) HLOG("gfx: Direct3D 9 is DXVK's (Vulkan): the shared textures are copied on its queue");
     else if (!why.empty()) return Fail(why);
@@ -1324,69 +1364,75 @@ void CallPass(void *p) {
 // stage 1 has waited for Direct3D 9), opened again when shadows.cpp made a new one or the device is new; its matrix
 // and size into the constants. Null: none this frame.
 ID3D11ShaderResourceView *SunShadow(MmlGfxConstants &k, bool frame, bool &copyOk) {
-    void *h = nullptr;
-    unsigned made = 0;
-    bool dxvk = gfxvk::On();
-    if (!ShadowsShared(&h, &made, k.sun_shadow_view_proj, k.sun_shadow_info) || (!h && !dxvk)) {
+    if constexpr (!kShadowSource) {
         memset(k.sun_shadow_view_proj, 0, sizeof k.sun_shadow_view_proj);
         memset(k.sun_shadow_info, 0, sizeof k.sun_shadow_info);
         return nullptr;
-    }
-    if (dxvk) {   // DXVK: the map's Direct3D 11 half, made with the map, copied once a frame (the map is redrawn each)
-        IDirect3DBaseTexture9 *base = ShadowsTexture();
-        if (base && base == g_sunAlias9 && g_sunAliasSRV) {
-            std::string why;
-            copyOk = gfxvk::To11(&g_sunAlias, 1, &why);
-            if (!copyOk) {
-                g_sunError = g_frameError = "the sun's shared shadow image: " + why;
-                return nullptr;
-            }
-            g_sunError.clear();
-            return g_sunAliasSRV;
+    } else {
+        void *h = nullptr;
+        unsigned made = 0;
+        bool dxvk = gfxvk::On();
+        if (!ShadowsShared(&h, &made, k.sun_shadow_view_proj, k.sun_shadow_info) || (!h && !dxvk)) {
+            memset(k.sun_shadow_view_proj, 0, sizeof k.sun_shadow_view_proj);
+            memset(k.sun_shadow_info, 0, sizeof k.sun_shadow_info);
+            return nullptr;
         }
-        IDirect3DTexture9 *map = nullptr;
-        if (!base || FAILED(base->QueryInterface(__uuidof(IDirect3DTexture9), reinterpret_cast<void **>(&map))) || !map) return nullptr;
-        if (!g_sunSRV || map != g_sunHandle || made != g_sunMade || g_sunGen != g_generation) {
-            gfxvk::Free(g_sunLink);
+        if (dxvk) {   // DXVK: the map's Direct3D 11 half, made with the map, copied once a frame (the map is redrawn each)
+            IDirect3DBaseTexture9 *base = ShadowsTexture();
+            if (base && base == g_sunAlias9 && g_sunAliasSRV) {
+                std::string why;
+                copyOk = gfxvk::To11(&g_sunAlias, 1, &why);
+                if (!copyOk) {
+                    g_sunError = g_frameError = "the sun's shared shadow image: " + why;
+                    return nullptr;
+                }
+                g_sunError.clear();
+                return g_sunAliasSRV;
+            }
+            IDirect3DTexture9 *map = nullptr;
+            if (!base || FAILED(base->QueryInterface(__uuidof(IDirect3DTexture9), reinterpret_cast<void **>(&map))) || !map) return nullptr;
+            if (!g_sunSRV || map != g_sunHandle || made != g_sunMade || g_sunGen != g_generation) {
+                gfxvk::Free(g_sunLink);
+                SafeRelease(g_sunSRV);
+                SafeRelease(g_sun11);
+                g_sunHandle = map;
+                g_sunMade = made;
+                g_sunGen = g_generation;
+                std::string why;
+                g_sunLink = gfxvk::Make(map, g_dev11, &g_sun11, &why);
+                HRESULT hr = g_sunLink ? g_dev11->CreateShaderResourceView(g_sun11, nullptr, &g_sunSRV) : E_FAIL;
+                g_sunError = !g_sunLink ? "the sun's shadow map through Vulkan: " + why :
+                             FAILED(hr) ? Fmt("the sun's shadow map's view (0x%08X)", static_cast<unsigned>(hr)) : "";
+                if (!g_sunError.empty()) { gfxvk::Free(g_sunLink); SafeRelease(g_sunSRV); SafeRelease(g_sun11); }
+            }
+            map->Release();
+            std::string why;
+            if (g_sunSRV && frame) {
+                copyOk = gfxvk::To11(&g_sunLink, 1, &why);
+                if (!copyOk) {
+                    g_sunError = g_frameError = "the sun's shadow map's copy: " + why;
+                    g_frameLate = gfxvk::Busy();
+                    return nullptr;
+                }
+                g_sunError.clear();
+            }
+            if (!g_sunSRV) k.sun_shadow_info[0] = 0;
+            return g_sunSRV;
+        }
+        if (!g_sunSRV || h != g_sunHandle || made != g_sunMade || g_sunGen != g_generation) {
             SafeRelease(g_sunSRV);
             SafeRelease(g_sun11);
-            g_sunHandle = map;
+            g_sunHandle = h;
             g_sunMade = made;
             g_sunGen = g_generation;
-            std::string why;
-            g_sunLink = gfxvk::Make(map, g_dev11, &g_sun11, &why);
-            HRESULT hr = g_sunLink ? g_dev11->CreateShaderResourceView(g_sun11, nullptr, &g_sunSRV) : E_FAIL;
-            g_sunError = !g_sunLink ? "the sun's shadow map through Vulkan: " + why :
-                         FAILED(hr) ? Fmt("the sun's shadow map's view (0x%08X)", static_cast<unsigned>(hr)) : "";
-            if (!g_sunError.empty()) { gfxvk::Free(g_sunLink); SafeRelease(g_sunSRV); SafeRelease(g_sun11); }
-        }
-        map->Release();
-        std::string why;
-        if (g_sunSRV && frame) {
-            copyOk = gfxvk::To11(&g_sunLink, 1, &why);
-            if (!copyOk) {
-                g_sunError = g_frameError = "the sun's shadow map's copy: " + why;
-                g_frameLate = gfxvk::Busy();
-                return nullptr;
-            }
-            g_sunError.clear();
+            HRESULT hr = g_dev11->OpenSharedResource(h, __uuidof(ID3D11Texture2D), reinterpret_cast<void **>(&g_sun11));
+            if (SUCCEEDED(hr)) hr = g_dev11->CreateShaderResourceView(g_sun11, nullptr, &g_sunSRV);
+            g_sunError = FAILED(hr) ? Fmt("Direct3D 11 could not open the sun's shadow map (0x%08X)", static_cast<unsigned>(hr)) : "";
+            if (FAILED(hr)) { SafeRelease(g_sunSRV); SafeRelease(g_sun11); }
         }
         if (!g_sunSRV) k.sun_shadow_info[0] = 0;
         return g_sunSRV;
     }
-    if (!g_sunSRV || h != g_sunHandle || made != g_sunMade || g_sunGen != g_generation) {
-        SafeRelease(g_sunSRV);
-        SafeRelease(g_sun11);
-        g_sunHandle = h;
-        g_sunMade = made;
-        g_sunGen = g_generation;
-        HRESULT hr = g_dev11->OpenSharedResource(h, __uuidof(ID3D11Texture2D), reinterpret_cast<void **>(&g_sun11));
-        if (SUCCEEDED(hr)) hr = g_dev11->CreateShaderResourceView(g_sun11, nullptr, &g_sunSRV);
-        g_sunError = FAILED(hr) ? Fmt("Direct3D 11 could not open the sun's shadow map (0x%08X)", static_cast<unsigned>(hr)) : "";
-        if (FAILED(hr)) { SafeRelease(g_sunSRV); SafeRelease(g_sun11); }
-    }
-    if (!g_sunSRV) k.sun_shadow_info[0] = 0;
-    return g_sunSRV;
 }
 
 bool EnsureSurfaceInputs() {
@@ -1815,7 +1861,7 @@ bool DoStage1() {
     if (!Settled()) {   // a late frame's work still runs on the shared textures
         Unscaled9(rt, false);
         SafeRelease(rt);
-        MotionFrameEnd();
+        if constexpr (kObjectMotion) MotionFrameEnd();
         g_motionThisFrame = g_motionReady = false;
         return FrameFailed();
     }
@@ -1837,7 +1883,7 @@ bool DoStage1() {
     // the motion vectors, when the moving objects were drawn again this frame (motion.cpp)
     g_motionReady = false;
     bool motion = g_motionThisFrame && g_motionSurf9 && g_psMotionAll && MotionCombine(proj);
-    MotionFrameEnd();
+    if constexpr (kObjectMotion) MotionFrameEnd();
     g_motionThisFrame = false;
     {   // this frame's camera, for the next frame's motion
         D3DMATRIX v{};
@@ -1865,29 +1911,31 @@ bool DoStage1() {
     // 2. the upscaler and the passes
     if (ok) {
         FillConstants(g_k, g_w, g_h, g_viewM, g_projM);
-        ReceiverConstants receiver{};
-        const int slabs=ShadowsDepthPlan(receiver.slabs,receiver.basis);
-        if(slabs) {
-            MmlRenderCamera camera{};
-            float bounds[6];unsigned samples=0;
-            const double begin=NowMs();
-            receiver.draw[0]=static_cast<float>(g_dw);receiver.draw[1]=static_cast<float>(g_dh);
-            receiver.draw[2]=g_jitNow[0];receiver.draw[3]=g_jitNow[1];
-            const bool cameraOk=RenderFrameCamera(&camera);
-            receiver.range[0]=camera.near_z;receiver.range[1]=camera.far_z;receiver.range[2]=static_cast<float>(slabs);
-            bool fitted=slabs>0 && cameraOk && ReceiverBounds(g_k,receiver,bounds,samples);
-            const double reduceMs=NowMs()-begin;
-            Apply9(saved);g_dev9->SetRenderTarget(0,rt);g_dev9->SetDepthStencilSurface(g_intzSurf);g_dev9->SetViewport(&drawn);
-            MarkTiming(kLateShadowBegin);
-            ShadowsDepthFinish(fitted?bounds:nullptr,samples,reduceMs);
-            MarkTiming(kLateShadowSubmitted);
-            Apply9(saved);
-            g_dev9->SetTransform(D3DTS_VIEW,reinterpret_cast<const D3DMATRIX *>(g_viewM));
-            g_dev9->SetTransform(D3DTS_PROJECTION,&proj);
-            Neutral9();
-            // SunShadow queues the new map after the DXVK draw and before D3D11 consumes it.
-            ok=GpuSync()||Wait9();
-            MarkTiming(kLateShadowFence);
+        if constexpr (kShadowSource) {
+            ReceiverConstants receiver{};
+            const int slabs=ShadowsDepthPlan(receiver.slabs,receiver.basis);
+            if(slabs) {
+                MmlRenderCamera camera{};
+                float bounds[6];unsigned samples=0;
+                const double begin=NowMs();
+                receiver.draw[0]=static_cast<float>(g_dw);receiver.draw[1]=static_cast<float>(g_dh);
+                receiver.draw[2]=g_jitNow[0];receiver.draw[3]=g_jitNow[1];
+                const bool cameraOk=RenderFrameCamera(&camera);
+                receiver.range[0]=camera.near_z;receiver.range[1]=camera.far_z;receiver.range[2]=static_cast<float>(slabs);
+                bool fitted=slabs>0 && cameraOk && ReceiverBounds(g_k,receiver,bounds,samples);
+                const double reduceMs=NowMs()-begin;
+                Apply9(saved);g_dev9->SetRenderTarget(0,rt);g_dev9->SetDepthStencilSurface(g_intzSurf);g_dev9->SetViewport(&drawn);
+                MarkTiming(kLateShadowBegin);
+                ShadowsDepthFinish(fitted?bounds:nullptr,samples,reduceMs);
+                MarkTiming(kLateShadowSubmitted);
+                Apply9(saved);
+                g_dev9->SetTransform(D3DTS_VIEW,reinterpret_cast<const D3DMATRIX *>(g_viewM));
+                g_dev9->SetTransform(D3DTS_PROJECTION,&proj);
+                Neutral9();
+                // SunShadow queues the new map after the DXVK draw and before D3D11 consumes it.
+                ok=GpuSync()||Wait9();
+                MarkTiming(kLateShadowFence);
+        }
         }
         if(ok) ok = RunPasses(g_k, {g_depthSRV, g_colorSRV, g_fxRTV, g_w, g_h, 0, g_viewM, g_projM});
     }
@@ -1935,6 +1983,36 @@ void *Device8() {
     return RenderDevice(8);
 }
 
+void ReleaseForReset() {
+    // Keep the D3D11 device: mods and the sidecar may still own resources on it. All D3D9 default-pool
+    // resources and state blocks must leave before Reset, including references held by the bridge.
+    ReleaseShow();
+    if (g_swapped && g_dev9 && g_gameDS) g_dev9->SetDepthStencilSurface(g_gameDS);
+    g_swapped = false;
+    SafeRelease(g_gameDS); g_lastGameDS = nullptr;
+    if (g_ctx) { g_ctx->ClearState(); g_ctx->Flush(); }
+    ReleaseSized();
+    for (auto &v : g_views) ReleaseView(*v);
+    SafeRelease(g_vsQuad); SafeRelease(g_psDepth); SafeRelease(g_psComposite);
+    SafeRelease(g_decl); SafeRelease(g_quad); SafeRelease(g_event9); SafeRelease(g_block); SafeRelease(g_psMotionAll);
+    if constexpr (kObjectMotion) MotionDeviceGone();
+    g_pending9 = g_pending11 = false;
+    g_scaledNow = false; g_cameraBefore = false;
+    g_lateRun = 0;
+}
+void AfterReset(bool success) {
+    if (success && g_dev9) {
+        g_failed = false;
+        // Recording our state block must not teach the viewport/fog hooks its placeholder values.
+        g_quiet++; MakeFixed9(); g_quiet--;
+        g_rtFrame = false; g_projCleanHave = false; g_jitWorld = false;
+        g_generation++;
+    }
+}
+
+#ifdef MML_ENGINE_PORT
+std::string g_msaa = "controlled by the engine adapter";
+#else
 // ---- the game's device made without multisampling for the bridge's mods (a readable depth buffer cannot be
 // multisampled). Direct3DCreate8 (LS3D's import of d3d8.dll: dxwrapper's d3d8to9 in the labs) gives the IDirect3D8
 // whose CreateDevice (vtable slot 15) makes the device; its Reset (the device's slot 14) makes it again with new
@@ -1967,21 +2045,7 @@ HRESULT STDMETHODCALLTYPE hkReset8(void *dev, DWORD *pp) {
     MmlEvent ev{};
     ev.size = sizeof ev; ev.type = MML_EVENT_DEVICE_RESET_BEGIN; ev.device = dev;
     Dispatch(ev);
-    // Keep the D3D11 device: mods and the sidecar may still own resources on it. All D3D9 default-pool
-    // resources and state blocks must leave before Reset, including references held by the bridge.
-    ReleaseShow();
-    if (g_swapped && g_dev9 && g_gameDS) g_dev9->SetDepthStencilSurface(g_gameDS);
-    g_swapped = false;
-    SafeRelease(g_gameDS); g_lastGameDS = nullptr;
-    if (g_ctx) { g_ctx->ClearState(); g_ctx->Flush(); }
-    ReleaseSized();
-    for (auto &v : g_views) ReleaseView(*v);
-    SafeRelease(g_vsQuad); SafeRelease(g_psDepth); SafeRelease(g_psComposite);
-    SafeRelease(g_decl); SafeRelease(g_quad); SafeRelease(g_event9); SafeRelease(g_block); SafeRelease(g_psMotionAll);
-    MotionDeviceGone();
-    g_pending9 = g_pending11 = false;
-    g_scaledNow = false; g_cameraBefore = false;
-    g_lateRun = 0;
+    ReleaseForReset();
     RenderBeforeReset();
     ShadowsBeforeReset();
     SkinBeforeReset();
@@ -1990,13 +2054,7 @@ HRESULT STDMETHODCALLTYPE hkReset8(void *dev, DWORD *pp) {
     BatchMissionClosed();
     GammaReset();
     HRESULT hr = oReset8(dev, pp);
-    if (SUCCEEDED(hr) && g_dev9) {
-        g_failed = false;
-        // Recording our state block must not teach the viewport/fog hooks its placeholder values.
-        g_quiet++; MakeFixed9(); g_quiet--;
-        g_rtFrame = false; g_projCleanHave = false; g_jitWorld = false;
-        g_generation++;
-    }
+    AfterReset(SUCCEEDED(hr));
     ev.type = MML_EVENT_DEVICE_RESET_END; ev.value = SUCCEEDED(hr) ? 1 : 0;
     Dispatch(ev);
     HLOG("window: device Reset %ux%u -> %08X", pp ? unsigned(pp[0]) : 0, pp ? unsigned(pp[1]) : 0, unsigned(hr));
@@ -2035,6 +2093,7 @@ void *WINAPI hkDirect3DCreate8(UINT sdk) {
     }
     return d3d;
 }
+#endif
 
 // ---- the frame at its showing (gfx_show): a mod's pictures shown before the frame, spaced evenly over the time
 // between the game's frames (frame generation's in-between frames). The game is never held for them: it runs at its
@@ -2270,8 +2329,11 @@ void ShowThreadStop() {
 // window (fullscreen.cpp). Read at each frame (the game's window may change).
 void PlaceShowWnd() {
     RECT r{};
+#ifndef MML_ENGINE_PORT
     if (const RECT *d = FullscreenDest()) r = *d;
-    else GetClientRect(g_showParent, &r);
+    else
+#endif
+        GetClientRect(g_showParent, &r);
     if (EqualRect(&r, &g_showRect) && IsWindowVisible(g_showWnd)) return;
     g_showRect = r;
     SetWindowPos(g_showWnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -2737,8 +2799,53 @@ int GfxJitterSet(MmlMod *mod, int on, float x, float y) {
     return 1;
 }
 
+#ifdef MML_ENGINE_PORT
+// Sky-only secondary views require LS3D's backdrop callback.
+void EngineGfxFogEnd() {
+    if (!fogOverridden) return;
+    fogOverridden = false;
+    oSetRenderState(g_dev9, D3DRS_FOGENABLE, gameFogEnable);
+    g_fogNow.on = gameFogEnable;
+}
+uint64_t EngineGfxFogCalls() { return fogRequests; }
+void EngineGfxFogBegin() {
+    if (!g_swapped || !g_stateHooked || !AtmosphereActive()) {
+        AtmosphereSceneClosed();
+        return;
+    }
+    AtmosphereFrameBegin();
+    if (!AtmosphereReady()) return;
+    if (FAILED(g_dev9->GetRenderState(D3DRS_FOGENABLE, &gameFogEnable)) ||
+        FAILED(oSetRenderState(g_dev9, D3DRS_FOGENABLE, FALSE))) {
+        AtmosphereSceneClosed();
+        return;
+    }
+    fogOverridden = true;
+    g_fogNow.on = FALSE;
+}
+void EngineGfxBeforeReset() {
+    EngineGfxFogEnd();
+    ReleaseForReset();
+    ShadowsBeforeReset();
+    VdataBeforeReset();
+}
+void EngineGfxAfterReset(bool success) { AfterReset(success); }
+void EngineGfxDetach() {
+    EngineGfxFogEnd();
+    AtmosphereSceneClosed();
+    GfxAfterWorld();
+    ReleaseAll();
+    HookState(nullptr);
+    g_failed = false;
+    g_cameraBefore = false;
+    g_state = "idle (no device attached)";
+}
+#endif
 void GfxInit() {
     QueryPerformanceFrequency(&g_freq);
+#ifdef MML_ENGINE_PORT
+    if (!ModsWantingGfx().empty() && !LoadD3d11()) HWARN("gfx: Windows D3D11 and DXGI are unavailable");
+#else
     void *old = nullptr;
     for (const char *m : {"LS3DF.dll", "Game.exe"}) {
         HMODULE mod = m[0] == 'G' ? GetModuleHandleA(nullptr) : GetModuleHandleA(m);
@@ -2747,6 +2854,7 @@ void GfxInit() {
             return;
         }
     }
+#endif
 }
 
 int GfxPassAdd(MmlMod *mod, int order, MmlGfxPassFn fn, void *user) {
@@ -2771,11 +2879,10 @@ void GfxPassRemove(MmlMod *mod, int handle) {
     g_passes.erase(std::remove_if(g_passes.begin(), g_passes.end(), [&](const Pass &p) {
         return p.mod == mod && (handle == 0 || p.handle == handle);
     }), g_passes.end());
-    if (g_passes.empty() && !g_failed && g_dev11) g_state = "on, no pass (the device is kept)";
 }
 void GfxRemove(MmlMod *mod) {
     GfxPassRemove(mod, 0);
-    MotionRemove(mod);
+    if constexpr (kObjectMotion) MotionRemove(mod);
     GfxUiAsk(mod, MML_GFX_UI_OFF);
     for (auto &t : g_sideTex) if (t.mod == mod) ReleaseSideTex(t);
     g_sideTex.erase(std::remove_if(g_sideTex.begin(), g_sideTex.end(), [&](const SideTex &t) { return t.mod == mod; }), g_sideTex.end());
@@ -2964,7 +3071,9 @@ void GfxBeforeWorld() {
     g_framePrims = g_litPrims = 0;
     g_upFrame = g_scaledNow = false;
     g_dw = g_w, g_dh = g_h;
-    if (!Wants() || g_swapped || !Acquire(Device8())) return;
+    if (g_swapped) return;
+    g_jitNow[0] = g_jitNow[1] = 0;
+    if (!Wants() || !Acquire(Device8())) return;
     IDirect3DSurface9 *ds = nullptr;
     if (FAILED(g_dev9->GetDepthStencilSurface(&ds)) || !ds) { g_skipped++; return; }
     D3DSURFACE_DESC d;
@@ -3013,26 +3122,30 @@ void GfxBeforeWorld() {
         }
     }
     g_motionThisFrame = false;
-    if (MotionWanted() && EnsureMotion()) {   // (motion.cpp draws the moving objects again into the cleared target)
-        std::string why;
-        GeomEnsureHooks(&why);   // (a mod that asked before the game's device was there)
-        GeomEnsureDip(&why);
-        g_quiet++;
-        IDirect3DSurface9 *rt = nullptr;   // (cleared as a target: ColorFill takes no float format everywhere)
-        D3DVIEWPORT9 vp{};
-        g_dev9->GetRenderTarget(0, &rt);
-        g_dev9->GetViewport(&vp);
-        g_dev9->SetRenderTarget(0, g_motionObjSurf9);
-        g_dev9->Clear(0, nullptr, D3DCLEAR_TARGET, 0, 1.0f, 0);
-        g_dev9->SetRenderTarget(0, rt);
-        g_dev9->SetViewport(&vp);
-        SafeRelease(rt);
-        g_quiet--;
-        float projBefore[16];   // (the last camera through this frame's jitter: it cancels in the objects' vectors)
-        memcpy(projBefore, g_projBefore, sizeof projBefore);
-        if (g_jitWorld) JitterInto(projBefore, g_jitNow, 1);
-        MotionFrameBegin(g_dev9, g_motionObjSurf9, g_cameraBefore ? g_viewBefore : nullptr, g_cameraBefore ? projBefore : nullptr);
-        g_motionThisFrame = g_cameraBefore;
+    if constexpr (kObjectMotion) {
+        if (MotionWanted() && EnsureMotion()) {   // (motion.cpp draws the moving objects again into the cleared target)
+#ifndef MML_ENGINE_PORT
+            std::string why;
+            GeomEnsureHooks(&why);   // (a mod that asked before the game's device was there)
+            GeomEnsureDip(&why);
+#endif
+            g_quiet++;
+            IDirect3DSurface9 *rt = nullptr;   // (cleared as a target: ColorFill takes no float format everywhere)
+            D3DVIEWPORT9 vp{};
+            g_dev9->GetRenderTarget(0, &rt);
+            g_dev9->GetViewport(&vp);
+            g_dev9->SetRenderTarget(0, g_motionObjSurf9);
+            g_dev9->Clear(0, nullptr, D3DCLEAR_TARGET, 0, 1.0f, 0);
+            g_dev9->SetRenderTarget(0, rt);
+            g_dev9->SetViewport(&vp);
+            SafeRelease(rt);
+            g_quiet--;
+            float projBefore[16];   // (the last camera through this frame's jitter: it cancels in the objects' vectors)
+            memcpy(projBefore, g_projBefore, sizeof projBefore);
+            if (g_jitWorld) JitterInto(projBefore, g_jitNow, 1);
+            MotionFrameBegin(g_dev9, g_motionObjSurf9, g_cameraBefore ? g_viewBefore : nullptr, g_cameraBefore ? projBefore : nullptr);
+            g_motionThisFrame = g_cameraBefore;
+        }
     }
 }
 
@@ -3232,7 +3345,7 @@ void GfxViewEnd(bool drawn, const float view[16], const float proj[16], const fl
     g_quiet--;
     SafeRelease(g_viewGameRT);
     SafeRelease(g_viewGameDS);
-    if (!drawn || !v->depthDone) { v->info.fresh = 0; return; }
+    if (v->retired || !drawn || !v->depthDone) { v->info.fresh = 0; return; }
     MmlGfxView &i = v->info;
     i.size = sizeof i;
     i.handle = v->handle;
@@ -3249,13 +3362,25 @@ void GfxViewEnd(bool drawn, const float view[16], const float proj[16], const fl
 }
 
 void GfxViewsNewFrame() {
-    for (auto &v : g_views) v->info.fresh = 0;
+    std::erase_if(g_views, [](auto &v) {
+        v->info.fresh = 0;
+        if (!v->retired) return false;
+        ReleaseView(*v);
+        return true;
+    });
 }
 
 void GfxViewForget(int handle) {
     for (auto it = g_views.begin(); it != g_views.end(); ++it) {
         if ((*it)->handle != handle) continue;
-        if (g_viewNow == it->get()) return;   // (not while it is drawn: the next frame's forget takes it)
+        // A callback may unregister a view being drawn or in a pass's
+        // snapshot. Keep the borrowed textures alive through this frame.
+        if (g_viewNow == it->get() || g_inPasses) {
+            (*it)->retired = true;
+            (*it)->info.frames = 0;
+            (*it)->info.fresh = 0;
+            return;
+        }
         ReleaseView(**it);
         g_views.erase(it);
         return;
@@ -3323,7 +3448,13 @@ bool GfxMethod(const std::string &method, const std::string &params, std::string
     for (const Pass &p : g_passes)
         passes.push_back({{"mod", ModIdOf(p.mod)}, {"handle", p.handle}, {"order", p.order}, {"cpu_ms", r2(p.cpuMs)}, {"gpu_ms", r2(p.gpuMs)},
                           {"in_views", p.inViews}});
-    json out = {{"state", g_state}, {"adapter", g_adapter}, {"size", {g_w, g_h}}, {"frames", g_frames}, {"generation", g_generation},
+    // Upscaling and atmosphere can each drive the bridge without a pass.
+    const bool wanted = Wants();
+    const std::string state = g_failed ? g_state
+        : g_dev11 ? (wanted ? "on" : "on, no pass (the device is kept)")
+        : !wanted ? "idle (no pass registered)"
+        : !Device8() ? "idle (no device attached)" : "waiting for the mission's world";
+    json out = {{"state", state}, {"adapter", g_adapter}, {"size", {g_w, g_h}}, {"frames", g_frames}, {"generation", g_generation},
                 {"passes", passes}, {"skipped", g_skipped}, {"not_our_depth", g_notOurDepth}, {"depth_redirects", g_depthRedirects},
                 {"late", {{"frames", g_lateFrames}, {"runs", g_lateRuns}, {"now", g_lateRun}}},
                 {"ms", {{"copy_9", r2(g_ms9)}, {"passes_11", r2(g_ms11)}, {"wait_11", r2(g_wait11)}, {"all", r2(g_msAll)},
@@ -3340,14 +3471,20 @@ bool GfxMethod(const std::string &method, const std::string &params, std::string
                           {"max_extra", g_showFn.extra}, {"allocated_extra", g_showSRV ? g_showExtra : 0},
                           {"thread", g_presenter ? std::string("on") : g_threadWhy},
                           {"thread_present", Fmt("0x%08X", static_cast<unsigned>(g_presenterHr))}, {"error", g_showError}}},
+#ifdef MML_ENGINE_PORT
+                {"fullscreen", nullptr}};
+#else
                 {"fullscreen", FullscreenState()}};
+#endif
     json views = json::array();
     for (auto &v : g_views)
         views.push_back({{"handle", v->handle}, {"size", {v->w, v->h}}, {"frames", v->info.frames}, {"fresh", v->info.fresh != 0},
                          {"pass_runs", v->passRuns}, {"pass_fails", v->passFails}});
     out["views"] = views;
     out["view_sky_sets"] = g_viewSkySets;
+#ifndef MML_ENGINE_PORT
     out["gamma"] = GammaState();
+#endif
     {
         const Timing &a = g_tm, &b = g_tmLogged;
         const double n = static_cast<double>(a.frames - b.frames), secs = g_tmLoggedAt ? (NowMs() - g_tmLoggedAt) / 1000 : 0;
@@ -3404,7 +3541,7 @@ bool GfxMethod(const std::string &method, const std::string &params, std::string
                           {"cpu_ms", r2(g_upCpuMs)}, {"gpu_ms", r2(g_upGpuMs)}, {"frame_at_its_size", g_upMade},
                           {"mip_bias", g_dw && g_w && g_dw != g_w ? r2(std::isnan(g_lodAsked) ? std::log2(static_cast<double>(g_dw) / g_w) : g_lodAsked) : 0.0}};
     }
-    {
+    if constexpr (kObjectMotion) {
         json m = json::parse(MotionState(), nullptr, false);
         if (m.is_object()) {
             m["frames"] = g_motionFrames;

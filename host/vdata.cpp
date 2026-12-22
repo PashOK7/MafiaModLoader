@@ -25,8 +25,7 @@
 #include <vector>
 #include "json.hpp"
 #include "mikktspace.h"
-#include "mml/game/game_build.h"
-#include "mml/game/game.h"
+#include "mesh_layout.h"
 
 namespace host {
 
@@ -92,14 +91,10 @@ void MikkTangents(uint32_t verts, const float *pos, int posStride, const float *
 
 namespace {
 
-template <class T> T At(const void *p, int off) { return *reinterpret_cast<const T *>(static_cast<const uint8_t *>(p) + off); }
+template <class T> T At(const void *p, size_t off) { return *reinterpret_cast<const T *>(static_cast<const uint8_t *>(p) + off); }
 void *Vt(void *obj, int slot) { return (*reinterpret_cast<void ***>(obj))[slot]; }
 template <class T> void SafeRelease(T *&p) { if (p) { p->Release(); p = nullptr; } }
 
-constexpr int kVisMesh = 0x1E0, kVisLods = 0x1E4, kMeshLevels = 0x08, kMeshLevel0 = 0x0C;
-constexpr int kLevelVerts = 0x08, kLevelVb = 0x0C, kLevelFirst = 0x14, kLevelGroups = 0x18, kLevelFirstGroup = 0x1C;
-constexpr int kGroupFaces = 0x08, kGroupNext = 0x0C, kGroupD3dIb = 0x14, kGroupFirstIndex = 0x18;
-constexpr int kLodDrawFirst = 0x18;
 constexpr int kMaxLods = 8;
 constexpr UINT kStride = 48;   // normal (12), tangent (16), the mod's (16), 4 left
 constexpr uint32_t kSingleMesh = 0x4D474E53, kSingleMorph = 0x524D4D53;   // 'SNGM', 'SMMR' (+0x1D4): people
@@ -116,7 +111,7 @@ std::string Lower(const char *s) {
 }
 const Attr *AttrOf(const void *visual, int lod) {
     if (g_attrs.empty()) return nullptr;
-    const char *n = At<const char *>(visual, game::kFrameName);
+    const char *n = MeshVisualName(visual);
     if (!n) return nullptr;
     std::string full = Lower(n), node = full.substr(full.find('.') == std::string::npos ? 0 : full.find('.') + 1);
     for (auto it = g_attrs.rbegin(); it != g_attrs.rend(); ++it)   // (the last given wins)
@@ -159,10 +154,10 @@ bool ReadIb8(void *ib, uint32_t first, uint32_t count, std::vector<uint32_t> *ou
 }
 
 bool ReadLevel(const void *level, Level *o) {
-    const game::Ls3dBuild &l = game::Ls3d();
-    void *w = At<void *>(level, kLevelVb);
-    o->verts = At<uint32_t>(level, kLevelVerts);
-    o->first = At<uint32_t>(level, kLevelFirst);
+    const auto &l = MeshLayout();
+    void *w = At<void *>(level, MeshLayout().lodVb);
+    o->verts = At<uint32_t>(level, MeshLayout().lodVerts);
+    o->first = At<uint32_t>(level, MeshLayout().lodFirstVert);
     if (!w || !o->verts) { o->why = "no vertices"; return false; }
     uint32_t fvf = At<uint32_t>(w, l.vbFvf), stride = At<uint32_t>(w, l.vbStride);
     if ((fvf & D3DFVF_POSITION_MASK) != D3DFVF_XYZ || !(fvf & D3DFVF_NORMAL) || stride < 32) { o->why = "no normals in its vertices"; return false; }
@@ -180,11 +175,11 @@ bool ReadLevel(const void *level, Level *o) {
         memcpy(&uv[i * 2], f + 6, 8);
     }
     std::vector<uint32_t> idx;
-    uint32_t ng = At<uint32_t>(level, kLevelGroups);
-    const void *fg = At<const void *>(level, kLevelFirstGroup);
-    for (uint32_t g = 0; g < ng && fg; g++, fg = At<const void *>(fg, kGroupNext)) {
-        void *ib = At<void *>(fg, kGroupD3dIb);
-        uint32_t faces = At<uint32_t>(fg, kGroupFaces), start = At<uint32_t>(fg, kGroupFirstIndex);
+    uint32_t ng = At<uint32_t>(level, MeshLayout().lodGroups);
+    const void *fg = At<const void *>(level, MeshLayout().lodFirstGroup);
+    for (uint32_t g = 0; g < ng && fg; g++, fg = At<const void *>(fg, MeshLayout().groupNext)) {
+        void *ib = At<void *>(fg, MeshLayout().groupD3dIb);
+        uint32_t faces = At<uint32_t>(fg, MeshLayout().groupFaces), start = At<uint32_t>(fg, MeshLayout().groupFirstIndex);
         if (ib && faces && !ReadIb8(ib, start, faces * 3, &idx)) { o->why = "an index buffer could not be read"; return false; }
     }
     idx.erase(std::remove_if(idx.begin(), idx.end(), [&](uint32_t i) { return i >= o->verts; }), idx.end());
@@ -195,7 +190,7 @@ bool ReadLevel(const void *level, Level *o) {
 }
 const Level *LevelOf(const void *level) {
     auto it = g_levels.find(level);
-    uint32_t verts = At<uint32_t>(level, kLevelVerts), first = At<uint32_t>(level, kLevelFirst);
+    uint32_t verts = At<uint32_t>(level, MeshLayout().lodVerts), first = At<uint32_t>(level, MeshLayout().lodFirstVert);
     if (it != g_levels.end() && it->second.verts == verts && it->second.first == first) return it->second.ok ? &it->second : nullptr;
     Level &lv = g_levels[level];
     lv = Level{};
@@ -281,21 +276,21 @@ Mirror *MirrorOf(IDirect3DDevice9 *d, IDirect3DVertexBuffer9 *game, UINT gameStr
 // The level a draw of the visual is: the LOD whose place in its pool is the draw's base (LS3D's objects), else the
 // LOD whose own vertices start at it (drawn from its own buffer)
 const void *LevelOfDraw(const void *visual, INT base, UINT verts, int *lod) {
-    const void *mesh = At<const void *>(visual, kVisMesh);
+    const void *mesh = At<const void *>(visual, MeshLayout().visualMesh);
     if (!mesh) return nullptr;
-    uint32_t n = std::min<uint32_t>(At<uint32_t>(mesh, kMeshLevels), kMaxLods);
+    uint32_t n = std::min<uint32_t>(At<uint32_t>(mesh, MeshLayout().meshLods), kMaxLods);
     for (uint32_t i = 0; i < n; i++) {
-        const void *rec = At<const void *>(visual, kVisLods + 4 * i);
-        if (rec && At<int>(rec, kLodDrawFirst) == base) { *lod = static_cast<int>(i); return At<const void *>(mesh, kMeshLevel0 + 4 * i); }
+        const void *rec = At<const void *>(visual, MeshDrawFields().visualLods + sizeof(void *) * i);
+        if (rec && At<int>(rec, MeshDrawFields().lodFirst) == base) { *lod = static_cast<int>(i); return At<const void *>(mesh, MeshLayout().meshLod0 + sizeof(void *) * i); }
     }
     for (uint32_t i = 0; i < n; i++) {
-        const void *level = At<const void *>(mesh, kMeshLevel0 + 4 * i);
-        if (level && At<int>(level, kLevelFirst) == base) { *lod = static_cast<int>(i); return level; }
+        const void *level = At<const void *>(mesh, MeshLayout().meshLod0 + sizeof(void *) * i);
+        if (level && At<int>(level, MeshLayout().lodFirstVert) == base) { *lod = static_cast<int>(i); return level; }
     }
     // (a lightmapped object's LOD records are not the visual's +0x1E4: the LOD whose count of vertices is the draw's)
     for (uint32_t i = 0; i < n; i++) {
-        const void *level = At<const void *>(mesh, kMeshLevel0 + 4 * i);
-        if (level && At<uint32_t>(level, kLevelVerts) == verts) { *lod = static_cast<int>(i); return level; }
+        const void *level = At<const void *>(mesh, MeshLayout().meshLod0 + sizeof(void *) * i);
+        if (level && At<uint32_t>(level, MeshLayout().lodVerts) == verts) { *lod = static_cast<int>(i); return level; }
     }
     // (else a lightmapped object drawn from a vertex set of its own, split for its lightmap: one more vertex here and
     // there, in another order, at another place; seen in the city: no LOD record, base 387 against the mesh's 1992,
@@ -305,7 +300,7 @@ const void *LevelOfDraw(const void *visual, INT base, UINT verts, int *lod) {
 
 void Why(const void *level, const void *visual) {
     if (level) { g_whyNow[g_levels[level].why]++; return; }
-    uint32_t t = At<uint32_t>(visual, 0x1D4);
+    uint32_t t = At<uint32_t>(visual, MeshLayout().visualType);
     char k[5] = {static_cast<char>(t), static_cast<char>(t >> 8), static_cast<char>(t >> 16), static_cast<char>(t >> 24), 0};
     for (char &c : k) if (c && (c < 0x20 || c > 0x7E)) c = '?';
     g_whyNow[std::string("no LOD of the visual starts at the draw's base (") + k + ")"]++;
@@ -334,7 +329,7 @@ bool Write(Mirror &m, UINT at, const Level &lv, const Attr *attr) {
 bool VdataBind(void *dev9, const void *visual, int base, unsigned verts, VdataSaved *saved) {
     auto *d = static_cast<IDirect3DDevice9 *>(dev9);
     __try {
-        uint32_t type = At<uint32_t>(visual, 0x1D4);
+        uint32_t type = At<uint32_t>(visual, MeshLayout().visualType);
         if (type == kSingleMesh || type == kSingleMorph) { g_misses++; return false; }   // (people: skin_gpu's normals)
         DWORD fvf = 0;
         if (FAILED(d->GetFVF(&fvf)) || !fvf) { g_misses++; return false; }

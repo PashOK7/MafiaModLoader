@@ -13,10 +13,9 @@
 //
 // Markers: a place (in the world, or following a frame) shown on the screen (projected at each 2D pass with the
 // camera that frame was drawn with: draw.cpp's pass items; only while the mission runs, not under the pause menu),
-// on the radar (RadarAddObject: a frame and a colour) and as the compass' target (CompassSetDestination and the HUD's
-// flag 0x80, as the scripts' SETCOMPASS). The radar and the compass take frames: a marker at a place of the world
-// gets an LS3D dummy frame of its own there (I3D_driver::CreateFrame(FRAME_DUMMY), SetPos; not linked into the scene:
-// the HUD only reads its world matrix); a marker on a frame gives them that frame (its origin). The game draws its
+// on the radar (a tDynamicCollObject bounding box and transform) and as
+// the compass' target (a frame). Only fixed compass targets need a dummy.
+// Neither the dummy nor the radar's private bounds enter the world. The game draws its
 // radar only where the mission shows it (the radar's flag is never set here: without the mission's radar map DrawAll
 // reads a null). The compass taken by markers goes back to the target it had, and its flag, when the last of them
 // goes, unless the mission changed it meanwhile.
@@ -34,8 +33,17 @@
 #include <string>
 #include <vector>
 #include "json.hpp"
+#include <map>
+#include <memory>
+#include <set>
+#ifdef MML_ENGINE_PORT
+#include "../ports/scene.h"
+#include "../ports/services.h"
+#include "mml/engine_hud.h"
+#else
 #include "mml/game/game_build.h"
 #include "mml/game/game.h"
+#endif
 
 using json = nlohmann::json;
 
@@ -57,7 +65,12 @@ using HudRadarAddFn = void(__fastcall *)(uintptr_t hud, void *edx, void *frame, 
 using HudFlagFn = void(__fastcall *)(uintptr_t hud, void *edx, uint32_t flags);
 using HudConsoleFn = void(__fastcall *)(uintptr_t hud, void *edx, const char *text, uint32_t rgb);
 
+#ifdef MML_ENGINE_PORT
+#include "text_ids.inc"
+MmlEngineHud hud{};
+#else
 const game::ExeBuild &E() { return game::Exe(); }
+#endif
 void *Vt(void *obj, int off) { return (*reinterpret_cast<void ***>(obj))[off / 4]; }
 template <class F> DWORD Guarded(F &f) {
     __try { f(); return 0; } __except (EXCEPTION_EXECUTE_HANDLER) { return GetExceptionCode(); }
@@ -67,6 +80,16 @@ struct Picture { int id; MmlMod *mod; std::string file, alpha; void *tex; int w,
 std::vector<Picture> g_pics;
 int g_nextPic;
 
+// RadarAddObject retains a tDynamicCollObject pointer. DrawAll consumes
+// its bbox and matrix, never a frame. Stable storage even if markers move.
+struct RadarBounds {
+    unsigned char reserved[sizeof(void *) == 8 ? 0x34 : 0x24]{};
+    float box[6]{-1.f, -.25f, -1.f, 1.f, .25f, 1.f};
+    float *matrix = pose;
+    float pose[16]{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    void set(V3 p) { pose[12] = p.x; pose[13] = p.y; pose[14] = p.z; }
+};
+static_assert(offsetof(RadarBounds, matrix) == (sizeof(void *) == 8 ? 0x50 : 0x3c));
 struct Marker {
     int id;
     MmlMod *mod;              // null: the bridge's
@@ -77,8 +100,8 @@ struct Marker {
     float scale;
     std::string label;        // the game's encoding
     std::string labelUtf8;    // as it was given
-    void *dummy;              // a frame of ours at pos (the radar's and the compass' target for a place)
-    void *radar;              // the frame on the radar (null: none)
+    void *dummy;              // compass target for a fixed position
+    std::shared_ptr<RadarBounds> radar;
 };
 std::vector<Marker> g_markers;
 int g_nextMarker;
@@ -87,7 +110,24 @@ void *g_compassOurs;          // the frame it was given
 void *g_compassPrev;          // what it had before ours
 bool g_compassPrevShown;
 
+#ifdef MML_ENGINE_PORT
+bool HudKnown() { return EngineHudReady(); }
+void *CompassField() { return hud.destination(); }
+unsigned HudFlags() { return hud.flags(); }
+void SetCompass(void *frame, bool show) { hud.compass(frame, show); }
+void *Graph() { return hud.graph ? hud.graph() : nullptr; }
+void *Parent(void *f) { void *p{}; return engine::parentOf(f, &p) ? p : nullptr; }
+#else
 bool HudKnown() { return game::g_exe && E().hud && E().hudCompassSet && E().hudRadarAdd && E().hudAddFlag && E().hudFlags; }
+void *CompassField() { return game::at<void *>(reinterpret_cast<void *>(E().hud), E().hudCompassTarget); }
+unsigned HudFlags() { return game::at<uint32_t>(reinterpret_cast<void *>(E().hud), E().hudFlags); }
+void SetCompass(void *frame, bool show) {
+    reinterpret_cast<HudFrameFn>(E().hudCompassSet)(E().hud, nullptr, frame);
+    reinterpret_cast<HudFlagFn>(show ? E().hudAddFlag : E().hudRemoveFlag)(E().hud, nullptr, kCompassShown);
+}
+void *Graph() { return *reinterpret_cast<void **>(E().igraph); }
+void *Parent(void *f) { return game::at<void *>(f, game::kFrameParent); }
+#endif
 
 bool Place(const Marker &m, V3 *out) {
     if (!m.frame) { *out = m.pos; return true; }
@@ -99,7 +139,11 @@ bool Place(const Marker &m, V3 *out) {
 }
 
 bool PlayerAt(V3 *out) {
+#ifdef MML_ENGINE_PORT
+    void *pl = engine::player();
+#else
     void *pl = game::g_exe ? game::Player() : nullptr;
+#endif
     void *model = pl ? ActorFrame(pl) : nullptr;
     float w[16];
     if (!model || !FrameWorld(model, w)) return false;
@@ -114,6 +158,12 @@ void Release(void *obj) {
 }
 
 void *MakeDummy(const V3 &at) {
+#ifdef MML_ENGINE_PORT
+    void *frame = nullptr;
+    if (!EnginePropsReady() || !engine::attempt([&] { frame = engine::world.resources->create(kFrameDummy); }) ||
+        !frame || !engine::placeFrame(frame, &at, nullptr, nullptr)) { Release(frame); return nullptr; }
+    return frame;
+#else
     void *driver = *reinterpret_cast<void **>(E().i3dDriver);
     if (!driver || !E().drvCreateFrame || !E().frameSetPos) return nullptr;
     void *frame = nullptr;
@@ -125,27 +175,22 @@ void *MakeDummy(const V3 &at) {
     };
     if (Guarded(f)) { Release(frame); return nullptr; }
     return frame;
+#endif
 }
 
 void MoveDummy(void *frame, const V3 &at) {
+#ifdef MML_ENGINE_PORT
+    engine::placeFrame(frame, &at, nullptr, nullptr);
+#else
     auto f = [&] {
         reinterpret_cast<SetPosFn>(E().frameSetPos)(frame, nullptr, &at);
         reinterpret_cast<UpdateFn>(Vt(frame, kVtUpdate))(frame);
     };
     Guarded(f);
+#endif
 }
 
-void *&CompassField() { return game::at<void *>(reinterpret_cast<void *>(E().hud), E().hudCompassTarget); }
-
-void CompassPoint(void *frame) {
-    auto f = [&] {
-        reinterpret_cast<HudFrameFn>(E().hudCompassSet)(E().hud, nullptr, frame);
-        reinterpret_cast<HudFlagFn>(E().hudAddFlag)(E().hud, nullptr, kCompassShown);
-    };
-    Guarded(f);
-}
-
-// The target a marker gives the radar and the compass: its frame, or a dummy frame of its own at its place.
+// The native compass keeps a frame. For an actor it points at the origin.
 void *Target(Marker &m) {
     if (m.frame) return m.frame;
     if (!m.dummy) m.dummy = MakeDummy(m.pos);
@@ -158,11 +203,12 @@ void TakeCompass(Marker &m) {
     if (!g_compassBy) {
         auto f = [&] {
             g_compassPrev = CompassField();
-            g_compassPrevShown = (game::at<uint32_t>(reinterpret_cast<void *>(E().hud), E().hudFlags) & kCompassShown) != 0;
+            g_compassPrevShown = (HudFlags() & kCompassShown) != 0;
         };
         if (Guarded(f)) return;
     }
-    CompassPoint(t);
+    auto point = [&] { SetCompass(t, true); };
+    if (Guarded(point)) return;
     g_compassBy = m.id;
     g_compassOurs = t;
 }
@@ -175,8 +221,7 @@ void LeaveCompass(int id) {
         if (it->id != id && (it->flags & MML_MARKER_COMPASS)) { TakeCompass(*it); return; }
     auto f = [&] {
         if (CompassField() != g_compassOurs) return;   // (the mission set its own since)
-        reinterpret_cast<HudFrameFn>(E().hudCompassSet)(E().hud, nullptr, g_compassPrev);
-        if (!g_compassPrevShown) reinterpret_cast<HudFlagFn>(E().hudRemoveFlag)(E().hud, nullptr, kCompassShown);
+        SetCompass(g_compassPrev, g_compassPrevShown);
     };
     Guarded(f);
     g_compassBy = 0;
@@ -185,7 +230,13 @@ void LeaveCompass(int id) {
 
 void RadarOff(Marker &m) {
     if (!m.radar) return;
-    auto f = [&] { reinterpret_cast<HudFrameFn>(E().hudRadarRemove)(E().hud, nullptr, m.radar); };
+    auto f = [&] {
+#ifdef MML_ENGINE_PORT
+        hud.radar_remove(m.radar.get());
+#else
+        reinterpret_cast<HudFrameFn>(E().hudRadarRemove)(E().hud, nullptr, m.radar.get());
+#endif
+    };
     Guarded(f);
     m.radar = nullptr;
 }
@@ -193,11 +244,21 @@ void RadarOff(Marker &m) {
 // The radar and the compass made to agree with the marker's flags (its target may have changed).
 void Apply(Marker &m) {
     if (m.dummy && !m.frame) MoveDummy(m.dummy, m.pos);
-    void *t = (m.flags & (MML_MARKER_RADAR | MML_MARKER_COMPASS)) ? Target(m) : nullptr;
-    if (m.radar && (!(m.flags & MML_MARKER_RADAR) || m.radar != t)) RadarOff(m);
-    if ((m.flags & MML_MARKER_RADAR) && t && !m.radar) {
-        auto f = [&] { reinterpret_cast<HudRadarAddFn>(E().hudRadarAdd)(E().hud, nullptr, t, m.argb ? m.argb : 0xFFFFFFFFu); };
-        if (!Guarded(f)) m.radar = t;
+    if (!(m.flags & MML_MARKER_RADAR)) RadarOff(m);
+    else {
+        V3 at;
+        if (Place(m, &at)) {
+            auto bounds = m.radar ? m.radar : std::make_shared<RadarBounds>();
+            bounds->set(at);
+            auto add = [&] {
+#ifdef MML_ENGINE_PORT
+                hud.radar_add(bounds.get(), m.argb);
+#else
+                reinterpret_cast<HudRadarAddFn>(E().hudRadarAdd)(E().hud, nullptr, bounds.get(), m.argb);
+#endif
+            };
+            if (!Guarded(add)) m.radar = std::move(bounds);
+        }
     }
     if (m.flags & MML_MARKER_COMPASS) TakeCompass(m);   // (the newest set takes it)
     else LeaveCompass(m.id);
@@ -221,7 +282,7 @@ bool Fill(Marker *m, const MmlHudMarker *in, std::string *err) {
     }
     if (in->picture && !HudPictureTexture(in->picture)) { *err = "picture: not a loaded picture (picture_load)"; return false; }
     m->pos = {in->pos[0], in->pos[1], in->pos[2]};
-    if (m->frame != in->frame && m->dummy) { Release(m->dummy); m->dummy = nullptr; }
+    // A previous dummy may still be the game's compass destination until Apply.
     m->frame = in->frame;
     m->flags = in->flags;
     m->argb = in->argb ? in->argb : 0xFFFFFFFFu;
@@ -296,19 +357,52 @@ Picture *FindPic(int id) {
 
 } // namespace
 
+#ifdef MML_ENGINE_PORT
+bool EngineHudBind(const MmlEngineHud *p) {
+    if (hud.graph || !p || p->size < sizeof hud || !p->graph || !p->dimensions ||
+        !p->console || !p->help || !p->flags || !p->destination || !p->compass ||
+        !p->radar_add || !p->radar_remove) return false;
+    hud = *p;
+    g_textsOk = true;
+    return true;
+}
+bool EngineHudReady() { return hud.graph && EngineDrawReady() && EnginePropsReady(); }
+const char *EngineHudText(unsigned id) { return OurText(id); }
+const char *MenuIntern(const std::string &text) { return Intern(text); }
+uint32_t MenuTextIds(const std::vector<std::string> &strings) { return TextIds(strings); }
+uint32_t GameTextId(const std::string &s) { return TextIds({GameAnsi(s)}); }
+bool GameTextsReady() { return g_textsOk; }
+bool GameTextSet(uint32_t id, const std::string &s) {
+    if (!g_textsOk) return false;
+    if (s.empty()) g_setTexts.erase(id);
+    else g_setTexts[id] = Intern(GameAnsi(s));
+    return true;
+}
+int HudHelpLine(const std::string &utf8) {
+    if (!HudKnown() || utf8.empty()) return 0;
+    unsigned ms = 0, id = GameTextId(utf8);
+    if (!id || !engine::attempt([&] { ms = hud.help(id); })) return 0;
+    return static_cast<int>(ms);
+}
+#endif
+
 // An LS3D dummy frame of the loader's at a place of the world (not in the scene: a position to point at, as the
 // markers' and the orders' frames are); its Release the loader's (FrameRelease).
-void *DummyFrameAt(const float pos[3]) { return game::g_exe ? MakeDummy(V3{pos[0], pos[1], pos[2]}) : nullptr; }
+void *DummyFrameAt(const float pos[3]) { return HudKnown() ? MakeDummy(V3{pos[0], pos[1], pos[2]}) : nullptr; }
 void DummyFrameMove(void *frame, const float pos[3]) { if (frame) MoveDummy(frame, V3{pos[0], pos[1], pos[2]}); }
 void FrameRelease(void *frame) { Release(frame); }
 
 int HudPictureLoad(MmlMod *mod, const char *file, const char *alpha, std::string *err) {
+#ifdef MML_ENGINE_PORT
+    if (!HudKnown()) { *err = "no HUD bindings"; return 0; }
+#else
     if (!game::g_exe || !E().igraph) { *err = "no game"; return 0; }
+#endif
     if (!file || !*file) { *err = "file: a picture's name (maps\\...)"; return 0; }
     std::string a = alpha ? alpha : "";
     if (!mod)   // the bridge's: one each
         for (const Picture &p : g_pics) if (!p.mod && p.file == file && p.alpha == a) return p.id;
-    void *ig = *reinterpret_cast<void **>(E().igraph);
+    void *ig = Graph();
     if (!ig) { *err = "the game's graphics are not up yet"; return 0; }
     void *tex = nullptr;
     int r = -1;
@@ -322,8 +416,12 @@ int HudPictureLoad(MmlMod *mod, const char *file, const char *alpha, std::string
         return 0;
     }
     Picture p{++g_nextPic, mod, file, a, tex, 0, 0};
+#ifdef MML_ENGINE_PORT
+    auto g = [&] { hud.dimensions(tex, &p.w, &p.h); };
+#else
     auto g = [&] { p.w = game::at<uint16_t>(tex, kTexWidth); p.h = game::at<uint16_t>(tex, kTexHeight); };
-    Guarded(g);
+#endif
+    if (Guarded(g) || p.w <= 0 || p.h <= 0) { *err = "invalid texture dimensions"; Release(tex); return 0; }
     g_pics.push_back(p);
     return p.id;
 }
@@ -351,11 +449,19 @@ void *HudPictureTexture(int picture) {
 }
 
 int HudConsole(const std::string &utf8, uint32_t argb, std::string *err) {
+#ifdef MML_ENGINE_PORT
+    if (!HudKnown()) { *err = "no HUD bindings"; return 0; }
+#else
     if (!game::g_exe || !E().hud || !E().hudConsoleAdd) { *err = "no game"; return 0; }
+#endif
     if (utf8.empty()) { *err = "text: the line"; return 0; }
     std::string a = GameAnsi(utf8);
     if (a.size() > 63) a.resize(63);   // (it copies 64 bytes: the line must end in them)
+#ifdef MML_ENGINE_PORT
+    auto f = [&] { hud.console(a.c_str(), argb & 0xFFFFFFu); };
+#else
     auto f = [&] { reinterpret_cast<HudConsoleFn>(E().hudConsoleAdd)(E().hud, nullptr, a.c_str(), argb & 0xFFFFFFu); };
+#endif
     if (Guarded(f)) { *err = "ConsoleAddText faulted"; return 0; }
     return 1;
 }
@@ -391,6 +497,12 @@ bool HudMarkerRemove(MmlMod *mod, int id) {
     return false;
 }
 
+void HudPrepare() {
+    for (auto &m : g_markers) if (m.radar && m.frame) {
+        V3 at;
+        if (Place(m, &at)) m.radar->set(at);
+    }
+}
 void HudPass() {
     if (g_markers.empty() || MissionState() != MML_MISSION_RUNNING) return;
     MmlRenderCamera c{};
@@ -412,7 +524,11 @@ std::vector<MmlMod *> g_hudHiders;   // each holder once; the bridge's is null
 bool HudGameHidden() { return !g_hudHiders.empty(); }
 
 int HudGame(MmlMod *mod, int show, std::string *err) {
+#ifdef MML_ENGINE_PORT
+    if (!HudKnown()) { *err = "no HUD bindings"; return -1; }
+#else
     if (!game::g_exe || !E().hudDrawAll) { *err = "this build's HUD is not known"; return -1; }
+#endif
     auto it = std::find(g_hudHiders.begin(), g_hudHiders.end(), mod);
     if (show == 0 && it == g_hudHiders.end()) {
         g_hudHiders.push_back(mod);
@@ -441,14 +557,29 @@ void HudMissionClose() {
     g_compassOurs = nullptr;
 }
 
+#ifdef MML_ENGINE_PORT
+void EngineHudFrameGone(void *object) {
+    if (object == g_compassPrev) g_compassPrev = nullptr;
+    for (size_t i = 0; i < g_markers.size();)
+        if (object == g_markers[i].frame) Drop(i);
+        else ++i;
+}
+#endif
 void HudActorGone(void *actor) {
+#ifdef MML_ENGINE_PORT
+    if (g_markers.empty()) return;
+    void *model = actor ? engine::world.frame(actor) : nullptr;
+#else
     if (game::g_exe && E().hudCar && game::LastCar() == actor)
         game::at<void *>(reinterpret_cast<void *>(E().hud), E().hudCar) = nullptr;
     void *model = actor ? game::at<void *>(actor, game::kActorFrame) : nullptr;
+#endif
     if (!model) return;
+    if (g_compassPrev == model) g_compassPrev = nullptr;
     for (size_t i = 0; i < g_markers.size();) {
         bool on = false;
-        for (void *f = g_markers[i].frame; f && !on; f = game::at<void *>(f, game::kFrameParent)) on = f == model;
+        void *f = g_markers[i].frame;
+        for (int j = 0; f && !on && j < 256; ++j) { on = f == model; if (!on) f = Parent(f); }
         if (on) Drop(i);
         else i++;
     }
@@ -504,9 +635,9 @@ bool HudMethod(const std::string &method, const std::string &paramsJson, std::st
             json out = {{"markers", list}, {"pictures", pics}, {"compass_by", g_compassBy}};
             if (HudKnown()) {
                 auto f = [&] {
-                    out["hud_flags"] = game::at<uint32_t>(reinterpret_cast<void *>(E().hud), E().hudFlags);
-                    char b[16];
-                    snprintf(b, sizeof b, "0x%08X", static_cast<unsigned>(reinterpret_cast<uintptr_t>(CompassField())));
+                    out["hud_flags"] = HudFlags();
+                    char b[24];
+                    snprintf(b, sizeof b, "0x%0*llX", int(2 * sizeof(void *)), static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(CompassField())));
                     out["compass_target"] = b;
                 };
                 Guarded(f);
@@ -540,7 +671,13 @@ bool HudMethod(const std::string &method, const std::string &paramsJson, std::st
                 frame = ActorFrame(actor);
                 if (!frame) { *reply = "hud.marker: on: the actor has no model"; return true; }
                 if (p.contains("bone") && p["bone"].is_string()) {
+#ifdef MML_ENGINE_PORT
+                    void *b = nullptr;
+                    auto name = p["bone"].get<std::string>();
+                    engine::attempt([&] { b = engine::world.frames->find(frame, name.c_str()); });
+#else
                     void *b = game::FindChild(frame, p["bone"].get<std::string>().c_str());
+#endif
                     if (!b) { *reply = "hud.marker: bone: not in its model"; return true; }
                     frame = b;
                 }

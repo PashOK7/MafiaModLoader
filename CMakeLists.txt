@@ -16,80 +16,8 @@ add_link_options(/DEBUG /OPT:REF /OPT:ICF)
 set(MML_OUT ${CMAKE_BINARY_DIR}/out)   # the layout of <game>: MafiaModLoader.asi, mml/mods/<id>/...
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-# ---- shaders compiled in a mod's build: fxc (shader model 5 and lower: Direct3D 9 to 11) or dxc (6 and up:
-# Direct3D 12), both from the Windows SDK this build uses
-cmake_host_system_information(RESULT kits QUERY WINDOWS_REGISTRY
-    "HKLM/SOFTWARE/Microsoft/Windows Kits/Installed Roots" VALUE KitsRoot10 VIEW BOTH)
-if(NOT kits)
-    set(kits "C:/Program Files (x86)/Windows Kits/10")
-endif()
-set(MML_SDK_BIN "${kits}/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64")
-find_program(MML_FXC fxc HINTS ${MML_SDK_BIN} NO_DEFAULT_PATH)
-find_program(MML_FXC fxc)
-find_program(MML_DXC dxc HINTS ${MML_SDK_BIN} NO_DEFAULT_PATH)
-find_program(MML_DXC dxc)
-
-# mml_shaders(<target> <tag> <dir> <file>:<entry>:<profile>[:<name>] ...): each entry point compiled at build time
-# (optimised, warnings as errors) into a header `shaders/<name>.h` of the target's, its bytecode as `k<name>[]`
-# (fxc: const BYTE, so <windows.h> first; dxc: const unsigned char). <file> is relative to <dir>; the SDK's
-# sdk/include is on the include path (`#include "mml/gfx/frame.hlsli"`); a change to the file or to any .hlsli
-# in its active preprocessor include graph compiles it again. Optimization is bounded;
-# a repeated timeout with identical inputs fails before starting the optimizer again.
-set(MML_SHADER_TIMEOUT 60 CACHE STRING "Maximum seconds per optimized shader (positive, never unlimited)")
-function(mml_shaders target tag dir)
-    set(gen ${CMAKE_BINARY_DIR}/shaders/${tag})
-    set(headers)
-    foreach(spec ${ARGN})
-        string(REPLACE ":" ";" parts "${spec}")
-        list(LENGTH parts n)
-        if(n LESS 3)
-            message(FATAL_ERROR "${tag} SHADERS ${spec}: <file>:<entry>:<profile>[:<name>]")
-        endif()
-        list(GET parts 0 file)
-        list(GET parts 1 entry)
-        list(GET parts 2 profile)
-        set(language_args)
-        if(n GREATER 4)
-            list(GET parts 4 language_version)
-            list(APPEND language_args --hlsl-version ${language_version})
-        endif()
-        set(name ${entry})
-        if(n GREATER 3)
-            list(GET parts 3 name)
-        endif()
-        cmake_path(ABSOLUTE_PATH file BASE_DIRECTORY ${dir} NORMALIZE OUTPUT_VARIABLE src)
-        cmake_path(GET src PARENT_PATH srcdir)
-        set(out ${gen}/shaders/${name}.h)
-        set(depfile ${out}.d)
-        set(sdkinc ${CMAKE_SOURCE_DIR}/sdk/include)
-        if(profile MATCHES "_6_")
-            if(NOT MML_DXC)
-                message(FATAL_ERROR "${tag}: ${profile} needs dxc (the Windows SDK's), not found")
-            endif()
-            set(compiler ${MML_DXC})
-            set(kind dxc)
-        else()
-            if(NOT MML_FXC)
-                message(FATAL_ERROR "${tag}: ${profile} needs fxc (the Windows SDK's), not found")
-            endif()
-            set(compiler ${MML_FXC})
-            set(kind fxc)
-        endif()
-        add_custom_command(OUTPUT ${out}
-            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/compile_shader.py
-                --compiler ${compiler} --kind ${kind} --source ${src} --entry ${entry}
-                --profile ${profile} --name ${name} --output ${out} --depfile ${depfile}
-                --include ${srcdir} --include ${sdkinc} --timeout ${MML_SHADER_TIMEOUT} ${language_args}
-            DEPENDS ${src} ${CMAKE_SOURCE_DIR}/tools/compile_shader.py DEPFILE ${depfile}
-            COMMENT "${tag}: ${file} ${entry} (${profile}; limit ${MML_SHADER_TIMEOUT}s)" VERBATIM)
-        # Compile one entry explicitly before requesting the whole mod. This target
-        # neither builds unrelated shader entries nor runs the mod's C++/link steps.
-        add_custom_target(${target}_shader_${name} DEPENDS ${out})
-        list(APPEND headers ${out})
-    endforeach()
-    target_sources(${target} PRIVATE ${headers})
-    target_include_directories(${target} PRIVATE ${gen})
-endfunction()
+include(cmake/MmlShaders.cmake)
+include(cmake/MmlUpscaler.cmake)
 
 
 if(CMAKE_SIZEOF_VOID_P EQUAL 4)
@@ -186,16 +114,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
         target_compile_options(Jolt PUBLIC /Zc:__cplusplus)   # (Jolt's headers read __cplusplus)
     endif()
 
-    # the loader's own shaders (host/gfx.cpp: the graphics bridge)
-    mml_shaders(MafiaModLoader host ${CMAKE_SOURCE_DIR}/host/shaders
-        bridge9.hlsl:VsQuad:vs_3_0 bridge9.hlsl:PsDepth:ps_3_0 bridge9.hlsl:PsComposite:ps_3_0
-        bridge9.hlsl:VsMotion:vs_3_0 bridge9.hlsl:VsMotionSkin:vs_3_0 bridge9.hlsl:PsMotion:ps_3_0 bridge9.hlsl:PsMotionAll:ps_3_0 bridge9.hlsl:PsGamma:ps_3_0
-        bridge11.hlsl:VsFullScreen:vs_5_0 bridge11.hlsl:PsStretch:ps_5_0 bridge11.hlsl:PsPreComposite:ps_5_0
-        bridge11.hlsl:PsPreTemporal:ps_5_0 bridge11.hlsl:PsUpDepth:ps_5_0 bridge11.hlsl:PsUpMotion:ps_5_0
-        skin9.hlsl:VsSkin:vs_3_0 skin9.hlsl:PsSkin:ps_3_0 skin9.hlsl:VsSkinDepth:vs_3_0 skin9.hlsl:VsSkinMotion:vs_3_0
-        sun_shadow9.hlsl:VsSunShadow:vs_3_0 sun_shadow9.hlsl:PsSunShadow:ps_3_0
-        shadow_receivers11.hlsl:CsShadowReceivers:cs_5_0
-        mesh_shadow9.hlsl:VsMeshShadow:vs_3_0 mesh_shadow9.hlsl:PsMeshShadow:ps_3_0)
+    mml_host_shaders(MafiaModLoader)
 
     # mml_add_mod(<id> <dir> <sources...> [SHADERS <file>:<entry>:<profile>[:<name>] ...]): a native mod:
     # <out>/mml/mods/<id>/<id>.dll, its mod.json and, when it has them, its config.json (the defaults of its settings)
@@ -368,16 +287,8 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
     mml_add_mod(fsr ${CMAKE_SOURCE_DIR}/mods/examples/fsr mods/examples/fsr/fsr.cpp
         SHADERS fsr.hlsl:FsrPrepare:ps_5_0 fsr.hlsl:FsrComposite:ps_5_0)
     mml_add_mod(antialiasing ${CMAKE_SOURCE_DIR}/mods/examples/antialiasing
-        mods/examples/antialiasing/antialiasing.cpp
-        mods/examples/fsr/fsr.cpp mods/examples/dlss_nr/dlss_nr.cpp
-        SHADERS ../fsr/fsr.hlsl:FsrPrepare:ps_5_0 ../fsr/fsr.hlsl:FsrComposite:ps_5_0
-                ../dlss_nr/dlss_nr.hlsl:PsPrepare:ps_5_0 ../dlss_nr/dlss_nr.hlsl:PsComposite:ps_5_0
-                ../dlss_nr/dlss_nr.hlsl:PsDebug:ps_5_0 ../dlss_nr/dlss_nr.hlsl:PsCopyIn:ps_5_0
-                ../dlss_nr/dlss_nr.hlsl:PsCopyScene:ps_5_0 ../dlss_nr/dlss_nr.hlsl:PsBlend:ps_5_0
-                ../dlss_nr/dlss_nr.hlsl:PsMvecIn:ps_5_0)
-    target_compile_definitions(mod_antialiasing PRIVATE MML_ANTIALIASING_COMBINED)
-    target_include_directories(mod_antialiasing PRIVATE third_party/json)
-    target_link_libraries(mod_antialiasing PRIVATE d3d11)
+        mods/examples/antialiasing/antialiasing.cpp)
+    mml_upscaler_front(mod_antialiasing)
     mml_add_mod(puppet ${CMAKE_SOURCE_DIR}/mods/examples/puppet mods/examples/puppet/puppet.cpp)
     mml_add_mod(tally ${CMAKE_SOURCE_DIR}/mods/examples/tally mods/examples/tally/tally.cpp)
     mml_add_mod(orbit_cam ${CMAKE_SOURCE_DIR}/mods/examples/orbit_cam mods/examples/orbit_cam/orbit_cam.cpp)
@@ -829,20 +740,7 @@ else()
     endif()
     if(fsr_available OR MML_NGX)
         mml_mod64(antialiasing mods/examples/antialiasing/antialiasing64.cpp)
-        target_compile_definitions(mod64_antialiasing PRIVATE MML_ANTIALIASING_COMBINED)
-        if(fsr_available)
-            target_sources(mod64_antialiasing PRIVATE mods/examples/fsr/fsr64.cpp)
-            target_compile_definitions(mod64_antialiasing PRIVATE MML_ANTIALIASING_FSR)
-            target_include_directories(mod64_antialiasing PRIVATE "${fsr_sdk}/Kits/FidelityFX/api/include"
-                "${fsr_sdk}/Kits/FidelityFX/upscalers/include")
-            target_link_libraries(mod64_antialiasing PRIVATE d3d12)
-        endif()
-        if(MML_NGX)
-            target_sources(mod64_antialiasing PRIVATE mods/examples/dlss_nr/dlss_nr64.cpp)
-            target_compile_definitions(mod64_antialiasing PRIVATE MML_ANTIALIASING_DLSS)
-            target_include_directories(mod64_antialiasing PRIVATE ${ngx_dir}/include third_party/_deps/vulkan third_party/json)
-            target_link_libraries(mod64_antialiasing PRIVATE ${ngx_dir}/lib/nvsdk_ngx_s.lib version)
-        endif()
+        mml_upscaler_side(mod64_antialiasing "${fsr_available}" "${MML_NGX}")
     endif()
     # the offline tests' 64-bit half (tests/run_tests.py copies it and the sidecar into the stand-in game's folder)
     add_library(testmod64_side_test SHARED tests/mods/side_test/side_test64.cpp)

@@ -1,0 +1,11 @@
+struct MmlWalkerScope {
+    void *token;
+    MmlWalkerScope(unsigned op, void *p) : token(mml_engine_walker_begin(op,p)) {}
+    ~MmlWalkerScope() { if (token) mml_engine_walker_end(token); }
+};
+static int mmlWalkerStep(S_vector start, S_vector move, float radius, S_vector *point, S_vector *normal,
+                         unsigned moving, unsigned level)
+{
+    if (!mml_engine_walker_step(&start.x, &move.x)) return 0;
+    return gifCollision.TestSphereB(start,move,radius,point,normal,moving,level);
+}

@@ -835,7 +835,7 @@ C_I3D_cache,,0x20,dirs_cap,ptr,st0rm94,[H] (i3d_cache.md; 1.2 not carried: no ac
 C_I3D_cache,,0x24,size_limit,i32,st0rm94,"[H] g_i3d_model_cache_size_limit, = 0x100 (i3d_cache.md; 1.2 not carried: no access in the paired code)"
 C_mission,0x10,0x10,scene,ptr:I3D_scene,game.h,kMissionScene
 C_mission,0x24,0x24,game,ptr:C_game,game.h,kMissionGame
-C_mission,0x68,0x68,name,chars[32],game_build.h,missionName
+C_mission,0x68,0x68,name,str,game_build.h,missionName
 C_player,,0x628,field_628,f32,st0rm94,[M] = 1.0f (player_ctor) (player.md; 1.2 not carried: accesses disagree {'0x628': 1})
 C_player,,0x680,field_680,i32,st0rm94,[M] = 3 (player_ctor) (player.md; 1.2 not carried: accesses disagree {'0x680': 1})
 C_player,0xA9C,0xA9C,drive_primary_bits,u16,st0rm94,"[H] one bit per driving axis (1 steer, 2 accel (player.md; 1.2 carried: 14 of 14 accesses)"

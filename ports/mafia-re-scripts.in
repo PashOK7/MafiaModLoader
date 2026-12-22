@@ -1,0 +1,59 @@
+// Compiled in the private VC6 overlay using the engine's object and heap.
+#include "mml/engine_scripts.h"
+#include <stddef.h>
+
+struct MmlSourceProgram {
+    static unsigned __cdecl commands(void *program, const MmlEngineCommand **first) {
+        C_program *p = (C_program *)program;
+        unsigned n = p->instructions.size();
+        if (first) *first = n ? (const MmlEngineCommand *)&p->instructions[0] : NULL;
+        return n;
+    }
+    static void bind() {
+        MmlEngineScripts b;
+        b.size = sizeof b;
+        b.pc = offsetof(C_program, cur_command);
+        b.previous = offsetof(C_program, prev_command);
+        b.saved = offsetof(C_program, saved_code);
+        b.actor = offsetof(C_program, actor);
+        b.priority = offsetof(C_program, ai_priority);
+        b.floats = offsetof(C_program, float_regs);
+        b.float_count = offsetof(C_program, num_float_regs);
+        b.frames = offsetof(C_program, frame_regs);
+        b.frame_count = offsetof(C_program, num_frame_regs);
+        b.actors = offsetof(C_program, actor_regs);
+        b.actor_count = offsetof(C_program, num_actor_regs);
+        b.allocate = allocate;
+        b.create = create;
+        b.done = done;
+        b.destroy = destroy;
+        b.commands = commands;
+        b.compile = compile;
+        b.decode = decode;
+        b.process = process;
+        b.forget = forget;
+        b.debug_text = 1;
+        mml_engine_bind_scripts(&b);
+    }
+    static void *__cdecl allocate(unsigned n) { return ::operator new(n); }
+    static void *__cdecl create() {
+        C_program *p = new C_program;
+        if (p) p->Init();
+        return p;
+    }
+    static void __cdecl done(void *p) { ((C_program *)p)->Done(); }
+    static void __cdecl destroy(void *p) { delete (C_program *)p; }
+    static int __cdecl compile(void *p, char *source, int *offset, int *length) {
+        C_program *pr = (C_program *)p;
+        pr->SetSourceCode(source);
+        return pr->Compile(source, true, offset, length);
+    }
+    static int __cdecl decode(void *p, char *line, int *len) {
+        return ((C_program *)p)->DecodeInstruction(line, *len);
+    }
+    static void __cdecl process(void *p, unsigned ms) { ((C_program *)p)->CallProcess(ms); }
+    static void __cdecl forget(void *p, void *actor) { ((C_program *)p)->InvalidateActorReg((C_actor *)actor); }
+};
+typedef char MmlInstructionSize[sizeof(MmlEngineCommand) == sizeof(C_program::S_instruction) &&
+    offsetof(MmlEngineCommand, operand) == offsetof(C_program::S_instruction, params) ? 1 : -1];
+void mmlBindScripts() { MmlSourceProgram::bind(); }

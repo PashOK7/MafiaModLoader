@@ -1,13 +1,18 @@
 # MafiaModLoader
 
-A mod loader for **Mafia: The City of Lost Heaven** (2002; Steam/GOG 1.2 and the original 1.0), made for AI agents.
-An agent connects over MCP and works with the live game: starts it, plays it, changes it, writes mods for it and
-reloads them while it runs.
+A mod loader and SDK for **Mafia: The City of Lost Heaven** (2002).
+Build mods in C, C++ or Rust. An AI agent can use MCP to start a game, inspect a mission,
+test a change and reload a mod while the game runs.
 
-The host and SDK target both game builds. Download the [player runtime](https://github.com/PashOK7/MafiaModLoader/releases/latest). Individual
-validation results and open defects are recorded in [current status](docs/STATUS.md).
-The [November update notes](docs/PATCHNOTES_2026-11-15.md) explain the cumulative changes since the
-October 31 GitHub main. A locally installed build is not evidence that its source has been published.
+| Game | Where to start |
+|---|---|
+| **Mafia-RE x64** · Toiko Ultra Hotfix 1 | [Verify the build, compile from `main` and install](docs/HF1_QUICKSTART.md). Experimental native x64 support. |
+| **Retail 1.2 and 1.0** · Steam/GOG and original | [Player runtime](https://github.com/PashOK7/MafiaModLoader/releases/latest) or [build the retail loader](#retail-quick-start). |
+
+For x64 mods see [LoadRemover in C](mods/examples/load_remover/README.md) and
+[FPS Unlock in C++](mods/examples/fps_unlock/x64.md). Both use the shared SDK.
+The x64 host also [recognizes existing Win32 SDK mods](docs/COMPAT32.md) when their
+requirements are available. See [current validation and known issues](docs/STATUS.md).
 
 ## What your AI agent can do with it
 
@@ -45,13 +50,15 @@ October 31 GitHub main. A locally installed build is not evidence that its sourc
 
 | Part | What it is |
 |---|---|
-| `host/` | `MafiaModLoader.asi`: the loader inside the game (loaded by [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader)) |
+| `host/` | Shared services and the retail `MafiaModLoader.asi` loaded by [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader) |
+| `ports/` | Native engine host, Hf1 adapter, launcher and build targets |
+| `compat32/` | Win32 mod worker and x64 host connection |
 | `sdk/` | `mml.h`: the one C header every mod is written against |
 | `mcp/` | the MCP server (Rust): the agent's tools |
-| `mods/` | `core` (the game's live state) and small examples, all off by default |
+| `mods/` | Core and examples. Each manifest specifies its target builds and defaults. |
 | `knowledge/` | what is known about the game's code: functions, names, calls, notes |
 
-## Quick start
+## Retail quick start
 
 Needs Windows, Visual Studio 2022 (C++ x86), CMake 3.24+, Rust, Python 3.10+ and the game (1.2 or 1.0).
 
@@ -70,13 +77,13 @@ python tools/kb_strings.py                            :: the knowledge base's st
 For Codex, see [agent client setup](docs/AGENT_SETUP.md); it uses `config.toml`. The agent starts with
 [AGENTS.md](AGENTS.md), read in full (it exceeds Codex's default instruction size limit).
 
-## Example mod
+## Retail example mod
 
 Mafia Ragdolls uses the loader's human poses, collision queries and game camera to
 give characters physical reactions to bullets, vehicle impacts and explosions. It
 supports Mafia 1.0 and 1.2. [Source and installation](https://github.com/PashOK7/mafia-ragdoll-mml) · [Download](https://github.com/PashOK7/mafia-ragdoll-mml/releases/latest).
 
-## Player packages
+## Retail player packages
 
 With the x86 and x64 release outputs available, `python tools/player_release.py` builds the
 base, the full player runtime, and the FFmpeg video add-on under `build/dist/`. The base

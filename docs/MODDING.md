@@ -20,10 +20,11 @@ makes `mods/my_mod/` and adds its line to `CMakeLists.txt`:
 | File | What |
 |---|---|
 | `my_mod.cpp` | a small working mod: an overlay line, a hotkey from its settings, a command. Cut what you do not need |
-| `mod.json` | the manifest: `id` (its folder, its DLL, its commands' prefix), `name`, `version`, `entry`, `enabled`, `load_order`, `depends`, `gfx` (true: it draws through the graphics bridge: "Effects over the frame"), `settings` (its page in the game's Options > Mods: "Settings in the game's Options"), `builds` (the game's builds it is made for, `["1.2", "1.0"]`: on another it is not loaded and gives the game none of its files, `mods.list` says why; absent: every build) |
+| `mod.json` | the manifest: `id` (its folder, its DLL, its commands' prefix), `name`, `version`, `entry`, `enabled`, `load_order`, `depends`, `gfx` (true: it draws through the graphics bridge: "Effects over the frame"), `settings` (its page in the game's Options > Mods: "Settings in the game's Options"), `builds` (use explicit IDs for [engine ports](#targeting-the-engine-ports), existing Win32 SDK DLLs also qualify for [automatic compatibility on x64](COMPAT32.md)). `mods.list` explains exclusions |
 | `config.json` | the defaults of its settings (optional) |
 
-A mod is a 32-bit DLL with three exports; `sdk/include/mml/mml.h` is the whole contract (read it once, it is short):
+Compile native mods for the host process (32-bit for retail and `mafia-re-x86`, 64-bit for `mafia-re-x64`).
+The three exports are defined in `sdk/include/mml/mml.h`.
 
 ```c
 MML_EXPORT uint32_t mml_mod_api(void) { return MML_API_VERSION; }
@@ -118,6 +119,40 @@ mml::entry!(load);   // mml_mod_api, mml_mod_load, mml_mod_unload
   `MmlHost` has no safe method in the crate. In a lab: copy `build/x86/harness/mml/mods/kit_rs` into the lab's `mml/mods`, `mod.load` it, and take it
   out after.
 
+### Targeting the engine ports
+
+Start with the [native Hf1 setup](HF1_QUICKSTART.md). Two examples use the
+same SDK with independent settings and cleanup. [LoadRemover](../mods/examples/load_remover/README.md)
+controls the loading screen in C. [FPS Unlock](../mods/examples/fps_unlock/x64.md)
+requests a clock policy in C++. Both have x64-specific manifests and native DLLs.
+
+For a new native mod, use an explicit `builds` entry. Existing Win32 SDK mods
+are [recognized automatically on x64](COMPAT32.md), including retail-only
+manifests. Check `sdk.capabilities.compat32.functions` for their supported
+subset. An AMD64 DLL cannot run on Win32.
+
+Use `mafia-re-x86` or `mafia-re-x64` only for a native DLL
+compiled and reviewed for that process. The in-process DLL always goes in
+`entry`. The `entry64` field always names an out-of-process worker, including
+on the x64 host. Use `requires_events` for render stages. Check
+`render_device(9)` at draw time and release default-pool resources when
+`DEVICE_RESET_BEGIN` arrives. Only a successful `DEVICE_RESET_END` permits
+recreating those resources.
+
+Use the optional arrays `"requires_sdk": ["human_player", "draw_text"]` and
+`"requires_events": ["FRAME", "MISSION_TICK"]` in a manifest to declare hard
+dependencies. `sdk.capabilities` lists the exact case-sensitive names. A
+missing requirement keeps the mod from loading and appears in `mods.list`.
+On retail, mods with hard requirements register their files at normal mod
+load after SDK setup. Omit these arrays if a mod must supply early files.
+The host can accept an event subscription even if the current scene or
+device never produces that event. Check each call's result.
+
+Check optional C functions with `MML_HAS(host, draw_text)` or Rust functions
+with `host_has!(host, draw_text)`. A sparse table can cover a member in its
+byte count while leaving the function pointer null. Guard optional groups
+before calling them, including when registering an event handler.
+
 ## 2. Build it, put it into the game, look
 
 ```bat
@@ -166,6 +201,133 @@ in a hand, a car made over the river, an exhaust under the elevated railway.
 ## 3. What the host gives a mod
 
 Everything below is a member of `MmlHost` (`H->...`); `M` is the mod. Calls into a mod happen on the game thread.
+
+### Mission loading and prepared resources
+
+The five optional loading functions on `MmlHost` run on the game thread.
+Use `MML_HAS` for each one, or list the required names in `requires_sdk`.
+The Hf1 x64 adapter supplies them on the verified fast path. Retail builds
+report them in `sdk.capabilities.missing`. The loader keeps its accelerated
+defaults when no mod makes a request.
+
+```c
+static int stream_nearby(const MmlHost *h, MmlMod *m) {
+    MmlLoadingState state = {0};
+    MmlLoadingPolicy p = {0};
+    state.size = sizeof state;
+    if (!MML_HAS(h, loading_state) || !MML_HAS(h, loading_policy) ||
+        !h->loading_state(m, &state) || !(state.supported & MML_LOAD_BLOCKS))
+        return 0;
+    p.size = sizeof p;
+    p.mask = MML_LOAD_BLOCKS;
+    p.near_m = 32.f;
+    p.block_us = 1800;
+    return h->loading_policy(m, &p);
+}
+```
+
+`loading_policy` replaces **all** claims by this mod. Each bit in `mask`
+has one owner, shown by `owned` for the caller and `claimed` for the union.
+A bit in `disabled` must also be in `mask`. Other requested bits keep the
+optimization on. Unknown, unsupported, conflicting or invalid requests
+fail as a unit and leave the prior policy intact. Pass NULL to release.
+Unload, reload and fault cleanup release this owner's requests. Any number
+of mods can observe the service without owning any setting.
+
+| Group under `MML_LOAD_` | Scope and defaults |
+|---|---|
+| `BLOCKS` | First activation radius 24 m, growth 40 m per batch, 2200 µs after first submission |
+| `LIGHTMAPS` | Eligible single-state lighting, 1250 µs per batch |
+| `MODELS` | Refill detached models and textures, 3200 µs in menus or pause, 1250 µs in play |
+| `STOCK` | Refill exact native allocations, 3000 µs at startup, 900 µs in menus, 350 µs in play |
+| `PRESENT`, `CLOCK` | Submit early, pace the remaining script-locked startup ticks. The script still decides when input is allowed. |
+| `PLACEMENTS`, `VEHICLES`, `SKIDS` | Prepared placement rows, optimized vehicle settling, grow tyre mark storage on demand |
+| `COMMANDS`, `FACES`, `SPATIAL` | Reuse script command lookups, compact face visits, defer spatial sound setup |
+| `HIDE_PROGRESS` | Hold the previous scene during the transition. Disabling this bit allows throttled progress draws. Native capture is preserved. |
+
+Zero tuning fields select defaults. Distances accept 1 to 1024 m and
+budgets 100 to 8000 µs. A native operation already in progress finishes
+even if the budget expires. Model and allocation refill changes apply
+between batches. Previously prepared entries stay valid. Other settings
+are sampled at the next load request, before save callbacks. In-flight
+work drains under the captured settings. Compare `active_disabled` with
+`policy.disabled` to distinguish the two.
+
+For example, set `MML_LOAD_HIDE_PROGRESS` in both `mask` and `disabled` to
+show progress. To hide it again while retaining ownership, keep the same
+mask and clear the bit in `disabled`. Check `state.supported` first. The
+group adds one mask bit and leaves the ABI layout and function count unchanged.
+`MML_LOAD_PRESENT` independently governs early scene submission.
+
+`loading_state` copies the current counts and timings. Set `size` first.
+The inventory publishes totals after `ram_ready`. `read_bytes`, `reads` and
+`ram_reads` describe the last completed foreground reader session. First
+submission, first unlocked input dispatch and its submitted frame have
+separate times in milliseconds since the native request. Zero means the
+event has not been observed. Menu selection and display scanout are outside
+that interval. Frame counters cover entry observation only.
+
+`loading_model` copies a UTF-8 path and ready/pending flags for an index
+below `model_count`. Look it up again after catalog changes. Use that
+path with `loading_prioritize` to move a pending model to the next model
+slot. An already prepared model succeeds immediately. Preparation is
+shared, so hints are one-shot and confer no ownership. Scene objects
+never return to the pool.
+
+`loading_read` copies an exact range of a resident archive file by its
+actual filename (for example a model's `.4ds` file). Pass offset and count
+zero, a null destination and a valid length pointer to query size. File
+resolution uses the native namespace. A miss, override, unsupported file,
+invalid range or active reader returns zero without reading a fallback body.
+Use `file_read` separately if a synchronous fallback is appropriate.
+
+Rust exposes the same five names on `Host`, with optional results for
+reads and queries. The wrapper supplies struct sizes. For example,
+`host.loading_read(path, 0, &mut [])` returns the resident length and
+`host.loading_policy(None)` releases all this mod's claims. See
+[`sdk_interop_probe`](../tests/mods/sdk_interop_probe/sdk_interop_probe.cpp)
+for a working C++ consumer.
+
+### Frame pacing and elapsed time
+
+The Hf1 x64 adapter supports two optional game-thread calls. A mod may
+inspect `pacing_state` without owning the clock. Only one mod at a time
+may set a `pacing_policy`. Check availability and the supported loop mask
+before requesting a change. The retail hosts omit both services.
+
+```c
+static int claim_game_clock(const MmlHost *h, MmlMod *m) {
+    MmlPacingState s = {0};
+    MmlPacingPolicy p = {sizeof p, MML_PACE_GAME, 0, 0};
+    s.size = sizeof s;
+    if (!MML_HAS(h, pacing_state) || !MML_HAS(h, pacing_policy) ||
+        !h->pacing_state(m, &s) || !(s.supported & MML_PACE_GAME)) return 0;
+    return h->pacing_policy(m, &p);
+}
+```
+
+Use `MML_PACE_GAME` for play and racing, `MML_PACE_MENU` for menus,
+pause and credits, or their bitwise OR. Zero `max_fps` removes the
+wait. A positive cap must be in the range 20 through 10000. Keep
+`reserved` zero. Passing NULL releases the caller's claim. Unload
+and callback fault also release it. Ownership or policy changes advance
+`generation`. A conflicting request fails without replacing the owner.
+The Rust `Host` wrappers are `pacing_state()` and `pacing_policy(Some(&p))`.
+Use `pacing_policy(None)` to release.
+
+Use `MML_EVENT_MISSION_TICK` and its fractional seconds for simulation.
+An integer-only countdown may receive zero milliseconds on a real update.
+The clock sample reports the unscaled interval in `duration_ns` and
+`frame_ms`. The timer conversion reports `step_ms` and the retained
+fraction in `carry_ms`. `frames` counts submissions and `steps` counts
+clock samples across both loops. Neither is a mission timer. The
+vehicle physics event may run several times in one update. Its own
+interval belongs to one solve.
+
+The [x64 FPS client](../mods/examples/fps_unlock/x64.cpp) requests
+both loops by default. F11 toggles the policy. Shift+F11 toggles
+the overlay. Use `fps_unlock.status` to distinguish a configured
+client from an active owner. See [measurements and remaining checks](FRAME_PACING.md).
 
 ### Events (`H->subscribe(M, type, fn, user)`)
 
@@ -275,7 +437,8 @@ H->render_camera(&cam);          /* view, proj (the device's), eye, axes, fields
 
 ### Native sniper optics
 
-`scope_lens_set` acquires or updates a native D3D8 sniper lens in Mafia 1.2 and 1.0. All settings are copied.
+`scope_lens_set` acquires or updates a native D3D8 sniper lens in Mafia 1.2, 1.0 and Hf1 x64.
+The Hf1 host owns the AMD64 hooks. Win32 mods can request the same lens. All settings are copied.
 One mod owns the lens at a time. Passing NULL releases the caller's claim. Unload and a mod fault release it
 automatically. Both calls run on the game thread. The API is a suffix of API 1, so check `MML_HAS` first.
 
@@ -528,6 +691,11 @@ settings or activate unloaded blocks. Rust `host.scene_draw_collect(lo,hi)` copi
 into owned storage. Full native preparation is currently expensive; cache immutable geometry separately from
 same-frame instance publication. The river-water normal path uses this source service following reflection
 plan step18; later filtering, lighting, lifecycle, old-capture removal and performance gates remain open.
+
+Hf1 uses the same query and missing-region contract. The native host saves
+both the D3D8 wrapper's bindings and the D3D9 state. Hf1 callbacks receive
+borrowed texture interfaces and require a native observer. A Win32 DLL can
+request city residency and texture prefetch independently.
 
 Procedural billboards are an explicit opt-in: check `MML_HAS(host,scene_draw_collect_ex)` and call it with
 `MML_SCENE_COLLECT_BILLBOARDS`. Legacy collection retains its missing-box behavior. During a kind3 source
@@ -881,6 +1049,11 @@ the whole group. Initialize each output's `size` to its structure size. Rust pro
   is a diagnostic hint. Hardware output requires a separate device test. Muting leaves bindings,
   acquisition and other effects alone. It grants no DirectInput device ownership.
 
+On Hf1 the SDK reads the active IJoy list and the game's own five effect slots.
+Use `ffb_state` and `ffb_device` in either client. A detected joystick may have
+no steering or throttle binding. Check those indices before assuming the wheel
+has active feedback.
+
 Reset accumulated effects on car change and mission exit. A client driving hardware should also
 stop output when paused, on loss of focus or device, and if fresh samples stop arriving.
 
@@ -974,6 +1147,12 @@ contact audio and mission lifetime as native ejections. On success it returns th
 number created. On failure it releases the entire attempted batch. Check
 `MML_HAS` before using it. Rust provides `Host::prop_spawn_casings(&[Vec3])`.
 
+The [Hf1 implementation](../knowledge/notes/hf1_prop_dynamics.md) exposes the four
+advanced prop calls to both x64 and Win32 mods. Treat frame and actor values as opaque
+identities. The worker copies each walk request and returns the selected hit to the
+game thread. Return promptly from a sphere test, which can run several times in one
+movement step. A refused CREATE keeps the original object under native control.
+
 For a simulated corpse, `bullet_shape(mod, person, NULL, MML_BULLET_EXTERNAL_SHAPE)`
 excludes its native volumes from projectile queries while the mod supplies the nearest hit
 through `projectile_trace`. Unload and ordinary shape removal stop this exclusion. Check
@@ -981,7 +1160,8 @@ through `projectile_trace`. Unload and ordinary shape removal stop this exclusio
 
 For a ground corpse whose moving contacts the mod simulates, call
 `human_corpse_collision(mod, person, 1)` on the game thread. The host takes the native
-moving proxies out of the dynamic grid and records the original registration. Refresh
+moving proxies out of the dynamic grid and records the original registration.
+The native death animation can continue without reinserting its upper sphere. Refresh
 the claim while the solver owns the body and call with zero on release. The host also
 restores registration on owner teardown, and forgets the claim when the actor or mission
 is destroyed. Calls cannot suppress a living human's moving colliders. Check
@@ -1013,6 +1193,11 @@ input unit. All four calls are available in the Rust SDK and can be discovered o
 hosts with `MML_HAS`.
 
 ### The game's camera: its modes, its field of view
+
+Use `H->player_car(M)` (Rust `host.player_car()`) for the player's current car, or the last
+car shown on the speedometer while on foot. Check `MML_HAS(H, player_car)` on older hosts.
+This is a live actor reference. Resolve it again after changing missions or losing that actor.
+The camera's own `car` can differ while watching another vehicle.
 
 `camera_override` draws the frame from a camera of the mod's while the game's camera goes on as it was. The game's
 own camera manager (G_Camera, driven every frame by the game) is reached too:
@@ -1112,6 +1297,11 @@ n = H->actor_meshes(M, car, pieces, 512);            /* the car's body, doors, w
   a hidden actor-model root while respecting child visibility and nested-model exclusions. Physical car
   geometry uses this option because a bumper camera hides the rendered model. The original service keeps
   its visibility behavior. The Rust `actor_meshes_ex` method accepts the same flags. Unknown flags return -1.
+- Add `MML_ACTOR_MESH_SKINNED` to `actor_meshes_ex` or `frame_meshes` for current SNGM and SMMR
+  positions and normals. This requests LS3D's CPU skin at LOD 0. Check the returned pieces for
+  availability. A mesh with only a GPU palette is omitted. Each visual keeps its own pose even
+  when the model shares triangle indices with another character. Apply the returned world matrix.
+  The bridge equivalent is `actor.meshes {"actor": "player", "skinned": true}`.
 - The arrays are the host's until the next frame: copy what is kept.
 - `call scene.focus {"at": "player", "radius": 30}`, `scene.pieces {"limit"}` (with the scan's numbers),
   `actor.meshes {"actor": "car"}`.
@@ -1458,6 +1648,9 @@ int OnStep(MmlVehicleStep *s, void *user) {      /* every car's physics step (C_
     return 1;                                    /* the game's step skipped: this body is the car's */
 }
 H->vehicle_hook(M, OnStep, NULL);
+/* A parked car may sleep through the hook. To take it over immediately
+ * on activation, call H->vehicle_wake(M, car) if MML_HAS(H, vehicle_wake).
+ * This preserves velocity and pose. No other car needs to be woken. */
 ```
 
 - **Keys and actions kept from the game**: `key_capture` clears the key in LS3D's keyboard state after mods have
@@ -1481,6 +1674,8 @@ H->vehicle_hook(M, OnStep, NULL);
   measured support while the original `C_car::IsCarUsable` runs, including the missions'
   `ISCARUSABLE` command. The original damage, missing-wheel, low-speed and left/right support checks
   remain in that call. Added on-ground bits are restored on return, including exceptional exits.
+  The source port applies the mask to local query values. Hf1 also routes its inlined stationary
+  check in C_car::Update through this provider before deciding to offer a seat.
   The mod's solver owns the external contact forces. Report only supporting contacts from its completed
   step, clear them on support loss or world reset, and return zero while that physics is disabled.
   One provider at a time. Pass NULL to unregister. Unload and fault remove the provider.
@@ -1515,7 +1710,11 @@ remove the filter. The event and its pointers are borrowed for the callback.
 
 `seat` is the native target index, and `source_seat` is -1 when the interaction has no source seat.
 The car can be absent on a native exit notification. `car_entry_can` asks the game whether entry is
-possible. `car_pull_occupant` requests the game's own extraction animation. A mod that defers entry
+possible. `car_pull_occupant` requests the game's own extraction animation.
+An active traffic car may have a visible driver model and no human seat owner.
+In that case only seat zero with a single driver is eligible. A passenger model
+would change which model the game extracts. Leave the exit side clear and
+let the game perform its own space checks. A mod that defers entry
 can use `car_entry_resume` on a later tick with the original `alternate` value. It passes through
 normal entry filters again. Use a world-lifetime check when retaining any actor across ticks.
 Test the appended table entries with `MML_HAS`. The Rust SDK exposes the same phases and operations
@@ -1559,6 +1758,10 @@ game state. An impact may change target state, but must avoid editing the projec
 The optional exclusion callback returns opaque native moving-collision handles to ignore for
 that ray and its native retries. The host preserves the game's original list and restores it
 afterward. Passing NULL unregisters the provider. Unload and callback faults remove the owner.
+When calling `projectile_human_hit`, pass the original segment pointer from
+the winning impact, only once. The same rule applies in a Win32 DLL on Hf1.
+The provider owns the value in `MmlProjectileHit.object`, including its high
+bit. Use `MmlShape.prim` for the exclusion array and keep its native lifetime.
 The Rust SDK exposes `Host::projectile_trace` with three closures. A model that should use the
 game's ordinary damage path can still be represented with `bullet_shape`.
 
@@ -2046,6 +2249,13 @@ if (H->skin_get(M, "Tommy", "base", 0, &m)) {   /* LS3D's own, from the .4ds: bo
 - Cost (Tommy, 778 vertices, measured): LS3D's own two bones 0.017 ms a skinning, the host's with the same weights
   0.023 ms, with 4 bones a vertex 0.04 ms.
 
+The Hf1 x64 adapter supports `skin_get`, `skin_set` and `skin_gpu`
+from both AMD64 and Win32 mods. Supply joint names and the complete
+arrays in the call. The game process owns the resulting copy, the
+device and all shader resources. `skin.state` identifies the active
+provider and reports the GPU draws and any CPU fallback by reason.
+A scene collection still needs CPU coordinates, even during GPU skinning.
+
 **On the GPU** (`H->skin_gpu(M, 1)`, `call skin.gpu {"on": true}`; under a Direct3D 9 wrapper with shader model 3:
 dxwrapper, DXVK): every person's draw (LS3D's single meshes, a mod's skin or LS3D's own) goes through a vertex shader
 that skins his rest pose (the face's morph in it) with his bones' palette and lights him as LS3D's CPU did: LS3D's own
@@ -2272,6 +2482,9 @@ host-owned. Readiness proves native block activation, not support for every mate
 Safe Rust uses `host.scene_residency(Some((lo,hi)))`, `host.scene_residency_camera(Some(radius))`, and
 `host.scene_residency_state()`; None releases. `docs/SCENE_RESIDENCY.md` records native verification and
 ownership semantics. `scene_draw_collect_ex` and `scene_snapshot.h` still diagnose missing source packets.
+The Hf1 host applies both region types after the camera override. It uses
+the native block cache, finishing only the fades created by its own activation
+calls. Releasing a region resumes the game's usual expiration timers.
 
 ### Regional texture prefetch
 
@@ -2294,6 +2507,11 @@ In Rust use `host.scene_texture_prefetch(Some((radius, bytes_per_frame, center))
 `None` to follow the camera, and `host.scene_texture_prefetch_state()`. The service reads static object material
 slots in short slices and supplements the index with observed main-world draws. It retains D3D9 managed 2D
 textures through the active block's lifetime. Reset, leaving the mission and releasing the owner clear the index.
+
+On Hf1 the bundled D3D8 adapter retains the D3D9 texture behind a static
+material. Its private entry point validates the 2D resource type. The host
+checks the wrapper's origin before asking for the actual resource. Unrelated
+wrappers can contribute via draw observation.
 
 `scanned_blocks` counts completed static walks. `native_only` counts indexed textures whose binds this
 service has yet to observe. `native_ready` is the subset whose queued request passed the D3D9 fence.
@@ -2791,6 +3009,13 @@ mod of files alone: `"type": "files"`).
   must not lose).
 - `H->hook(M, address, detour, &original)`: any game function, chained with other mods' hooks; removed when the mod
   unloads. `H->mem_read` / `mem_write` never fault.
+- For a native AMD64 mid hook, cast the callback's context pointer to
+  `MmlMidContext64 *` or use Rust `Host::hook_mid64`. The unmodified Win32
+  record is the first member. Use the full-width registers, especially
+  `rip` for redirection and read-only `rsp` for the stack. A changed low
+  field updates the lower half only if the corresponding full field was
+  left alone. The x64 host preserves enabled AVX registers as well as SSE
+  and x87. The Win32 compatibility process has no access to this hook.
 - `H->hook_mid(M, address, fn, user)` (Rust `host.hook_mid(at, |c| ...)`): anywhere in a function, `fn(MmlMidContext
   *c, user)` with the registers as the game had them there (`c->eax`, `c->esp + 8` the stack...; changes go back,
   esp is read only), then the instructions that were at the address run as before; `c->eip` set to another address

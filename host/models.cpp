@@ -20,6 +20,7 @@
 #include "host.h"
 #include <windows.h>
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstring>
@@ -28,13 +29,22 @@
 #include <mutex>
 #include <vector>
 #include "json.hpp"
+#ifdef MML_ENGINE_PORT
+#include "../ports/scene.h"
+#else
 #include "mml/game/game_build.h"
 #include "mml/game/game.h"
+#endif
 
 using json = nlohmann::json;
 
 namespace host {
 namespace {
+
+std::string Lower(std::string s) {
+    for (char &c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
 
 // ---- the archives
 struct ArchiveKey { const char *name; uint32_t k1, k2; };
@@ -53,10 +63,13 @@ std::map<std::string, GameFile> g_files;   // by the lower-case name: the archiv
 std::mutex g_filesMx;
 bool g_scanned = false;
 std::string g_scanNote;
-
-std::string Lower(std::string s) {
-    for (char &c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
+std::string GameResources() {
+#if defined(MML_ENGINE_PORT) && defined(_WIN64)
+    wchar_t root[32768];
+    const auto n = GetEnvironmentVariableW(L"MAFIA_RE_ROOT", root, static_cast<DWORD>(std::size(root)));
+    if (n && n < std::size(root)) return Utf8Of(root) + "\\";
+#endif
+    return GameDir();
 }
 
 void Decrypt(uint8_t *b, size_t n, uint32_t k1, uint32_t k2) {
@@ -74,10 +87,11 @@ bool ReadAt(HANDLE f, uint64_t off, void *buf, uint32_t n) {
     return SetFilePointerEx(f, li, nullptr, FILE_BEGIN) && ReadFile(f, buf, n, &got, nullptr) && got == n;
 }
 
-int ScanArchive(const ArchiveKey &a, std::map<std::string, GameFile> *out) {
-    HANDLE f = PathCreateFile(GameDir() + a.name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+int ScanArchive(const ArchiveKey &a, std::map<std::string, GameFile> *out, const std::string &root = GameDir()) {
+    HANDLE f = PathCreateFile(root + a.name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                               OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS);
     if (f == INVALID_HANDLE_VALUE) return -1;
+    struct CloseScan { HANDLE file; ~CloseScan() { CloseHandle(file); } } closeScan{f};
     uint32_t k1 = a.k1 ^ kKeyXor1, k2 = a.k2 ^ kKeyXor2;
     int n = 0;
     uint8_t magic[4], hdr[16];
@@ -114,17 +128,16 @@ int ScanArchive(const ArchiveKey &a, std::map<std::string, GameFile> *out) {
             }
         }
     }
-    CloseHandle(f);
     return n;
 }
 
 // The game's folder's own files under the folders the archives hold (the game opens them first). rel is UTF-8; the
 // names are kept as the archives' are, in the system's code page (the game's names).
-void ScanFolder(const std::string &rel, int depth, std::map<std::string, GameFile> *out) {
+void ScanFolder(const std::string &root, const std::string &rel, int depth, std::map<std::string, GameFile> *out) {
     if (depth > 6) return;
-    for (const FoundFile &fd : ListDir(GameDir() + rel + "*")) {
+    for (const FoundFile &fd : ListDir(root + rel + "*")) {
         if (fd.dir()) {
-            ScanFolder(rel + fd.name + "\\", depth + 1, out);
+            ScanFolder(root, rel + fd.name + "\\", depth + 1, out);
         } else {
             std::string name = AcpOf(rel + fd.name);
             (*out)[Lower(name)] = {name, "folder", static_cast<uint32_t>(fd.size)};
@@ -138,16 +151,23 @@ void Scan() {
     g_scanned = true;
     std::map<std::string, GameFile> archives;
     int archivesRead = 0;
-    for (const ArchiveKey &a : kArchives) if (ScanArchive(a, &archives) >= 0) archivesRead++;
+    const auto root = GameResources();
+    for (const ArchiveKey &a : kArchives) if (ScanArchive(a, &archives, root) >= 0) archivesRead++;
     std::map<std::string, bool> tops;   // the archives' first folders
     for (auto &kv : archives) {
         size_t s = kv.first.find('\\');
-        if (s != std::string::npos) tops[kv.first.substr(0, s)] = true;
+        if (s != std::string::npos && s && kv.first.find_first_of(":/?*") == std::string::npos &&
+            kv.first.find("..") == std::string::npos) tops[kv.first.substr(0, s)] = true;
     }
+#ifdef MML_ENGINE_PORT
+    // Also cover a loose-only game or fixture with no mounted archives.
+    if (!archivesRead) for (auto *name : {"models", "maps", "missions", "sounds", "anims", "tables", "music"})
+        tops[name] = true;
+#endif
     std::map<std::string, GameFile> loose;
     for (auto &kv : tops) {
-        std::vector<FoundFile> top = ListDir(GameDir() + AcpToUtf8(kv.first.c_str()));
-        if (!top.empty() && top[0].dir()) ScanFolder(top[0].name + "\\", 1, &loose);
+        std::vector<FoundFile> top = ListDir(root + AcpToUtf8(kv.first.c_str()));
+        if (!top.empty() && top[0].dir()) ScanFolder(root, top[0].name + "\\", 1, &loose);
     }
     g_files.swap(archives);
     for (auto &kv : loose) g_files[kv.first] = kv.second;   // (the folder's before the archives')
@@ -407,9 +427,13 @@ std::string ModelPath(std::string f) {
 }
 
 std::string HexAddr(const void *p) {
+#ifdef MML_ENGINE_PORT
+    return engine::hex(const_cast<void *>(p));
+#else
     char b[16];
     snprintf(b, sizeof b, "0x%08X", static_cast<unsigned>(reinterpret_cast<uintptr_t>(p)));
     return b;
+#endif
 }
 
 const Mesh *MeshOf(const Model &m, int node, int lod) {
@@ -425,6 +449,27 @@ const Mesh *MeshOf(const Model &m, int node, int lod) {
 }
 
 } // namespace
+
+#if defined(MML_ENGINE_PORT) && defined(_WIN64)
+// The Hf1 worker only needs candidate names. The mounted game reader
+// determines which entry actually wins, its identity and its size.
+std::vector<std::string> Hf1ArchiveNames(const std::string &root, const std::atomic_bool &cancel) {
+    std::map<std::string, GameFile> files;
+    for (const auto &archive : kArchives) {
+        if (cancel.load()) return {};
+        ScanArchive(archive, &files, root);
+    }
+    std::vector<std::string> names;
+    names.reserve(files.size());
+    for (const auto &[key, file] : files) {
+        if (key.empty() || key.size() >= MAX_PATH || key.find('\0') != std::string::npos ||
+            key.find_first_of(":/") != std::string::npos || key.front() == '\\' ||
+            key.find("..") != std::string::npos) continue;
+        names.push_back(key);
+    }
+    return names;
+}
+#endif
 
 bool ModelSkin(const char *file, const char *mesh, std::vector<ModelSkinLod> *out, std::string *meshName, std::string *err) {
     out->clear();
@@ -481,6 +526,83 @@ bool ModelSkin(const char *file, const char *mesh, std::vector<ModelSkinLod> *ou
     return true;
 }
 
+namespace {
+// ---- LS3D's own skin of a model's mesh, as skin_set takes one: bone 0 the mesh's own space, then the .4ds's records
+struct Got {
+    ModelSkinLod rest;
+    std::string mesh;
+    int lods = 0;
+    std::vector<MmlSkinBone> bones;
+    std::vector<uint8_t> n;
+    std::vector<uint16_t> idx;
+    std::vector<float> w;
+};
+std::map<MmlMod *, Got> g_got;   // (each mod's last skin_get: its arrays live until the next)
+
+bool FromLs3d(const ModelSkinLod &l, Got *g, std::string *err) {
+    constexpr int kMaxInfluences = 8;
+    constexpr float kIdentity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    g->bones.clear();
+    MmlSkinBone root{};
+    root.joint = "";
+    memcpy(root.bind, kIdentity, sizeof root.bind);
+    g->bones.push_back(root);
+    for (const auto &b : l.bones) {
+        MmlSkinBone o{};
+        o.joint = b.joint.c_str();
+        memcpy(o.bind, b.bind, sizeof o.bind);
+        g->bones.push_back(o);
+    }
+    g->n.assign(l.vertices, 0);
+    g->idx.assign(size_t(l.vertices) * kMaxInfluences, 0);
+    g->w.assign(size_t(l.vertices) * kMaxInfluences, 0.0f);
+    uint32_t v = 0;
+    for (size_t b = 0; b < l.bones.size(); b++) {
+        for (uint32_t k = 0; k < l.bones[b].one && v < l.vertices; k++, v++) {
+            g->n[v] = 1, g->idx[v * kMaxInfluences] = static_cast<uint16_t>(b + 1), g->w[v * kMaxInfluences] = 1;
+        }
+        for (uint32_t k = 0; k < l.bones[b].blended && v < l.vertices; k++, v++) {
+            float w = k < l.bones[b].weights.size() ? l.bones[b].weights[k] : 1.0f;
+            g->idx[v * kMaxInfluences] = static_cast<uint16_t>(b + 1), g->w[v * kMaxInfluences] = w;
+            g->n[v] = 1;
+            if (w < 1.0f) {   // (the other bone, 1-based among the records: 0 the mesh's own space, our bone 0)
+                g->idx[v * kMaxInfluences + 1] = static_cast<uint16_t>(l.bones[b].other), g->w[v * kMaxInfluences + 1] = 1.0f - w;
+                g->n[v] = 2;
+            }
+        }
+    }
+    if (v + l.rigid != l.vertices) {
+        *err = "the .4ds's records cover " + std::to_string(v) + " and " + std::to_string(l.rigid) + " rigid of " + std::to_string(l.vertices) + " vertices";
+        return false;
+    }
+    return true;
+}
+} // namespace
+
+int SkinGet(MmlMod *mod, const char *model, const char *mesh, int lod, MmlSkinMesh *out, std::string *err) {
+    if (!out || !model) { *err = "no model or no out"; return 0; }
+    std::vector<ModelSkinLod> lods;
+    std::string name;
+    if (!ModelSkin(model, mesh ? mesh : "", &lods, &name, err)) return 0;
+    if (lod < 0 || lod >= static_cast<int>(lods.size())) { *err = "no LOD " + std::to_string(lod); return 0; }
+    Got &g = g_got[mod];
+    g.rest = std::move(lods[lod]);
+    g.mesh = name;
+    g.lods = static_cast<int>(lods.size());
+    if (!FromLs3d(g.rest, &g, err)) return 0;
+    memset(out, 0, sizeof *out);
+    strncpy_s(out->mesh, g.mesh.c_str(), _TRUNCATE);
+    out->lods = g.lods;
+    out->skin = MmlSkinLod{g.rest.vertices, static_cast<uint32_t>(g.bones.size()), g.bones.data(), g.n.data(), g.idx.data(), g.w.data()};
+    out->rigid = g.rest.rigid;
+    out->pos = g.rest.pos.data();
+    out->normal = g.rest.nrm.data();
+    out->uv = g.rest.uv.data();
+    out->index = g.rest.idx.data();
+    out->triangles = static_cast<int>(g.rest.idx.size() / 3);
+    return 1;
+}
+
 int GameFiles(const char *pattern, MmlFileFn fn, void *user) {
     Scan();
     std::string p = Lower(pattern && *pattern ? pattern : "*");
@@ -501,8 +623,28 @@ int GameFiles(const char *pattern, MmlFileFn fn, void *user) {
     return n;
 }
 
+#ifdef MML_ENGINE_PORT
+bool EngineModelFilesReady() {
+    const auto &w = engine::world;
+    return w.frames && w.frames->access && w.parent && w.model_name;
+}
+#endif
 int ModelFile(void *frame, std::string *out) {
     out->clear();
+#ifdef MML_ENGINE_PORT
+    if (!engine::ready() || !EngineModelFilesReady()) return 0;
+    const auto &w = engine::world;
+    if (!engine::attempt([&] {
+        void *fr = frame;
+        for (int i = 0; fr && i < 64; ++i, fr = w.parent(fr)) {
+            MmlEngineFrame view{};
+            if (!w.frames->access(fr, &view)) return;
+            if (view.type != 9) continue;
+            const char *name = w.model_name(fr);
+            if (name && *name) { out->assign(name, strnlen(name, 260)); return; }
+        }
+    })) out->clear();
+#else
     auto f = [&] {
         void *fr = frame;
         for (int i = 0; fr && i < 64; i++, fr = game::at<void *>(fr, game::kFrameParent)) {
@@ -512,6 +654,7 @@ int ModelFile(void *frame, std::string *out) {
         }
     };
     __try { f(); } __except (EXCEPTION_EXECUTE_HANDLER) { out->clear(); }
+#endif
     return static_cast<int>(out->size());
 }
 
@@ -568,6 +711,7 @@ void ModelClose(MmlMod *mod, int model) {
 }
 
 void ModelsModGone(MmlMod *mod) {
+    g_got.erase(mod);
     for (auto it = g_models.begin(); it != g_models.end();) {
         if (it->second->mod == mod) it = g_models.erase(it);
         else ++it;
@@ -582,6 +726,16 @@ bool ModelsMethod(const std::string &method, const std::string &paramsJson, std:
     auto dump = [](const json &j) { return j.dump(-1, ' ', false, json::error_handler_t::replace); };
     std::string err;
     try {
+#ifdef MML_ENGINE_PORT
+        if (method == "model.file" && !EngineModelFilesReady()) {
+            *reply = "model.file: no model bindings";
+            return true;
+        }
+        if (method != "model.file" && !EngineFilesReady()) {
+            *reply = method + ": no file bindings";
+            return true;
+        }
+#endif
         if (method == "files.game") {
             struct Acc { json list = json::array(); size_t limit; std::map<std::string, int> by; } acc;
             acc.limit = p.value("limit", 500u);
@@ -615,11 +769,11 @@ bool ModelsMethod(const std::string &method, const std::string &paramsJson, std:
             else out["4ds"] = ModelPath(f);
             *reply = dump(out);
         } else {
+            bool meshes = p.value("meshes", true);
             int id = ModelOpen(nullptr, p.value("file", "").c_str(), &err);
             if (!id) { *reply = "model.info: " + err; return true; }
             Model &m = *g_models[id];
             json nodes = json::array();
-            bool meshes = p.value("meshes", true);
             for (size_t i = 0; i < m.nodes.size(); i++) {
                 const MmlModelNode &n = m.nodes[i].info;
                 json j = {{"index", i}, {"name", n.name}, {"type", n.frame_type}, {"parent", n.parent}};

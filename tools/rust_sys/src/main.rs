@@ -4,8 +4,8 @@
 //!     cargo run --release --manifest-path tools/rust_sys/Cargo.toml -- --check   exit 1 when sys.rs is not what
 //!                                                                                mml.h gives (tests/run_tests.py)
 //!
-//! sys.rs is committed: a mod's author needs no libclang. It is made for the loader's one target,
-//! i686-pc-windows-msvc (the game is 32-bit), and its layout checks are compile-time asserts for that target.
+//! sys.rs is committed so a mod's author needs no libclang. Generate both Windows ABIs, require
+//! identical declarations and retain the layout assertions for each target.
 //! The named enums become newtypes over their C type (an unknown value from a newer loader is no undefined
 //! behaviour), their variants without the prefix (MmlEventType::FRAME); the anonymous ones (MML_BONE_*,
 //! MML_SLOT_*...) plain `c_int` constants.
@@ -38,12 +38,12 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
 
-fn generate() -> String {
+fn generate(target: &str) -> String {
     let include = root().join("sdk").join("include");
     let header = include.join("mml").join("mml.h");
     let text = bindgen::Builder::default()
         .header(header.to_string_lossy())
-        .clang_args(["--target=i686-pc-windows-msvc", "-x", "c"])
+        .clang_args([format!("--target={target}"), "-x".into(), "c".into()])
         .clang_arg(format!("-I{}", include.display()))
         .allowlist_type("Mml.*")
         .allowlist_var("MML_.*")
@@ -87,9 +87,41 @@ fn tidy(text: &str) -> String {
     format!("{head}{out}")
 }
 
+fn both_targets() -> String {
+    let win32 = generate("i686-pc-windows-msvc");
+    let win64 = generate("x86_64-pc-windows-msvc");
+    let marker = "#[allow(clippy::unnecessary_operation, clippy::identity_op)]\nconst _: () = {";
+    let mut a = win32.split(marker);
+    let mut b = win64.split(marker);
+    let first = a.next().unwrap();
+    assert_eq!(Some(first), b.next(), "target-specific declaration before layout checks");
+    let mut out = first.to_owned();
+    let mut count = 0;
+    for left in a {
+        let right = b.next().expect("missing x64 struct layout");
+        let (x, tail) = left.split_once("\n};").expect("x86 layout");
+        let (y, other) = right.split_once("\n};").expect("x64 layout");
+        assert!(tail == other, "target-specific declaration after {}", x.lines().nth(1).unwrap_or_default());
+        if x != y {
+            out.push_str("#[cfg(target_pointer_width = \"32\")]\n");
+            out.push_str(marker);
+            out.push_str(x);
+            out.push_str("\n};\n#[cfg(target_pointer_width = \"64\")]\n");
+        }
+        out.push_str(marker);
+        out.push_str(y);
+        out.push_str("\n};");
+        out.push_str(tail);
+        count += 1;
+    }
+    assert!(count > 0 && b.next().is_none(), "unexpected bindgen output");
+    out
+}
+
 fn main() -> ExitCode {
     let out = root().join("sdk").join("rust").join("mml").join("src").join("sys.rs");
-    let text = generate();
+    let original = std::fs::read(&out).ok();
+    let text = both_targets();
     if std::env::args().any(|a| a == "--check") {
         let now = std::fs::read_to_string(&out).unwrap_or_default().replace("\r\n", "\n");
         if now != text {
@@ -99,6 +131,7 @@ fn main() -> ExitCode {
         println!("sys.rs: up to date");
         return ExitCode::SUCCESS;
     }
+    assert!(std::fs::read(&out).ok() == original, "sys.rs changed while generating");
     std::fs::write(&out, text).expect("sys.rs not written");
     println!("written {}", out.display());
     ExitCode::SUCCESS

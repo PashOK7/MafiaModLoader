@@ -10,7 +10,7 @@
 // The kit's parts, where each is used:
 //   drawing            Draw()            text in the game's fonts, rectangles, lines; queued every frame
 //   keys and actions   OnFrame, Bind()   a hotkey from the settings, a key held, the game's Accelerate / Brake actions
-//   the car            OnTick, Draw      game::PlayerCar, game::Car (mml/game/game.h)
+//   the car            OnTick, Draw      human_motion_state, vehicle_body, car_drive_state
 //   the mission        OnMission         opened, loaded, paused: the lap is dropped with the mission, the best read
 //   files, settings    ReadSettings, LoadBest, SaveBest   config_*, mod_data_dir, MML_EVENT_CONFIG_CHANGED
 //   the game's menus   OnMenuItem, OpenPage, OnPage   an item in the pause menu, a page of the mod's own (menu_*)
@@ -26,12 +26,28 @@
 #include <string>
 #include "mml/mml.h"
 #include "mml/path.h"
-#include "mml/game/game_build.h"
-#include "mml/game/game.h"
+#include "mml/game/mathx.h"
 
 namespace {
 const MmlHost *H;
 MmlMod *M;
+
+// The speedometer remembers the previous car. Only time laps in the
+// vehicle the player occupies now, and keep trams out of car queries.
+void *SeatedCar() {
+    void *player = H->human_player(M);
+    MmlHumanMotionState motion{sizeof motion};
+    MmlActorState actor{sizeof actor};
+    return player && H->human_motion_state(M, player, 0, &motion) && motion.vehicle &&
+           H->actor_state(M, motion.vehicle, &actor) && actor.kind == MML_ACTOR_CAR ? motion.vehicle : nullptr;
+}
+
+bool Position(void *car, V3 &out) {
+    MmlVehicleBody body{};
+    if (!car || !H->vehicle_body(M, car, &body, nullptr)) return false;
+    out = {body.pos[0], body.pos[1], body.pos[2]};
+    return true;
+}
 
 // ---- settings (config.json: the defaults are next to the DLL, the changes in the data folder; the host merges them)
 struct Checkpoint { float x, y, z, radius; };
@@ -61,7 +77,7 @@ void LapReset() { g_lap = kWaiting; g_time = 0; }
 
 // The hotkey: a lap starts here and now (again: it starts anew).
 void OnLapKey(void *) {
-    if (H->mission_state() != MML_MISSION_RUNNING || !game::PlayerCar()) return;
+    if (H->mission_state() != MML_MISSION_RUNNING || !SeatedCar()) return;
     LapStart();
     H->log(M, MML_LOG_INFO, "lap started by the hotkey");
 }
@@ -73,7 +89,7 @@ void OnRepaired(const MmlScriptResult *r, void *) {
     else H->log(M, MML_LOG_WARN, "car_repair: %s", r->error);
 }
 void OnRepairKey(void *) {
-    void *car = game::LastCar();
+    void *car = H->player_car(M);
     if (H->mission_state() != MML_MISSION_RUNNING || !car || !MML_HAS(H, script_run)) return;
     void *acts[1] = {car};
     H->script_run(M, "car_repair 0", nullptr, acts, 1, nullptr, 0, 2000, OnRepaired, nullptr);
@@ -84,13 +100,16 @@ void OnRepairKey(void *) {
 // (actor_remove: refused while someone sits in it).
 void *g_rival;
 void OnRivalKey(void *) {
-    void *p = game::Player();
+    void *p = H->human_player(M);
     if (H->mission_state() != MML_MISSION_RUNNING || !p || !MML_HAS(H, actor_spawn)) return;
-    void *at = game::PlayerCar() ? game::PlayerCar() : p;
-    void *frame = game::at<void *>(at, game::kActorFrame);
-    const float *w = frame ? game::WorldMatrix(frame) : nullptr;
-    V3 fwd = w ? Norm(V3{w[8], 0, w[10]}, V3{0, 0, 1}) : V3{0, 0, 1};
-    V3 pos = game::ActorWorldPos(at) + fwd * 8.0f + V3{0, 0.5f, 0};
+    void *at = SeatedCar();
+    if (!at) at = p;
+    MmlVec3 origin{};
+    if (!H->actor_world_position(M, at, &origin)) return;
+    void *frame = H->actor_frame(M, at);
+    float w[16]{};
+    V3 fwd = frame && H->frame_world(M, frame, w) ? Norm(V3{w[8], 0, w[10]}, V3{0, 0, 1}) : V3{0, 0, 1};
+    V3 pos = V3{origin.x, origin.y, origin.z} + fwd * 8.0f + V3{0, 0.5f, 0};
     if (g_rival && H->actor_remove(M, g_rival)) g_rival = nullptr;
     const MmlVec3 mp{pos.x, pos.y, pos.z}, md{fwd.x, fwd.y, fwd.z};
     const char *model = H->config_string(M, "rival_car", "Bolt-Thrower");
@@ -156,9 +175,8 @@ bool Inside(const V3 &p, const Checkpoint &c) {
 }
 
 void OnTick(const MmlEvent *ev, void *) {
-    game::Car car(game::PlayerCar());   // the car the player sits in now; nothing on foot
-    if (!car) return;
-    V3 pos = car.Position();
+    V3 pos{};
+    if (!Position(SeatedCar(), pos)) return;
     bool inStart = Inside(pos, S.start);
     // (only a car that was in the circle leaves it: a lap does not start somewhere else in the city)
     if (g_lap == kWaiting && g_wasInStart && !inStart) LapStart();
@@ -207,20 +225,22 @@ void Draw() {
     H->draw_text(M, x + 8 * k, y + 4 * k, 13 * k, grey, MML_FONT_SMALL, MML_DRAW_LEFT, line);
     H->draw_line(M, x + 6 * k, y + 22 * k, x + w - 6 * k, y + 22 * k, 0xFF606060u);
 
-    game::Car car(game::PlayerCar());
+    MmlCarDriveState drive{sizeof drive};
+    void *car = SeatedCar();
+    if (car && !H->car_drive_state(M, car, &drive)) car = nullptr;
     if (!car) {
         H->draw_text(M, x + w / 2, y + 44 * k, 18 * k, grey, MML_FONT_SMALL, MML_DRAW_CENTER, "on foot");
     } else {
         // the speed, big, its unit beside it; the gear on the right
-        snprintf(line, sizeof line, "%.0f", S.mph ? car.Speed() * 2.2369363f : car.SpeedKmh());
+        snprintf(line, sizeof line, "%.0f", S.mph ? drive.speed * 2.2369363f : drive.speed * 3.6f);
         H->draw_text(M, x + 96 * k, y + 24 * k, 44 * k, white, MML_FONT_BIG, MML_DRAW_RIGHT, line);
         H->draw_text(M, x + 102 * k, y + 46 * k, 15 * k, grey, MML_FONT_SMALL, MML_DRAW_LEFT, S.mph ? "mph" : "km/h");
-        int gear = car.Gear();
+        int gear = drive.gear;
         snprintf(line, sizeof line, gear < 0 ? "R" : gear == 0 ? "N" : "%d", gear);
         H->draw_text(M, x + w - 12 * k, y + 24 * k, 44 * k, yellow, MML_FONT_BIG, MML_DRAW_RIGHT, line);
         // the engine's speed, and what the driver's feet do (the game's actions, whatever keys they are bound to;
         // each action has two slots: the primary and the secondary binding)
-        Bar(x + 8 * k, y + 72 * k, w - 16 * k, 7 * k, car.Rpm() / 6000.0f, yellow);
+        Bar(x + 8 * k, y + 72 * k, w - 16 * k, 7 * k, drive.rpm / 6000.0f, yellow);
         float gas = std::max(H->action_held(g_slotGas), H->action_held(g_slotGas + 1));
         float brake = std::max(H->action_held(g_slotBrake), H->action_held(g_slotBrake + 1));
         Bar(x + 8 * k, y + 83 * k, (w - 20 * k) / 2, 5 * k, gas, green);
@@ -238,10 +258,11 @@ void Draw() {
                      : g_lap == kRunning ? "to the finish" : "finished: back to the start for another";
     H->draw_text(M, x + w / 2, y + 133 * k, 12 * k, grey, MML_FONT_SMALL, MML_DRAW_CENTER, hint);
     if (details && car) {
-        V3 p = car.Position();
-        snprintf(line, sizeof line, "fuel %.1f / %.0f l   damage %.0f%%", car.Fuel(), car.FuelTank(), car.Damage() * 100);
+        V3 p{};
+        if (!Position(car, p)) return;
+        snprintf(line, sizeof line, "fuel %.1f / %.0f l   damage %.0f%%", drive.fuel, drive.fuel_tank, (1.0f - drive.engine_health) * 100);
         H->draw_text(M, x + 8 * k, y + 150 * k, 12 * k, white, MML_FONT_SMALL, MML_DRAW_LEFT, line);
-        snprintf(line, sizeof line, "rpm %.0f   steer %+.2f", car.Rpm(), car.Steering());
+        snprintf(line, sizeof line, "rpm %.0f   steer %+.2f", drive.rpm, drive.steer_max > 1e-4f ? drive.steer_angle / drive.steer_max : 0.0f);
         H->draw_text(M, x + 8 * k, y + 164 * k, 12 * k, white, MML_FONT_SMALL, MML_DRAW_LEFT, line);
         snprintf(line, sizeof line, "pos %.1f  %.1f  %.1f", p.x, p.y, p.z);
         H->draw_text(M, x + 8 * k, y + 178 * k, 12 * k, white, MML_FONT_SMALL, MML_DRAW_LEFT, line);
@@ -314,8 +335,10 @@ void OpenPage() {
     };
     if (!H->menu_open(M, "laps", page, sizeof page / sizeof page[0], OnPage, nullptr)) return;   // the log tells why
     // values given right after menu_open are applied when the game makes the page
-    game::Car car(game::LastCar());
-    H->menu_set_value(M, kFuel, car && car.FuelTank() > 0 ? car.Fuel() / car.FuelTank() : 0);
+    MmlCarDriveState drive{sizeof drive};
+    void *car = H->player_car(M);
+    bool fuel = car && H->car_drive_state(M, car, &drive) && drive.fuel_tank > 0;
+    H->menu_set_value(M, kFuel, fuel ? drive.fuel / drive.fuel_tank : 0);
     H->menu_set_value(M, kOverlay, S.show ? 1.0f : 0.0f);
     H->menu_set_value(M, kUnits, S.mph ? 1.0f : 0.0f);
 }
@@ -326,11 +349,13 @@ void OnMenuItem(int, void *) { OpenPage(); }
 int Status(const char *, MmlReply *r, void *) {
     static const char *kLap[] = {"waiting", "running", "finished"};
     char out[512];
-    game::Car car(H->mission_state() == MML_MISSION_NONE ? nullptr : game::PlayerCar());
+    void *car = H->mission_state() == MML_MISSION_NONE ? nullptr : SeatedCar();
+    MmlCarDriveState drive{sizeof drive};
+    if (car && !H->car_drive_state(M, car, &drive)) car = nullptr;
     snprintf(out, sizeof out,
              "{\"mission\":\"%s\",\"in_car\":%s,\"speed_kmh\":%.2f,\"lap\":\"%s\",\"time\":%.3f,\"last\":%.3f,\"best\":%.3f,"
              "\"start\":[%.2f,%.2f,%.2f,%.1f],\"finish\":[%.2f,%.2f,%.2f,%.1f],\"units\":\"%s\",\"show\":%s}",
-             g_mission.c_str(), car ? "true" : "false", car ? car.SpeedKmh() : 0.0f, kLap[g_lap], g_time, g_last, g_best,
+             g_mission.c_str(), car ? "true" : "false", drive.speed * 3.6f, kLap[g_lap], g_time, g_last, g_best,
              S.start.x, S.start.y, S.start.z, S.start.radius, S.finish.x, S.finish.y, S.finish.z, S.finish.radius,
              S.mph ? "mph" : "kmh", S.show ? "true" : "false");
     H->reply_append(r, out, static_cast<size_t>(-1));
@@ -349,9 +374,8 @@ int Lap(const char *args, MmlReply *r, void *) {
 // the change is in the data folder's config.json, and MML_EVENT_CONFIG_CHANGED brings it back to ReadSettings)
 int SetCheckpoint(const char *args, MmlReply *r, void *) {
     const char *which = strstr(args, "\"finish\"") ? "finish" : strstr(args, "\"start\"") ? "start" : nullptr;
-    game::Car car(H->mission_state() == MML_MISSION_NONE ? nullptr : game::PlayerCar());
-    if (!which || !car) { H->reply_error(r, !which ? "which: \"start\" or \"finish\"" : "the player is not in a car"); return 1; }
-    V3 p = car.Position();
+    V3 p{};
+    if (!which || H->mission_state() == MML_MISSION_NONE || !Position(SeatedCar(), p)) { H->reply_error(r, !which ? "which: \"start\" or \"finish\"" : "the player is not in a car"); return 1; }
     char value[160];
     snprintf(value, sizeof value, "{\"x\": %.2f, \"y\": %.2f, \"z\": %.2f}", p.x, p.y, p.z);
     if (!H->config_set(M, which, value)) { H->reply_error(r, "the setting could not be written"); return 1; }
@@ -366,9 +390,11 @@ MML_EXPORT uint32_t mml_mod_api(void) { return MML_API_VERSION; }
 MML_EXPORT int mml_mod_load(const MmlHost *host, MmlMod *mod) {
     H = host;
     M = mod;
-    // The kit is in loaders from 2026-10 on; the game's addresses are known for the builds game_build.h lists.
-    if (!MML_HAS(host, config_set)) { host->log(mod, MML_LOG_ERROR, "this loader has no mod kit (update MafiaModLoader.asi)"); return 1; }
-    if (!game::Detect(host->module_base("LS3DF.dll")) || !game::Exe().vehPos) { host->log(mod, MML_LOG_ERROR, "the car is not known for this build of the game"); return 2; }
+    if (!MML_HAS(host, player_car) || !MML_HAS(host, human_motion_state) || !MML_HAS(host, car_drive_state) ||
+        !MML_HAS(host, vehicle_body) || !MML_HAS(host, actor_state) || !MML_HAS(host, config_set)) {
+        host->log(mod, MML_LOG_ERROR, "telemetry requires the player, vehicle and settings SDK services");
+        return 1;
+    }
     ReadSettings();
     g_slotGas = host->action_slot("Accelerate");
     g_slotBrake = host->action_slot("Brake");

@@ -1049,3 +1049,64 @@ The startup faults at private addresses returned to
 loader now detects the conventional MSE installation before writing
 its own script decoder detours and leaves those entries available to
 MSE. The stock decoder prologue checks still apply to both builds.
+
+## Hf1 villa passenger exit
+
+Hf1 x64, profile 4 save 275, mise11-vila. RVAs below belong to Game.exe.
+The restored player is a passenger with seat 1 and vehicle_action 6
+(seat change). At 1938a6 the load path reads a ushort at record+6f and
+stores it at human+4d4. On arrival the mission calls HUMAN_FROMCAR.
+Opcode 170 at 785cc calls Intern_FromCar at 786c6. In that routine
+(18aaa0), 18ab87 sets action_state (+4d0) to stand. 18abcd and 18abd8
+clear car (+d0) and using_car (+d8). 18ae2b and 18ae37 stop and reset
+animation. The pending vehicle action survives this forced exit.
+
+At the end of a subsequent standing jump (clip 95), 197c90 dispatches
+the stale action. The case at 197d92 reads the null car into r14,
+requests passenger pose 248 for seat 1 (+f8), then at 197e8f tries
+to fetch the seat array from [r14+2488]. The read fails before the
+normal cleanup at 197f96. Both the owner's and the empty-inventory
+reproduction dumps have [248,95] at human+140. The hand is at +580
+and first belt slot at +598. Check these slots before assuming a
+throw, especially when a player merely equipped a grenade.
+
+In a diagnostic session on foot after VEHICLE_LEFT, locking then
+releasing controls clears this action. 1a4ea9 writes the pair (1,0).
+This also resets other state. A permanent correction should retire
+the obsolete transition at successful exit and preserve ordinary
+seat changes, refused exits and unrelated animation state.
+
+## Hf1 villa chair and explosion occlusion
+
+The villa's @zidle actor and level collision overlap. At 1c0261 and
+1c0371 NewExplosion calls the per-actor check at 1c8fd0. It casts
+from the source to the root at 1c906f, then to eligible children
+(visual or joint) at 1c911a. LS3DF+1b3a0 traverses frame+148 then
++158, count at +13c. The live model has one visual and one dummy.
+The dummy does not qualify. If both root and visual are blocked,
+1c9133 branches to the return before Hit can deliver an impulse.
+
+At profile 4 save 275, surface 13 flags 0x0D380080 is a static
+oriented box covering both targets. Two thrown grenades in the same
+session gave root occlusion distances 0.081 and 0.528 m and visual
+occlusion distances 0.104 and 0.575 m. All four rays hit one primitive.
+The controlled source used by hf1_rigid.py starts *inside* the box.
+Both methods reach NewExplosion. Separate access to the body from
+the physics of an already accepted impulse.
+
+The 79 shipped Hf1 scene2.bin files contain 303 placements of
+@zidle01.i3d in 35 scenes. The 28 matching mise-prefixed scenes have
+243 of them. These counts include revisited locations and cinematic
+sets. Count CT_MODEL (2012) in CT_OBJECT (4010) under CT_OBJECTS
+(4000), then join the frame name to CT_ACTOR_FRAME (ae23) under
+CT_ACTORS (ae20) and CT_ACTOR (ae21). CT_FRAME_TYPE 9 denotes a
+model. Only CT_ACTOR_TYPE (ae22) 9 denotes C_dyn_object. This occurs
+once across 13,631 actor records. On the villa map @zidle3 through
+@zidle6 have the same model without that actor. This inventory covers
+placements in the scene files, excluding objects made at runtime.
+
+The [extended archive survey](hf1_scene_findings.md) found seven more
+type 9 records in the service station cutscene, five bins and two
+crates. The villa chair remains the only base scene instance. The
+survey also covers the dog actor bound to a lamp, scripted props,
+unused actors and vehicles outside the catalog.

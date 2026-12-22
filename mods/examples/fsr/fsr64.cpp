@@ -3,6 +3,7 @@
 #include <mml/side.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <mutex>
 #include <string>
@@ -248,7 +249,11 @@ void Worker() {
         if (host->channel_read(frameChannel, &frame, sizeof frame, &seen) != sizeof frame ||
             !frame.id || frame.backend != backendId) continue;
         std::lock_guard lock(backendMutex);
-        const fsr::Result result{frame.id, frame.setup, Submit(frame) ? 0u : 1u, 0};
+        const auto start = std::chrono::steady_clock::now();
+        const bool ok = Submit(frame);
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - start).count();
+        const fsr::Result result{frame.id, frame.setup, ok ? 0u : 1u, us > UINT32_MAX ? UINT32_MAX : uint32_t(us)};
         host->channel_write(resultChannel, &result, sizeof result);
     }
 }

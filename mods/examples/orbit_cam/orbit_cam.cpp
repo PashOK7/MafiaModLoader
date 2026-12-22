@@ -84,12 +84,13 @@ int On(const char *a, MmlReply *r, void *) {
 MML_EXPORT int mml_mod_load(const MmlHost *host, MmlMod *mod) {
     H = host;
     M = mod;
-    if (!MML_HAS(H, camera_ray)) return 1;   // a loader without the camera's functions
+    if (!MML_HAS(H, camera_override) || !MML_HAS(H, camera_project) || !MML_HAS(H, human_player) ||
+        !MML_HAS(H, human_skeleton) || !MML_HAS(H, hotkey) || !MML_HAS(H, draw_text)) return 1;
     g_last = GetTickCount();
     g_radius = static_cast<float>(H->config_number(M, "radius", 6));
     g_height = static_cast<float>(H->config_number(M, "height", 2.5));
     g_speed = static_cast<float>(H->config_number(M, "speed", 25));
-    H->camera_override(M, PlaceCamera, nullptr);
+    if (!H->camera_override(M, PlaceCamera, nullptr)) return 1;
     H->hotkey(M, "F8", Toggle, nullptr);
     for (MmlEventType t : {MML_EVENT_RENDER_BEGIN, MML_EVENT_FRAME, MML_EVENT_CONFIG_CHANGED}) H->subscribe(M, t, OnEvent, nullptr);
     H->command(M, "status", "on or off, the orbit, the player's head", Status, nullptr);

@@ -24,23 +24,45 @@
 #include <cmath>
 #include <cstring>
 #include "json.hpp"
+#ifdef MML_ENGINE_PORT
+#include "../ports/scene.h"
+#include "../ports/services.h"
+#include "mml/engine_camera.h"
+#else
 #include "mml/game/game_build.h"
 #include "mml/game/game.h"
+#endif
 
 using json = nlohmann::json;
 
 namespace host {
+#ifdef MML_ENGINE_PORT
+bool EngineGameCameraReady() {
+    const auto *b = engine::world.game_camera;
+    const auto *c = engine::world.camera;
+    return b && b->size >= sizeof *b && b->manager && b->records && b->set_mode && b->set_car &&
+           c && c->size >= sizeof *c && c->params;
+}
+#endif
 namespace {
 
-constexpr int kCamI3D = 0x04, kCamCar = 0x0C, kCamMode = 0x10;
-constexpr int kI3DFov = 0x140, kI3DNear = 0x144, kI3DFar = 0x148, kI3DNearFov = 0x14C;
-constexpr int kVtSetFov = 0x50, kVtSetNearFov = 0x54;
+// G_Camera starts with its four native pointers in each ABI. Lens parameters
+// are four consecutive floats in the concrete I3D_camera of that build.
+constexpr int kCamI3D = sizeof(void *), kCamCar = 3 * sizeof(void *), kCamMode = 4 * sizeof(void *);
+constexpr int kVtSetFov = 20 * sizeof(void *), kVtSetNearFov = 21 * sizeof(void *);
+int Lens() {
+#ifdef MML_ENGINE_PORT
+    return static_cast<int>(engine::world.camera->params);
+#else
+    return 0x140;
+#endif
+}
 constexpr int kRecord = 0x44, kRecordName = 0x30, kRecords = 17;
 constexpr int kActorPlayer = 2;   // the player's actor type (C_player)
 
 using SetModeFn = void *(__fastcall *)(void *camera, void *edx, unsigned mode, char begin);
 using SetCarFn = void(__fastcall *)(void *camera, void *edx, void *car);
-using SetFloatFn = int(__stdcall *)(void *cam, float v);
+using SetFloatFn = void(__stdcall *)(void *cam, float v);
 
 MmlMod *g_fovOwner;        // the holder of the field of view (kLoaderOwner: the bridge's)
 float g_fov;               // held
@@ -51,9 +73,29 @@ void *g_followed;          // a car the bridge set the camera on (not the player
 template <class T> T &At(void *p, int off) { return *reinterpret_cast<T *>(static_cast<uint8_t *>(p) + off); }
 
 void *Manager() {
+#ifdef MML_ENGINE_PORT
+    if (!engine::ready() || !EngineGameCameraReady()) return nullptr;
+    auto *g = engine::world.game();
+    return g ? engine::world.game_camera->manager(g) : nullptr;
+#else
     if (!game::g_exe || !game::Exe().cameraSetMode) return nullptr;
     void *g = game::Game();
     return g ? static_cast<uint8_t *>(g) + game::Exe().gameCamera : nullptr;
+#endif
+}
+int ActorType(void *a) {
+#ifdef MML_ENGINE_PORT
+    return engine::world.type(a);
+#else
+    return At<int>(a, game::kActorType);
+#endif
+}
+void *Vehicle(void *a) {
+#ifdef MML_ENGINE_PORT
+    return engine::world.vehicle(a);
+#else
+    return At<void *>(a, game::kHumanVehicle);
+#endif
 }
 void *I3D(void *m) { return m ? At<void *>(m, kCamI3D) : nullptr; }
 
@@ -62,7 +104,11 @@ bool InCar(int mode) { return mode == 7 || mode == 8 || mode == 9 || mode == 12 
 
 void ModeName(int mode, char out[16]) {
     out[0] = 0;
+#ifdef MML_ENGINE_PORT
+    const auto *t = static_cast<const uint8_t *>(engine::world.game_camera->records);
+#else
     const uint8_t *t = reinterpret_cast<const uint8_t *>(game::Exe().cameraModeTable);
+#endif
     for (int i = 0; i < kRecords; i++)
         if (*reinterpret_cast<const int *>(t + i * kRecord) == mode) {
             memcpy(out, t + i * kRecord + kRecordName, 15);
@@ -78,9 +124,9 @@ bool Read(MmlGameCamera *out) {
     out->mode = At<int>(m, kCamMode);
     ModeName(out->mode, out->mode_name);
     out->car = At<void *>(m, kCamCar);
-    out->fov = At<float>(cam, kI3DFov);
-    out->near_z = At<float>(cam, kI3DNear);
-    out->far_z = At<float>(cam, kI3DFar);
+    out->fov = At<float>(cam, Lens());
+    out->near_z = At<float>(cam, Lens() + 4);
+    out->far_z = At<float>(cam, Lens() + 8);
     out->fov_held = g_fovOwner ? 1 : 0;
     return true;
 }
@@ -101,7 +147,11 @@ bool SetMode(int mode, std::string *why) {
                (InCar(now) ? "7, 8, 9, 12, 13, 14 (in a vehicle)" : OnFoot(now) ? "1, 3 (on foot)" : "none of the modes offered now (the game's own)");
         return false;
     }
+#ifdef MML_ENGINE_PORT
+    engine::world.game_camera->set_mode(m, static_cast<unsigned>(mode), 1);
+#else
     reinterpret_cast<SetModeFn>(game::Exe().cameraSetMode)(m, nullptr, static_cast<unsigned>(mode), 1);
+#endif
     return true;
 }
 DWORD SafeSetMode(int mode, std::string *why, bool *ok) {
@@ -126,8 +176,8 @@ bool SetFov(MmlMod *owner, float fov, std::string *why) {
     if (!(fov >= 0.1f && fov <= 3.0f)) { *why = "a field of view of 0.1..3.0 radians (0: the game's)"; return false; }
     if (!cam) { *why = "no mission (no game camera)"; return false; }
     if (!g_haveGame) {
-        g_gameFov = At<float>(cam, kI3DFov);
-        g_gameNearFov = At<float>(cam, kI3DNearFov);
+        g_gameFov = At<float>(cam, Lens());
+        g_gameNearFov = At<float>(cam, Lens() + 12);
         g_haveGame = true;
     }
     g_fovOwner = owner;
@@ -143,21 +193,29 @@ void Hold() {
     if (!g_fovOwner) return;
     void *cam = I3D(Manager());
     if (cam && !g_haveGame) {
-        g_gameFov = At<float>(cam, kI3DFov);
-        g_gameNearFov = At<float>(cam, kI3DNearFov);
+        g_gameFov = At<float>(cam, Lens());
+        g_gameNearFov = At<float>(cam, Lens() + 12);
         g_haveGame = true;
     }
-    if (cam && (At<float>(cam, kI3DFov) != g_fov || At<float>(cam, kI3DNearFov) != g_fov)) PutFov(cam, g_fov, g_fov);
+    if (cam && (At<float>(cam, Lens()) != g_fov || At<float>(cam, Lens() + 12) != g_fov)) PutFov(cam, g_fov, g_fov);
 }
 DWORD SafeHold() { __try { Hold(); return 0; } __except (EXCEPTION_EXECUTE_HANDLER) { return GetExceptionCode(); } }
 
 // The camera on a car (null: the player's own, or him on foot), by the game's SetCar.
 bool Follow(void *car, std::string *why) {
     void *m = Manager();
+#ifdef MML_ENGINE_PORT
+    if (!m || !I3D(m)) { *why = "no mission (no game camera)"; return false; }
+    void *me = engine::player();
+    void *mine = me ? Vehicle(me) : nullptr;
+    if (!car) car = mine;
+    engine::world.game_camera->set_car(m, car);
+#else
     if (!m || !I3D(m) || !game::Exe().cameraSetCar) { *why = "no mission (no game camera)"; return false; }
     void *mine = game::PlayerCar();
     if (!car) car = mine;
     reinterpret_cast<SetCarFn>(game::Exe().cameraSetCar)(m, nullptr, car);
+#endif
     g_followed = car && car != mine ? car : nullptr;
     return true;
 }
@@ -255,14 +313,14 @@ bool GameCameraMethod(const std::string &method, const std::string &paramsJson, 
         const json &f = p["follow"];
         if (f.is_string() && f.get<std::string>() != "player") {
             if (!ParseActor(f.get<std::string>(), &car, &why)) { *reply = "camera.game follow: " + why; return true; }
-            int type = At<int>(car, game::kActorType);
-            if (type == kActorPlayer || type == game::kActorTypeEntity) {
-                car = At<void *>(car, game::kHumanVehicle);
-                if (!car || At<int>(car, game::kActorType) != game::kActorTypeCar) {
+            int type = ActorType(car);
+            if (type == kActorPlayer || type == MML_ACTOR_HUMAN) {
+                car = Vehicle(car);
+                if (!car || ActorType(car) != MML_ACTOR_CAR) {
                     *reply = "camera.game follow: he sits in no car (the camera follows a car; a person on foot: not yet)";
                     return true;
                 }
-            } else if (type != game::kActorTypeCar) {
+            } else if (type != MML_ACTOR_CAR) {
                 *reply = "camera.game follow: not a car (actor type " + std::to_string(type) + ")";
                 return true;
             }
@@ -276,8 +334,9 @@ bool GameCameraMethod(const std::string &method, const std::string &paramsJson, 
     MmlGameCamera c{};
     c.size = sizeof c;
     if (!GameCamera(&c)) { *reply = "camera.game: no mission (no game camera)"; return true; }
-    char car[16];
-    snprintf(car, sizeof car, "0x%08X", static_cast<unsigned>(reinterpret_cast<uintptr_t>(c.car)));
+    char car[3 + 2 * sizeof(uintptr_t)];
+    snprintf(car, sizeof car, "0x%0*llX", int(2 * sizeof(uintptr_t)),
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(c.car)));
     *reply = json{{"mode", c.mode}, {"mode_name", c.mode_name}, {"car", c.car ? json(car) : json(nullptr)}, {"fov", c.fov},
                   {"fov_degrees", std::round(c.fov * 57.29578f * 10) / 10}, {"near", c.near_z}, {"far", c.far_z},
                   {"fov_held_by", g_fovOwner ? (g_fovOwner == kLoaderOwner ? "the bridge" : ModIdOf(g_fovOwner)) : "none"},

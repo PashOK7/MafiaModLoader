@@ -20,13 +20,25 @@
 #include <cstring>
 #include <vector>
 #include "json.hpp"
+#ifdef MML_ENGINE_PORT
+#include "../ports/scene.h"
+#else
 #include "mml/game/game_build.h"
 #include "mml/game/game.h"
+#endif
 
 using json = nlohmann::json;
 
 namespace host {
+#ifdef MML_ENGINE_PORT
+bool EngineLightsReady() {
+    const auto &w = engine::world;
+    return w.scene && w.parent && w.frames && w.frames->size >= sizeof(*w.frames) && w.frames->access &&
+           w.lights && w.lights->size >= sizeof(*w.lights) && w.lights->visit && w.lights->read && w.lights->set;
+}
+#endif
 namespace {
+#ifndef MML_ENGINE_PORT
 
 constexpr uint32_t kFrameLight = 2;
 constexpr int kLightSectors = 0x140, kLightSectorCount = 0x148, kLightType = 0x154, kLightPower = 0x158, kLightColor = 0x15C,
@@ -38,9 +50,10 @@ using SetColorFn = void(__stdcall *)(void *light, const V3 *color);
 using SetPowerFn = void(__stdcall *)(void *light, float power);
 using SetRangeFn = void(__stdcall *)(void *light, float nearR, float farR);
 
+constexpr int kFlareKind = 0x264;
+#endif
 std::vector<void *> g_lights;
 std::vector<void *> g_flares;   // the lens flares drawn infinitely far (the sky's sun)
-constexpr int kFlareKind = 0x264;
 DWORD g_scanned;
 bool g_haveScan;
 
@@ -48,6 +61,63 @@ template <class F> DWORD Guarded(F &f) {
     __try { f(); return 0; } __except (EXCEPTION_EXECUTE_HANDLER) { return GetExceptionCode(); }
 }
 
+#ifdef MML_ENGINE_PORT
+using engine::world;
+uint64_t g_lightFrame;
+std::vector<void *> g_daylight;
+bool IsLight(void *f) { return f && world.lights->read(f, nullptr) == MML_ENGINE_LIGHT; }
+bool IsFarFlare(void *f) { return f && world.lights->read(f, nullptr) == MML_ENGINE_SKY_FLARE; }
+int __stdcall VisitLight(void *f, void *) {
+    MmlEngineLight data{};
+    switch (world.lights->read(f, &data)) {
+    case MML_ENGINE_LIGHT:
+        g_lights.push_back(f);
+        if (data.type == MML_LIGHT_DIRECTIONAL || data.type == MML_LIGHT_AMBIENT) g_daylight.push_back(f);
+        break;
+    case MML_ENGINE_SKY_FLARE: g_flares.push_back(f); break;
+    }
+    return 0; // include children, even under a light or a visual
+}
+void Scan(bool flares) {
+    g_lights.clear();
+    g_daylight.clear();
+    if (flares) g_flares.clear();
+    if (void *s = world.scene()) world.lights->visit(s, VisitLight, nullptr, flares);
+    g_lightFrame = Frames();
+}
+bool OnChain(void *f) {
+    for (int i = 0; f && i < 64; ++i, f = world.parent(f)) {
+        MmlEngineFrame frame{};
+        if (!world.frames->access(f, &frame) || !frame.flags || !(*frame.flags & 1u)) return false;
+    }
+    return !f;
+}
+void Read(void *f, MmlLight *l) {
+    *l = {};
+    MmlEngineLight data{};
+    if (world.lights->read(f, &data) != MML_ENGINE_LIGHT) { g_haveScan = false; return; }
+    l->frame = f;
+    if (const char *name = world.name(f)) strncpy_s(l->name, name, _TRUNCATE);
+    l->type = data.type;
+    l->on = OnChain(f);
+    std::copy_n(data.color, 3, l->color);
+    l->power = data.power;
+    std::copy_n(data.range, 2, l->range);
+    std::copy_n(data.cone, 2, l->cone);
+    if (const float *w = world.matrix(f)) {
+        std::copy_n(w + 12, 3, l->pos);
+        std::copy_n(w + 8, 3, l->dir);
+    }
+    l->sectors = data.sector_count <= 4096 ? static_cast<int>(data.sector_count) : 0;
+}
+std::vector<void *> SectorsOf(void *f) {
+    MmlEngineLight data{};
+    std::vector<void *> out;
+    if (!f || world.lights->read(f, &data) != MML_ENGINE_LIGHT || !data.sectors || data.sector_count > 4096) return out;
+    for (unsigned i = 0; i < data.sector_count; ++i) if (data.sectors[i]) out.push_back(data.sectors[i]);
+    return out;
+}
+#else
 uintptr_t Ls3dBase() { return ModuleBase("LS3DF.dll"); }
 bool IsLight(void *f) {
     uintptr_t vt = game::g_ls3d && game::Ls3d().lightVtable ? Ls3dBase() + game::Ls3d().lightVtable : 0;
@@ -85,18 +155,32 @@ void Scan() {
     }
 }
 
+#endif
+
 // The lights: scanned once a mission (the walk over every frame of the scene takes 13 ms in the 1.2 lab's freeride:
 // a hitch if it were repeated), again only while none was found (every five seconds) or when asked.
-void Fresh(bool again = false) {
+void Fresh(bool again = false, bool roster = false) {
+#ifdef MML_ENGINE_PORT
+    if (!engine::ready() || !EngineLightsReady()) { LightsMissionClosed(); return; }
+    // Headlights come and go as traffic vehicles enter and leave. Only
+    // refresh the light roster on demand, once per engine frame. A sun
+    // query never walks the full scene or visits last frame's headlights.
+    if (!again && g_haveScan && (!roster || g_lightFrame == Frames()) &&
+        (!g_lights.empty() || GetTickCount() - g_scanned < 5000)) return;
+    auto f = [&]() { Scan(again || !g_haveScan); };
+#else
+    (void)roster;
     if (!game::g_exe || !game::Mission()) { g_lights.clear(); return; }
     if (!again && g_haveScan && (!g_lights.empty() || GetTickCount() - g_scanned < 5000)) return;
     ProfScope ps(nullptr, "scene lights scan");
     auto f = [&]() { Scan(); };
-    if (Guarded(f)) g_lights.clear();
+#endif
+    if (Guarded(f)) { LightsMissionClosed(); return; }
     g_scanned = GetTickCount();
     g_haveScan = true;
 }
 
+#ifndef MML_ENGINE_PORT
 bool OnChain(void *f) {
     for (int i = 0; f && i < 64; i++, f = game::at<void *>(f, game::kFrameParent))
         if (!(game::at<uint32_t>(f, game::kFrameFlags) & 1u)) return false;
@@ -129,13 +213,19 @@ std::vector<void *> SectorsOf(void *f) {
     for (uint32_t i = 0; i < n; i++) if (s[i]) out.push_back(s[i]);
     return out;
 }
+#endif
 float Lum(const MmlLight &l) { return (0.3f * l.color[0] + 0.59f * l.color[1] + 0.11f * l.color[2]) * l.power; }
 
 struct Sun { bool have; MmlLight sun, ambient; bool haveAmbient; };
 Sun FindSun() {
     Sun s{};
-    std::vector<MmlLight> all(g_lights.size());
-    for (size_t i = 0; i < g_lights.size(); i++) Read(g_lights[i], &all[i]);
+#ifdef MML_ENGINE_PORT
+    const auto &candidates = g_daylight;
+#else
+    const auto &candidates = g_lights;
+#endif
+    std::vector<MmlLight> all(candidates.size());
+    for (size_t i = 0; i < candidates.size(); i++) Read(candidates[i], &all[i]);
     float best = 0;
     for (const MmlLight &l : all)
         if (l.type == MML_LIGHT_DIRECTIONAL && l.on && Lum(l) > best) { best = Lum(l); s.sun = l; s.have = true; }
@@ -155,9 +245,13 @@ Sun FindSun() {
 }
 
 std::string HexOf(const void *p) {
+#ifdef MML_ENGINE_PORT
+    return engine::hex(const_cast<void *>(p));
+#else
     char b[16];
     snprintf(b, sizeof b, "0x%08X", static_cast<unsigned>(reinterpret_cast<uintptr_t>(p)));
     return b;
+#endif
 }
 json R3(const float *v) { return json::array({std::round(v[0] * 1000) / 1000, std::round(v[1] * 1000) / 1000, std::round(v[2] * 1000) / 1000}); }
 const char *TypeName(int t) {
@@ -179,13 +273,16 @@ json LightJson(const MmlLight &l) {
 } // namespace
 
 void LightsMissionClosed() {
+#ifdef MML_ENGINE_PORT
+    g_daylight.clear();
+#endif
     g_lights.clear();
     g_flares.clear();
     g_haveScan = false;
 }
 
 int SceneLights(MmlLight *out, int max) {
-    Fresh();
+    Fresh(false, true);
     int n = 0;
     auto f = [&]() {
         for (void *l : g_lights) {
@@ -198,11 +295,21 @@ int SceneLights(MmlLight *out, int max) {
 }
 
 bool LightSet(void *light, const float *color, float power, float rangeNear, float rangeFar, int on, std::string *err) {
-    Fresh();
+    Fresh(false, true);
     if (std::find(g_lights.begin(), g_lights.end(), light) == g_lights.end()) { *err = "not one of the scene's lights (lights.list)"; return false; }
     bool ok = true;
     auto f = [&]() {
         if (!IsLight(light)) { ok = false; return; }
+#ifdef MML_ENGINE_PORT
+        float range[2]{rangeNear, rangeFar};
+        const bool updateRange = !std::isnan(rangeNear) || !std::isnan(rangeFar);
+        if (updateRange && (std::isnan(rangeNear) || std::isnan(rangeFar))) {
+            MmlEngineLight data{};
+            if (world.lights->read(light, &data) != MML_ENGINE_LIGHT) { ok = false; return; }
+            for (int i = 0; i < 2; ++i) if (std::isnan(range[i])) range[i] = data.range[i];
+        }
+        world.lights->set(light, color, std::isnan(power) ? nullptr : &power, updateRange ? range : nullptr, on);
+#else
         void **vt = *reinterpret_cast<void ***>(light);
         if (color) { V3 c{color[0], color[1], color[2]}; reinterpret_cast<SetColorFn>(vt[kVtSetColor / 4])(light, &c); }
         if (!std::isnan(power)) reinterpret_cast<SetPowerFn>(vt[kVtSetPower / 4])(light, power);
@@ -212,6 +319,7 @@ bool LightSet(void *light, const float *color, float power, float rangeNear, flo
             reinterpret_cast<SetRangeFn>(vt[kVtSetRange / 4])(light, n, fa);
         }
         if (on >= 0) reinterpret_cast<SetOnFn>(vt[kVtSetOn / 4])(light, on != 0);
+#endif
     };
     if (Guarded(f)) { *err = "LS3D's setter faulted"; return false; }
     if (!ok) { *err = "its vtable is not I3D_light's any more (the mission changed?)"; g_haveScan = false; return false; }
@@ -242,7 +350,11 @@ int SceneSunSeen(float toSun[3]) {
     auto f = [&]() {
         for (void *fl : g_flares) {
             if (!IsFarFlare(fl) || !OnChain(fl)) continue;
+#ifdef MML_ENGINE_PORT
+            const float *w = world.matrix(fl);
+#else
             const float *w = game::WorldMatrix(fl);
+#endif
             if (!w) continue;
             float l = std::sqrt(w[12] * w[12] + w[13] * w[13] + w[14] * w[14]);
             if (l < 1e-6f) continue;
@@ -277,9 +389,9 @@ bool LightsMethod(const std::string &method, const std::string &paramsJson, std:
                 *reply = "light.set: " + err;
                 return true;
             }
-            MmlLight l;
+            MmlLight l{};
             auto f = [&]() { Read(light, &l); };
-            Guarded(f);
+            if (Guarded(f) || !l.frame) { *reply = "light.set: light is no longer available"; return true; }
             *reply = dump(LightJson(l));
         } else {
             if (p.value("rescan", false)) Fresh(true);

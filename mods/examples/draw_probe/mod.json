@@ -1,11 +1,12 @@
 {
   "id": "draw_probe",
   "name": "Native pedestrian draw incident capture",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "native",
   "entry": "draw_probe.dll",
   "enabled": false,
-  "builds": ["1.0", "1.2"],
+  "builds": ["1.0", "1.2", "mafia-re-x86", "mafia-re-x64"],
+  "requires_sdk": ["frame_parent", "actor_frame", "humans_list", "pedestrians_list", "render_device", "scene_draw_observe", "scene_draw_geometry"],
   "load_order": 190,
   "depends": []
 }

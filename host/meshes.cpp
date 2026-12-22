@@ -35,23 +35,24 @@
 #include <unordered_set>
 #include <vector>
 #include "json.hpp"
-#include "mml/game/game_build.h"
-#include "mml/game/game.h"
+#include "mesh_layout.h"
 
 using json = nlohmann::json;
 
 namespace host {
+#ifdef MML_ENGINE_PORT
+bool EngineMeshesReady() {
+    const auto &w = engine::world;
+    return EngineLifetimeReady() && EngineZonesReady() && w.geometry && w.geometry->size >= sizeof *w.geometry &&
+           w.geometry->boundRadius == w.geometry->boundCentre + sizeof(float) * 3 && w.frames &&
+           w.frames->size >= sizeof *w.frames && w.frames->access && w.frames->children;
+}
+#endif
 namespace {
 
-constexpr int kVisualType = 0x1D4, kVisualMesh = 0x1E0, kBoundCentre = 0x19C, kBoundRadius = 0x1A8;
 constexpr uint32_t kTypeObject = 0x5F4A424F /*OBJ_*/, kTypeLightmapped = 0x50414D4C /*LMAP*/;
 // I3D_object::m_RenderFGroup (1.0: ls3d+37940, 1.2: ls3d+39280) selects identity for this bit.
-constexpr int kObjectFlags = 0x1D8;
 constexpr uint8_t kObjectWorldVertices = 0x40;
-constexpr int kMeshLods = 0x08, kMeshLod0 = 0x0C;
-constexpr int kLodVerts = 0x08, kLodVb = 0x0C, kLodFirstVert = 0x14, kLodGroups = 0x18, kLodFirstGroup = 0x1C;
-constexpr int kGroupMat = 0x04, kGroupFaces = 0x08, kGroupNext = 0x0C, kGroupD3dIb = 0x14, kGroupFirstIndex = 0x18;
-constexpr int kMaterialFlags = 0x08;
 constexpr uint64_t kScanEveryMs = 250;
 constexpr unsigned kKeepScans = 120;   // a mesh no piece used for 30 s goes
 
@@ -73,8 +74,39 @@ struct MeshData {
     unsigned used = 0;
 };
 std::unordered_map<const void *, MeshData> g_meshes;
+#ifdef MML_ENGINE_PORT
+// Drop the address on release, retain the borrowed arrays until the next frame.
+std::vector<MeshData> g_retired;
+void MeshGone(void *p, void *) {
+    auto entry = g_meshes.extract(p);
+    if (!entry.empty()) g_retired.emplace_back(std::move(entry.mapped()));
+}
+#endif
 
 template <class T> T At(const void *p, int off) { return *reinterpret_cast<const T *>(static_cast<const uint8_t *>(p) + off); }
+#ifdef MML_ENGINE_PORT
+void *Parent(void *f) { return engine::world.parent(f); }
+const float *VisualWorld(void *f) { return engine::world.matrix(f); }
+unsigned FrameKind(void *f) {
+    MmlEngineFrame view{};
+    return engine::world.frames->access(f, &view) ? view.type : 0;
+}
+unsigned FrameBits(void *f) {
+    MmlEngineFrame view{};
+    return engine::world.frames->access(f, &view) && view.flags ? *view.flags : 0;
+}
+int __stdcall Child(void *frame, void *ctx) {
+    if (frame) static_cast<std::vector<void *> *>(ctx)->push_back(frame);
+    return 1; // one level, the host owns the incremental depth-first walk
+}
+void Children(void *frame, std::vector<void *> *out) { engine::world.frames->children(frame, Child, out); }
+#else
+void *Parent(void *f) { return At<void *>(f, game::kFrameParent); }
+const float *VisualWorld(void *f) { return game::WorldMatrix(f); }
+unsigned FrameKind(void *f) { return At<unsigned>(f, game::kFrameType); }
+unsigned FrameBits(void *f) { return At<unsigned>(f, game::kFrameFlags); }
+void Children(void *frame, std::vector<void *> *out) { game::EnumFrames(frame, out); }
+#endif
 void *Vt(void *obj, int slot) { return (*reinterpret_cast<void ***>(obj))[slot]; }
 
 using LockFn = HRESULT(__stdcall *)(void *self, UINT offset, UINT size, BYTE **data, DWORD flags);
@@ -94,8 +126,9 @@ bool ReadVb(void *vb, uint32_t offset, uint32_t size, std::vector<uint8_t> *out)
 bool ReadIb(void *ib, uint32_t first, uint32_t count, std::vector<uint32_t> *out) {
     D3DINDEXBUFFER_DESC d{};
     if (FAILED(reinterpret_cast<IbDescFn>(Vt(ib, 13))(ib, &d))) return false;
+    if (d.Format != D3DFMT_INDEX16 && d.Format != D3DFMT_INDEX32) return false;
     uint32_t isz = d.Format == D3DFMT_INDEX32 ? 4 : 2;
-    if (static_cast<uint64_t>(first + count) * isz > d.Size) return false;
+    if ((static_cast<uint64_t>(first) + count) * isz > d.Size) return false;
     BYTE *p = nullptr;
     if (FAILED(reinterpret_cast<LockFn>(Vt(ib, 11))(ib, first * isz, count * isz, &p, D3DLOCK_READONLY)) || !p) return false;
     out->resize(count);
@@ -106,19 +139,19 @@ bool ReadIb(void *ib, uint32_t first, uint32_t count, std::vector<uint32_t> *out
 }
 
 bool ReadMesh(const void *mesh, MeshData *out) {
-    if (!At<uint32_t>(mesh, kMeshLods)) { out->err = "no LOD"; return false; }
-    const void *lod = At<const void *>(mesh, kMeshLod0);
+    if (!At<uint32_t>(mesh, MeshLayout().meshLods)) { out->err = "no LOD"; return false; }
+    const void *lod = At<const void *>(mesh, MeshLayout().meshLod0);
     if (!lod) { out->err = "no LOD 0"; return false; }
-    uint32_t nv = At<uint32_t>(lod, kLodVerts), first = At<uint32_t>(lod, kLodFirstVert);
-    void *vbw = At<void *>(lod, kLodVb);
+    uint32_t nv = At<uint32_t>(lod, MeshLayout().lodVerts), first = At<uint32_t>(lod, MeshLayout().lodFirstVert);
+    void *vbw = At<void *>(lod, MeshLayout().lodVb);
     if (!vbw || !nv) { out->err = "no vertices"; return false; }
-    const game::Ls3dBuild &l = game::Ls3d();
+    const auto &l = MeshLayout();
     uint32_t fvf = At<uint32_t>(vbw, l.vbFvf), stride = At<uint32_t>(vbw, l.vbStride);
     if ((fvf & D3DFVF_POSITION_MASK) != D3DFVF_XYZ || stride < 12) { out->err = "a vertex format of its own"; return false; }
     bool normals = (fvf & D3DFVF_NORMAL) != 0 && stride >= 24;   // (XYZ then NORMAL: the normal at +12)
     void *vb = At<void *>(vbw, l.vbD3d);
     std::vector<uint8_t> v;
-    if (!vb || !ReadVb(vb, first * stride, nv * stride, &v)) { out->err = "its vertex buffer could not be read"; return false; }
+    if (!vb || static_cast<uint64_t>(first) + nv > UINT_MAX / stride || !ReadVb(vb, first * stride, nv * stride, &v)) { out->err = "its vertex buffer could not be read"; return false; }
     out->pos.resize(nv * 3);
     if (normals) out->nrm.resize(nv * 3);
     for (uint32_t i = 0; i < nv; i++) {
@@ -126,16 +159,16 @@ bool ReadMesh(const void *mesh, MeshData *out) {
         memcpy(&out->pos[i * 3], f, 12);
         if (normals) memcpy(&out->nrm[i * 3], f + 3, 12);
     }
-    uint32_t ng = At<uint32_t>(lod, kLodGroups);
-    const void *fg = At<const void *>(lod, kLodFirstGroup);
+    uint32_t ng = At<uint32_t>(lod, MeshLayout().lodGroups);
+    const void *fg = At<const void *>(lod, MeshLayout().lodFirstGroup);
     std::vector<uint32_t> ind;
-    for (uint32_t g = 0; g < ng && fg; g++, fg = At<const void *>(fg, kGroupNext)) {
-        void *ib = At<void *>(fg, kGroupD3dIb);
-        uint32_t faces = At<uint32_t>(fg, kGroupFaces), start = At<uint32_t>(fg, kGroupFirstIndex);
+    for (uint32_t g = 0; g < ng && fg; g++, fg = At<const void *>(fg, MeshLayout().groupNext)) {
+        void *ib = At<void *>(fg, MeshLayout().groupD3dIb);
+        uint32_t faces = At<uint32_t>(fg, MeshLayout().groupFaces), start = At<uint32_t>(fg, MeshLayout().groupFirstIndex);
         if (!ib || !faces) continue;
-        if (!ReadIb(ib, start, faces * 3, &ind)) { out->err = "an index buffer could not be read"; return false; }
-        const void *m = At<const void *>(fg, kGroupMat);
-        uint32_t flags = m ? At<uint32_t>(m, kMaterialFlags) : 0;
+        if (faces > UINT_MAX / 3 || !ReadIb(ib, start, faces * 3, &ind)) { out->err = "an index buffer could not be read"; return false; }
+        const void *m = At<const void *>(fg, MeshLayout().groupMat);
+        uint32_t flags = m ? At<uint32_t>(m, MeshLayout().materialFlags) : 0;
         for (uint32_t t = 0; t < faces; t++) {
             const uint32_t *x = &ind[t * 3];
             if (x[0] >= nv || x[1] >= nv || x[2] >= nv) { out->err = "an index past its vertices"; return false; }
@@ -154,10 +187,23 @@ bool SafeReadMesh(const void *mesh, MeshData *out) {
 unsigned g_scans;
 
 const MeshData *MeshFor(const void *mesh) {
-    const void *lod = At<uint32_t>(mesh, kMeshLods) ? At<const void *>(mesh, kMeshLod0) : nullptr;
-    uint32_t nv = lod ? At<uint32_t>(lod, kLodVerts) : 0, first = lod ? At<uint32_t>(lod, kLodFirstVert) : 0;
+    const void *lod = At<uint32_t>(mesh, MeshLayout().meshLods) ? At<const void *>(mesh, MeshLayout().meshLod0) : nullptr;
+    uint32_t nv = lod ? At<uint32_t>(lod, MeshLayout().lodVerts) : 0, first = lod ? At<uint32_t>(lod, MeshLayout().lodFirstVert) : 0;
     auto it = g_meshes.find(mesh);
     if (it != g_meshes.end() && it->second.nv == nv && it->second.first == first) { it->second.used = g_scans; return &it->second; }
+#ifdef MML_ENGINE_PORT
+    // Identical counts and base indices do not identify a reallocated mesh.
+    if (it == g_meshes.end()) {
+        std::string err;
+        if (!FrameWatch(kLoaderOwner, const_cast<void *>(mesh), MeshGone, nullptr, false, &err)) {
+            static const MeshData unavailable{};
+            return &unavailable;
+        }
+    }
+#endif
+#ifdef MML_ENGINE_PORT
+    if (it != g_meshes.end()) g_retired.emplace_back(std::move(it->second));
+#endif
     MeshData &d = g_meshes[mesh];
     d = MeshData{};
     d.nv = nv;
@@ -170,19 +216,19 @@ const MeshData *MeshFor(const void *mesh) {
 // ---- where a mesh's vertices are: its frame's space (0), the world's (1), its parent's (2)
 void Identity(float *m) { memset(m, 0, 64); m[0] = m[5] = m[10] = m[15] = 1; }
 bool SpaceOf(void *visual, const MeshData &md, int *space, float out[16]) {
-    const float *bc = reinterpret_cast<const float *>(static_cast<const uint8_t *>(visual) + kBoundCentre);
-    float br = At<float>(visual, kBoundRadius);
+    const float *bc = reinterpret_cast<const float *>(static_cast<const uint8_t *>(visual) + MeshLayout().boundCentre);
+    float br = At<float>(visual, MeshLayout().boundRadius);
     if (!(br >= 0)) return false;
     float best = 1e30f;
     *space = -1;
     for (int cand = 0; cand < 3; cand++) {
         float m[16];
-        if (cand == 0) memcpy(m, game::WorldMatrix(visual), 64);
+        if (cand == 0) memcpy(m, VisualWorld(visual), 64);
         else if (cand == 1) Identity(m);
         else {
-            void *parent = At<void *>(visual, game::kFrameParent);
+            void *parent = Parent(visual);
             if (!parent) break;
-            memcpy(m, game::WorldMatrix(parent), 64);
+            memcpy(m, VisualWorld(parent), 64);
         }
         float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
         for (size_t i = 0; i + 2 < md.pos.size(); i += 3) {
@@ -206,8 +252,8 @@ bool SpaceOf(void *visual, const MeshData &md, int *space, float out[16]) {
 }
 void MatrixOf(void *visual, int space, float out[16]) {
     if (space == 1) { Identity(out); return; }
-    void *f = space == 2 ? At<void *>(visual, game::kFrameParent) : visual;
-    memcpy(out, game::WorldMatrix(f), 64);
+    void *f = space == 2 ? Parent(visual) : visual;
+    memcpy(out, VisualWorld(f), 64);
 }
 
 // ---- the scene's frames, walked a little each frame
@@ -239,9 +285,13 @@ bool LiveFrame(const FrameRef &ref) {
 }
 
 void *SceneRoot() {
+#ifdef MML_ENGINE_PORT
+    void *top = ActorFrame(engine::player());
+#else
     void *pl = game::Player();
     void *top = pl ? At<void *>(pl, game::kActorFrame) : nullptr;
-    while (top && At<void *>(top, game::kFrameParent)) top = At<void *>(top, game::kFrameParent);
+#endif
+    while (top && Parent(top)) top = Parent(top);
     return top;
 }
 std::vector<void *> g_kids;
@@ -255,7 +305,7 @@ void WalkSteps(double until, bool *finished) {
             void *f = ref.frame;
             g_next.push_back(ref);
             g_kids.clear();
-            game::EnumFrames(f, &g_kids);
+            Children(f, &g_kids);
             for (size_t k = g_kids.size(); k-- > 0;) g_stack.push_back(TrackFrame(g_kids[k]));
         }
     }
@@ -273,7 +323,7 @@ void Walk(double budgetMs) {
         g_next.clear();
         g_stack.clear();
         std::vector<void *> kids;
-        game::EnumFrames(root, &kids);
+        Children(root, &kids);
         for (size_t k = kids.size(); k-- > 0;) g_stack.push_back(TrackFrame(kids[k]));
         g_walking = true;
         g_walkMs = 0;
@@ -323,15 +373,15 @@ size_t g_newPieceStart;
 PlacementInput PlacementOf(void *visual, const void *mesh) {
     PlacementInput input;
     input.mesh = mesh;
-    const auto *lod = At<uint32_t>(mesh, kMeshLods) ? At<const void *>(mesh, kMeshLod0) : nullptr;
+    const auto *lod = At<uint32_t>(mesh, MeshLayout().meshLods) ? At<const void *>(mesh, MeshLayout().meshLod0) : nullptr;
     if (lod) {
-        input.nv = At<uint32_t>(lod, kLodVerts);
-        input.first = At<uint32_t>(lod, kLodFirstVert);
+        input.nv = At<uint32_t>(lod, MeshLayout().lodVerts);
+        input.first = At<uint32_t>(lod, MeshLayout().lodFirstVert);
     }
-    std::memcpy(input.bounds, static_cast<const uint8_t *>(visual) + kBoundCentre, sizeof input.bounds);
-    std::memcpy(input.world, game::WorldMatrix(visual), sizeof input.world);
-    input.parent = At<const void *>(visual, game::kFrameParent);
-    if (input.parent) std::memcpy(input.parentWorld, game::WorldMatrix(const_cast<void *>(input.parent)), sizeof input.parentWorld);
+    std::memcpy(input.bounds, static_cast<const uint8_t *>(visual) + MeshLayout().boundCentre, sizeof input.bounds);
+    std::memcpy(input.world, VisualWorld(visual), sizeof input.world);
+    input.parent = Parent(visual);
+    if (input.parent) std::memcpy(input.parentWorld, VisualWorld(const_cast<void *>(input.parent)), sizeof input.parentWorld);
     return input;
 }
 uint64_t g_nextScan;
@@ -341,7 +391,9 @@ std::string g_lastErr;
 double g_scanMs;
 std::map<uint32_t, unsigned> g_types;   // the visuals in the boxes by their kind (the scan's diagnostics)
 
+void ForgetPose(void *visual);
 void FrameGone(void *frame, void *) {
+    ForgetPose(frame);
     g_frameLives.erase(frame);
     // A reused address gets another lifetime when next discovered. Cached native transforms belong
     // to the destroyed object, even when its replacement has the same mesh and vtable.
@@ -376,23 +428,23 @@ void Scan() {
     for (const FrameRef &ref : g_walked) {
         if (!LiveFrame(ref)) continue;
         void *f = ref.frame;
-        if (At<uint32_t>(f, game::kFrameType) != 1) continue;
-        uint32_t type = At<uint32_t>(f, kVisualType);
-        const float *bc = reinterpret_cast<const float *>(static_cast<const uint8_t *>(f) + kBoundCentre);
-        float br = At<float>(f, kBoundRadius);
+        if (FrameKind(f) != 1) continue;
+        uint32_t type = At<uint32_t>(f, MeshLayout().visualType);
+        const float *bc = reinterpret_cast<const float *>(static_cast<const uint8_t *>(f) + MeshLayout().boundCentre);
+        float br = At<float>(f, MeshLayout().boundRadius);
         bool in = false;
         for (auto &kv : g_focus) in = in || Touches(bc, br, kv.second);
         if (!in || !(br >= 0)) continue;
         g_types[type]++;
         if (type != kTypeObject && type != kTypeLightmapped) continue;
         bool hidden = false, actor = false;
-        for (void *a = f; a; a = At<void *>(a, game::kFrameParent)) {
-            if (!(At<uint32_t>(a, game::kFrameFlags) & 1u)) hidden = true;
+        for (void *a = f; a; a = Parent(a)) {
+            if (!(FrameBits(a) & 1u)) hidden = true;
             if (roots.count(a)) actor = true;
         }
         if (hidden) { g_hidden++; continue; }
         if (actor) { g_ofActors++; continue; }
-        const void *mesh = At<const void *>(f, kVisualMesh);
+        const void *mesh = At<const void *>(f, MeshLayout().visualMesh);
         if (!mesh) continue;
         auto known = g_pieces.find(f);
         bool fresh = known == g_pieces.end() || known->second.mesh != mesh;
@@ -428,7 +480,7 @@ void Scan() {
     for (; processed < count; ++processed) {
         if (processed && NowMs() - importStart > budget) break;
         void *f = g_newPieces[(g_newPieceStart + processed) % count];
-        const void *mesh = At<const void *>(f, kVisualMesh);
+        const void *mesh = At<const void *>(f, MeshLayout().visualMesh);
         const MeshData *md = MeshFor(mesh);
         if (!md->ok) { g_unreadable++; g_lastErr = md->err; continue; }
         int space;
@@ -476,12 +528,91 @@ void Fill(void *visual, const Piece &p, const MeshData &md, MmlMeshPiece *o) {
     o->moving = NowMs() - p.movedAt < 1000.0 ? 1 : 0;
 }
 
+// Topology belongs to the mesh. The pose belongs to the visual, including
+// when two different people share exactly the same mesh and animation.
+struct PosedMesh {
+    std::vector<float> positions, normals;
+    Piece piece;
+    uint64_t borrowed = 0;
+};
+std::unordered_map<void *, PosedMesh> g_poses;
+std::vector<PosedMesh> g_heldPoses;
+uint64_t g_poseFrame = 1;
+
+void ForgetPose(void *visual) {
+    auto entry = g_poses.extract(visual);
+    if (!entry.empty() && entry.mapped().borrowed == g_poseFrame)
+        g_heldPoses.emplace_back(std::move(entry.mapped()));
+}
+struct PositionNormal { float pos[3], normal[3]; };
+static_assert(sizeof(PositionNormal) == 24);
+using VertexPosFn = const PositionNormal *(__stdcall *)(void *, int);
+
+bool Posed(void *visual, const void *mesh, const MeshData &md, MmlMeshPiece *out) {
+#ifdef MML_ENGINE_PORT
+    if (!EngineGroupsReady() || !EngineGroups().vertexPos) return false;
+    const unsigned slot = EngineGroups().vertexPos / sizeof(void *);
+#else
+    if (SkinGpuDrawsLod(visual, 0)) return false;
+    const unsigned slot = game::SingleMeshPositionSlot();
+#endif
+    // LS3D moves dirty joints, includes the trailing rigid vertices and
+    // keeps the lock in its own buffer manager. A proxy uses its source.
+    void *source = visual;
+    for (unsigned i = 0; At<uint32_t>(source, MeshLayout().objectFlags) & 0x10000u; ++i) {
+        if (i == 8) return false;
+#ifdef MML_ENGINE_PORT
+        source = At<void *>(source, EngineGroups().visualData);
+#else
+        source = At<void *>(source, 8);
+#endif
+        if (!source || At<void *>(source, MeshLayout().visualMesh) != mesh) return false;
+    }
+    const auto *v = reinterpret_cast<VertexPosFn>(Vt(source, slot))(source, 0);
+    if (!v) return false;
+    if (!out) return true;
+    if (!TrackFrame(visual).lifetime) return false;
+    auto &pose = g_poses[visual];
+    const unsigned count = md.nv;
+    bool different = pose.piece.mesh != mesh || pose.positions.size() != size_t(count) * 3;
+    for (unsigned i = 0; !different && i < count; ++i)
+        different = memcmp(v[i].pos, &pose.positions[3*i], 12) || memcmp(v[i].normal, &pose.normals[3*i], 12);
+    if (different) {
+        if (pose.borrowed == g_poseFrame) {
+            // A second query in the same frame can follow a script pose change.
+            // Keep the first caller's two arrays alive, too.
+            auto &held = g_heldPoses.emplace_back();
+            held.positions.swap(pose.positions);
+            held.normals.swap(pose.normals);
+        }
+        pose.positions.resize(size_t(count)*3);
+        pose.normals.resize(size_t(count)*3);
+        for (unsigned i = 0; i < count; ++i) {
+            memcpy(&pose.positions[3*i], v[i].pos, 12);
+            memcpy(&pose.normals[3*i], v[i].normal, 12);
+        }
+    }
+    float world[16];
+    MatrixOf(visual, (At<uint8_t>(visual, MeshLayout().objectFlags) & kObjectWorldVertices) ? 1 : 0, world);
+    if (different || memcmp(world, pose.piece.world, sizeof world)) {
+        pose.piece.mesh = mesh;
+        memcpy(pose.piece.world, world, sizeof world);
+        ++pose.piece.version;
+        pose.piece.movedAt = NowMs();
+    }
+    pose.borrowed = g_poseFrame;
+    Fill(visual, pose.piece, md, out);
+    out->pos = pose.positions.data();
+    out->normal = pose.normals.data();
+    return true;
+}
+
 template <class F> bool Guarded(F &f) {
     __try { f(); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 std::string NameOf(void *frame) {
     std::string name;
-    auto g = [&] { const char *s = At<const char *>(frame, game::kFrameName); if (s) name.assign(s, strnlen(s, 64)); };
+    auto g = [&] { const char *s = MeshVisualName(frame); if (s) name.assign(s, strnlen(s, 64)); };
     Guarded(g);
     return name;
 }
@@ -489,7 +620,7 @@ std::string NameOf(void *frame) {
 } // namespace
 
 bool SceneFocus(MmlMod *mod, const float *lo, const float *hi) {
-    if (!lo || !hi) { g_focus.erase(mod); return true; }
+    if (!lo || !hi) { g_focus.erase(mod); g_ready.erase(mod); return true; }
     Focus f{{std::min(lo[0], hi[0]), std::min(lo[1], hi[1]), std::min(lo[2], hi[2])}, {std::max(lo[0], hi[0]), std::max(lo[1], hi[1]), std::max(lo[2], hi[2])}};
     // a scan at once only for a box that reaches somewhere the last one did not (by 5 m: a new place, not a box moving
     // with the player, which the scans every 0.25 s follow): a mod giving its box
@@ -510,7 +641,7 @@ int ScenePieces(MmlMod *mod, MmlMeshPiece *out, int max) {
     for (auto &kv : g_pieces) {
         const float *bc = nullptr;
         float br = 0;
-        auto g = [&] { bc = reinterpret_cast<const float *>(static_cast<const uint8_t *>(kv.first) + kBoundCentre); br = At<float>(kv.first, kBoundRadius); };
+        auto g = [&] { bc = reinterpret_cast<const float *>(static_cast<const uint8_t *>(kv.first) + MeshLayout().boundCentre); br = At<float>(kv.first, MeshLayout().boundRadius); };
         if (!Guarded(g)) continue;
         if (!Touches(bc, br, fo->second)) continue;
         auto md = g_meshes.find(kv.second.mesh);
@@ -522,7 +653,7 @@ int ScenePieces(MmlMod *mod, MmlMeshPiece *out, int max) {
 }
 
 int FrameMeshes(void *model, MmlMeshPiece *out, int max, uint32_t flags) {
-    if (!model || max < 0 || (flags & ~MML_ACTOR_MESH_HIDDEN_ROOT)) return -1;
+    if (!model || max < 0 || (flags & ~(MML_ACTOR_MESH_HIDDEN_ROOT | MML_ACTOR_MESH_SKINNED))) return -1;
     std::vector<void *> frames;
     // (its own frames that are shown: not into another model, a person sitting in a car, nor below a hidden frame)
     auto w = [&] {
@@ -530,12 +661,12 @@ int FrameMeshes(void *model, MmlMeshPiece *out, int max, uint32_t flags) {
         while (!stack.empty() && frames.size() < 4096) {
             void *f = stack.back();
             stack.pop_back();
-            if (!(At<uint32_t>(f, game::kFrameFlags) & 1u) &&
+            if (!(FrameBits(f) & 1u) &&
                 !(f == model && (flags & MML_ACTOR_MESH_HIDDEN_ROOT))) continue;
-            if (f != model && At<uint32_t>(f, game::kFrameType) == 9) continue;
+            if (f != model && FrameKind(f) == 9) continue;
             frames.push_back(f);
             kids.clear();
-            game::EnumFrames(f, &kids);
+            Children(f, &kids);
             stack.insert(stack.end(), kids.begin(), kids.end());
         }
     };
@@ -544,19 +675,24 @@ int FrameMeshes(void *model, MmlMeshPiece *out, int max, uint32_t flags) {
     for (void *f : frames) {
         bool got = false;
         auto g = [&] {
-            if (At<uint32_t>(f, game::kFrameType) != 1) return;
-            uint32_t type = At<uint32_t>(f, kVisualType);
-            if (type != kTypeObject && type != kTypeLightmapped) return;
-            const void *mesh = At<const void *>(f, kVisualMesh);
+            if (FrameKind(f) != 1) return;
+            uint32_t type = At<uint32_t>(f, MeshLayout().visualType);
+            const bool skin = (flags & MML_ACTOR_MESH_SKINNED) && (type == 0x4D474E53 || type == 0x524D4D53);
+            if (!skin && type != kTypeObject && type != kTypeLightmapped) return;
+            const void *mesh = At<const void *>(f, MeshLayout().visualMesh);
             if (!mesh) return;
             const MeshData *md = MeshFor(mesh);
             if (!md->ok) return;
+            if (skin) {
+                got = Posed(f, mesh, *md, out && n < max ? &out[n] : nullptr);
+                return;
+            }
             Piece object;
             Piece &p = type == kTypeObject ? object : g_actorLitPieces[f];
             if (type == kTypeObject) {
                 // A moving object's bounds can still be at the origin before its first draw.
                 // Pose its vertices with the same transform the engine selects when drawing it.
-                p.space = (At<uint8_t>(f, kObjectFlags) & kObjectWorldVertices) ? 1 : 0;
+                p.space = (At<uint8_t>(f, MeshLayout().objectFlags) & kObjectWorldVertices) ? 1 : 0;
             } else if (p.mesh != mesh || p.vtable != At<uintptr_t>(f, 0)) {
                 float m[16];
                 if (!SpaceOf(f, *md, &p.space, m)) p.space = 0;
@@ -576,27 +712,32 @@ int ActorMeshes(void *actor, MmlMeshPiece *out, int max, uint32_t flags) {
     return FrameMeshes(ActorFrame(actor), out, max, flags);
 }
 
+#if !defined(MML_ENGINE_PORT) || defined(_WIN64)
 unsigned MeshStaticTextures(void *visual, IUnknown **out, unsigned capacity) {
     // Both object renderers select an I3D_mesh_level from the same mesh array.
-    // ITexture's +8 is IDirect3DTexture8 (IGraph::SetTexture). An ITexture
-    // supplied by the native texture manager may be reassigned to a pool slot.
+    // IGraph::SetTexture takes the ITexture's D3D8 interface. A managed
+    // slot may be reassigned to another texture, so never index its image.
+#ifdef MML_ENGINE_PORT
+    constexpr int kDiffuse = 0x10, kEnvironment = 0x18, kD3DTexture = 0x10, kTexturePool = 0x70;
+#else
     constexpr int kDiffuse = 0x0C, kEnvironment = 0x10, kD3DTexture = 0x08, kTexturePool = 0x48;
+#endif
     constexpr uint32_t kAnimated = 0x04000000;
     unsigned count = 0;
     __try {
-        if (At<uint32_t>(visual, game::kFrameType) != 1) return 0;
-        const auto type = At<uint32_t>(visual, kVisualType);
+        if (FrameKind(visual) != 1) return 0;
+        const auto type = At<uint32_t>(visual, MeshLayout().visualType);
         if (type != kTypeObject && type != kTypeLightmapped) return 0;
-        const auto *mesh = At<const void *>(visual, kVisualMesh);
-        const unsigned levels = mesh ? std::min(At<uint32_t>(mesh, kMeshLods), 10u) : 0;
+        const auto *mesh = At<const void *>(visual, MeshLayout().visualMesh);
+        const unsigned levels = mesh ? std::min(At<uint32_t>(mesh, MeshLayout().meshLods), 10u) : 0;
         for (unsigned index = 0; index < levels && count < capacity; ++index) {
-            const auto *lod = At<const void *>(mesh, kMeshLod0 + 4 * index);
+            const auto *lod = At<const void *>(mesh, MeshLayout().meshLod0 + static_cast<unsigned>(sizeof(void *)) * index);
             if (!lod) continue;
-            const auto *group = At<const void *>(lod, kLodFirstGroup);
-            const auto groups = std::min(At<uint32_t>(lod, kLodGroups), 64u);
-            for (unsigned i = 0; group && i < groups && count < capacity; ++i, group = At<const void *>(group, kGroupNext)) {
-                const auto *material = At<const void *>(group, kGroupMat);
-                if (!material || At<uint32_t>(material, kMaterialFlags) & kAnimated) continue;
+            const auto *group = At<const void *>(lod, MeshLayout().lodFirstGroup);
+            const auto groups = std::min(At<uint32_t>(lod, MeshLayout().lodGroups), 64u);
+            for (unsigned i = 0; group && i < groups && count < capacity; ++i, group = At<const void *>(group, MeshLayout().groupNext)) {
+                const auto *material = At<const void *>(group, MeshLayout().groupMat);
+                if (!material || At<uint32_t>(material, MeshLayout().materialFlags) & kAnimated) continue;
                 // LMAP's second stage can sample the diffuse material. Its lightmap
                 // atlas is generated by the renderer and is outside static material ownership.
                 const int slots[] = {kDiffuse, kEnvironment};
@@ -615,30 +756,34 @@ unsigned MeshStaticTextures(void *visual, IUnknown **out, unsigned capacity) {
 
 bool MeshStaticTextureLocal(void *visual) {
     __try {
-        const auto type = At<uint32_t>(visual, kVisualType);
+        const auto type = At<uint32_t>(visual, MeshLayout().visualType);
         return type == kTypeLightmapped ||
-            (type == kTypeObject && !(At<uint8_t>(visual, kObjectFlags) & kObjectWorldVertices));
+            (type == kTypeObject && !(At<uint8_t>(visual, MeshLayout().objectFlags) & kObjectWorldVertices));
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
 bool MeshStaticTextureRange(void *visual, TextureVisualRange *out) {
+#ifdef MML_ENGINE_PORT
+    constexpr int kObjectLodScale = 0x134, kLevelDistanceSquared = 0x50;
+#else
     constexpr int kObjectLodScale = 0x114, kLevelDistanceSquared = 0x38;
+#endif
     TextureVisualRange range{};
     __try {
-        if (At<uint32_t>(visual, game::kFrameType) != 1) return false;
-        const auto type = At<uint32_t>(visual, kVisualType);
+        if (FrameKind(visual) != 1) return false;
+        const auto type = At<uint32_t>(visual, MeshLayout().visualType);
         if (type != kTypeObject && type != kTypeLightmapped) return false;
         if (!ReadNativeVisualBounds(visual, range.lo, range.hi)) return false;
-        const auto *mesh = At<const void *>(visual, kVisualMesh);
-        const auto count = mesh ? At<uint32_t>(mesh, kMeshLods) : 0;
+        const auto *mesh = At<const void *>(visual, MeshLayout().visualMesh);
+        const auto count = mesh ? At<uint32_t>(mesh, MeshLayout().meshLods) : 0;
         if (count > 0 && count <= 10) {
-            const auto *last = At<const void *>(mesh, kMeshLod0 + 4 * (count - 1));
+            const auto *last = At<const void *>(mesh, MeshLayout().meshLod0 + static_cast<unsigned>(sizeof(void *)) * (count - 1));
             float distanceSquared = last ? At<float>(last, kLevelDistanceSquared) : 0;
             const float scale = At<float>(visual, kObjectLodScale);
             if (std::isfinite(distanceSquared) && distanceSquared > 0 && std::isfinite(scale) && scale > 0) {
                 // Earlier LODs are tested first. A replacement model can have non-monotone cutoffs.
                 for (unsigned index = 0; index + 1 < count; ++index) {
-                    const auto *level = At<const void *>(mesh, kMeshLod0 + 4 * index);
+                    const auto *level = At<const void *>(mesh, MeshLayout().meshLod0 + static_cast<unsigned>(sizeof(void *)) * index);
                     if (level) distanceSquared = std::max(distanceSquared, At<float>(level, kLevelDistanceSquared));
                 }
                 range.lod_distance = std::sqrt(distanceSquared) * scale;
@@ -655,11 +800,17 @@ bool MeshStaticTextureRange(void *visual, TextureVisualRange *out) {
     return true;
 }
 
+#endif
 void MeshesTopologyChanged() {
     g_nextScan = 0;
 }
 
 void MeshesFrame() {
+    ++g_poseFrame;
+    g_heldPoses.clear();
+#ifdef MML_ENGINE_PORT
+    g_retired.clear();
+#endif
     if (g_focus.empty()) return;
     // Only the scans read a walk: the next walk starts when a scan is due, and that scan waits for it (a city's
     // 25 000 frames are 2 ms of walking over a few frames, once a scan instead of without pause: 0.6 ms a frame).
@@ -696,8 +847,18 @@ void MeshesMissionClose() {
     g_newPieces.clear();
     g_newPieceStart = 0;
     g_meshes.clear();
+    g_poses.clear();
+    g_heldPoses.clear();
+#ifdef MML_ENGINE_PORT
+    g_retired.clear();
+#endif
+    g_types.clear();
+    g_lastErr.clear();
+    g_deferred = g_hidden = g_ofActors = g_unreadable = g_misplaced = 0;
     g_ready.clear();
     g_first = true;
+    g_nextScan = 0;
+    g_watchFailed = false;
 }
 
 bool SceneReady(MmlMod *mod, const float *lo, const float *hi) {
@@ -755,10 +916,12 @@ bool MeshesMethod(const std::string &method, const std::string &paramsJson, std:
                 list.push_back({{"visual", name}, {"triangles", m.triangles}, {"vertices", m.vertices}, {"at", r3(m.world + 12)},
                                 {"moving", m.moving != 0}, {"version", m.version}});
             }
+            auto focus = g_focus.find(nullptr);
+            const bool ready = focus != g_focus.end() && SceneReady(nullptr, &focus->second.lo.x, &focus->second.hi.x);
             json out = {{"pieces", n}, {"triangles", tris}, {"list", list}, {"walks", g_walks}, {"walk_ms", std::round(g_lastWalkMs * 100) / 100},
                         {"walked_frames", g_walked.size()}, {"scans", g_scans}, {"scan_ms", std::round(g_scanMs * 100) / 100},
                         {"left_for_later", g_deferred}, {"hidden", g_hidden}, {"of_actors", g_ofActors}, {"unreadable", g_unreadable},
-                        {"out_of_place", g_misplaced}, {"meshes_cached", g_meshes.size()}};
+                        {"out_of_place", g_misplaced}, {"meshes_cached", g_meshes.size()}, {"ready", ready}};
             if (!g_lastErr.empty()) out["last_error"] = g_lastErr;
             json types = json::object();
             for (auto &kv : g_types) {
@@ -773,11 +936,15 @@ bool MeshesMethod(const std::string &method, const std::string &paramsJson, std:
         } else {
             void *actor = nullptr;
             if (!ParseActor(p.value("actor", "car"), &actor, &err)) { *reply = "actor.meshes: actor: " + err; return true; }
-            const uint32_t flags = p.value("hidden_root", false) ? MML_ACTOR_MESH_HIDDEN_ROOT : 0;
+            const uint32_t flags = (p.value("hidden_root", false) ? MML_ACTOR_MESH_HIDDEN_ROOT : 0) |
+                                   (p.value("skinned", false) ? MML_ACTOR_MESH_SKINNED : 0);
             int n = ActorMeshes(actor, nullptr, 0, flags);
             if (n < 0) { *reply = "actor.meshes: the actor has no model"; return true; }
             std::vector<MmlMeshPiece> pieces(static_cast<size_t>(n));
-            if (n) ActorMeshes(actor, pieces.data(), n, flags);
+            if (n && ActorMeshes(actor, pieces.data(), n, flags) != n) {
+                *reply = "actor.meshes: the visual list changed during the query";
+                return true;
+            }
             json list = json::array();
             size_t tris = 0;
             for (const MmlMeshPiece &m : pieces) {
@@ -792,7 +959,7 @@ bool MeshesMethod(const std::string &method, const std::string &paramsJson, std:
                         hi[k] = std::max(hi[k], x);
                     }
                 }
-                list.push_back({{"visual", name}, {"triangles", m.triangles}, {"lo", r3(lo)}, {"hi", r3(hi)}});
+                list.push_back({{"visual", name}, {"triangles", m.triangles}, {"vertices", m.vertices}, {"version", m.version}, {"lo", r3(lo)}, {"hi", r3(hi)}});
             }
             *reply = dump({{"pieces", n}, {"triangles", tris}, {"list", list}});
         }

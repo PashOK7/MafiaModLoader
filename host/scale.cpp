@@ -8,11 +8,11 @@
 // frame's drawing alone: before the world's Render (render.cpp, after the mods' RENDER_BEGIN, before the shadow map
 // and the mods' views) each scaled model frame's local matrix is kept, its rows multiplied by the scale and its
 // translation moved so the pivot stays where it was, its scale field set (the world scale +0x114 the drawing reads
-// follows it) with the flags that make UpdateMatrix keep the rows (0x10 built, 0x4 scaled) and its world matrix marked
+// follows it) with the flags that make UpdateMatrix keep the rows (0x10 built, 0x4 rotation valid) and its world matrix marked
 // stale (0x20, 0x100 its bounds, 0x40000000 changed: the children follow), and the frame's Update run; once the world
 // is drawn, the kept matrix, scale and flags are put back the same way. The game's tick never sees a scaled matrix.
 // The pivot by default is the bottom of the model's bounds (the frame's hierarchy box, +0xB0 min, +0xBC max, in its
-// own space, valid while +0xAC bit 0x100 is set), under its middle: a car is scaled from the road, not from its axles.
+// own space, valid while +0xAC bit 0x40 is set), under its middle: a car is scaled from the road, not from its axles.
 //
 // The pulse: scale * (1 + amount * shape(t)), t the beats since a shared start (scale_beat, the bridge's
 // `beat`) times bpm, shifted by the phase: every pulsing actor at one bpm beats together.
@@ -25,15 +25,23 @@
 #include <string>
 #include <vector>
 #include "json.hpp"
+#ifdef MML_ENGINE_PORT
+#include "../ports/scene.h"
+#include "../ports/services.h"
+#else
 #include "mml/game/game_build.h"
 #include "mml/game/game.h"
+#endif
 
 using json = nlohmann::json;
 
 namespace host {
 namespace {
 
+#ifndef MML_ENGINE_PORT
 constexpr int kFrameLocal = 0x50, kFrameScale = 0x90, kFrameFlags = 0xAC, kFrameBoxMin = 0xB0, kFrameBoxMax = 0xBC;
+#endif
+constexpr uint32_t kBoxValid = 0x40;
 constexpr uint32_t kBuilt = 0x10, kScaled = 0x4, kWorldValid = 0x20, kBoundValid = 0x100, kChanged = 0x40000000;
 enum { kVtUpdate = 0x18 };
 constexpr size_t kMaxScaled = 4096;
@@ -60,11 +68,13 @@ std::string g_why = "nothing scaled yet";
 template <class F> DWORD Guarded(F &f) {
     __try { f(); return 0; } __except (EXCEPTION_EXECUTE_HANDLER) { return GetExceptionCode(); }
 }
+#ifndef MML_ENGINE_PORT
 void *Vt(void *obj, int off) { return (*reinterpret_cast<void ***>(obj))[off / 4]; }
+#endif
 
 std::string HexOf(const void *p) {
-    char b[16];
-    snprintf(b, sizeof b, "0x%08X", static_cast<unsigned>(reinterpret_cast<uintptr_t>(p)));
+    char b[2 * sizeof(void *) + 3];
+    snprintf(b, sizeof b, "0x%p", p);
     return b;
 }
 
@@ -99,30 +109,77 @@ void ModelsOf(const Entry &e, const std::vector<void *> &peds, std::vector<void 
             if (PedestrianRead(e.who, &p) && p.spawned && p.model) out->push_back(p.model);
             return;
         }
+#ifdef MML_ENGINE_PORT
+        if (!engine::known(e.who, false)) return;
+        if (void *frame = engine::world.frame(e.who)) out->push_back(frame);
+        if (engine::world.type(e.who) != MML_ACTOR_RAILWAY) return;
+        auto &rail = *engine::world.railway;
+        int n = *reinterpret_cast<int *>(static_cast<char *>(e.who) + rail.count);
+        auto cars = *reinterpret_cast<void ***>(static_cast<char *>(e.who) + rail.frames);
+#else
         if (void *frame = game::at<void *>(e.who, game::kActorFrame)) out->push_back(frame);
         if (game::at<int>(e.who, game::kActorType) != game::kActorTypeRailway) return;
         int n = game::at<int>(e.who, game::kRailwayVagonCount);
         void **cars = game::at<void **>(e.who, game::kRailwayVagons);
+#endif
         for (int i = 0; cars && i < n && i < 64; i++) if (cars[i]) out->push_back(cars[i]);
     };
     Guarded(f);
 }
 
+void *Parent(void *f) {
+#ifdef MML_ENGINE_PORT
+    return engine::world.parent(f);
+#else
+    return game::at<void *>(f, game::kFrameParent);
+#endif
+}
+const float *LocalBox(void *frame, uint32_t flags) {
+#ifdef MML_ENGINE_PORT
+    return engine::world.frames->local_box(frame);
+#else
+    if (!(flags & kBoxValid)) {
+        using BoundsFn = void(__stdcall *)(void *);
+        static auto update = reinterpret_cast<BoundsFn>(GetProcAddress(GetModuleHandleW(L"LS3DF.dll"),
+                                                                       "?UpdateHRBoundVol@I3D_frame@@AAGXXZ"));
+        if (!update) return nullptr;
+        update(frame);
+        if (!(game::at<uint32_t>(frame, kFrameFlags) & kBoxValid)) return nullptr;
+    }
+    return &game::at<float>(frame, kFrameBoxMin);
+#endif
+}
+void UpdateModel(void *frame) {
+#ifdef MML_ENGINE_PORT
+    engine::world.frames->update(frame);
+#else
+    reinterpret_cast<UpdateFn>(Vt(frame, kVtUpdate))(frame);
+#endif
+}
 // The frame's local matrix scaled about the pivot (its own space), as UpdateMatrix leaves a built one.
 void ScaleFrame(void *frame, const float s[3], const Entry &e) {
+#ifdef MML_ENGINE_PORT
+    MmlEngineFrame data{};
+    if (!engine::world.frames->access(frame, &data) || !engine::world.matrix(frame)) return;
+    float *m = data.local, *sc = data.scale;
+    uint32_t &fl = *data.flags;
+#else
     reinterpret_cast<FrameFn>(ModuleBase("LS3DF.dll") + game::Ls3d().frameUpdateMatrix)(frame, nullptr);   // (built)
     float *m = &game::at<float>(frame, kFrameLocal);
     float *sc = &game::at<float>(frame, kFrameScale);
     uint32_t &fl = game::at<uint32_t>(frame, kFrameFlags);
+#endif
+    const auto *lo = e.s.pivot == MML_SCALE_PIVOT_BOTTOM ? LocalBox(frame, fl) : nullptr;
     Kept k{frame, {}, {sc[0], sc[1], sc[2]}, fl};
     memcpy(k.local, m, sizeof k.local);
     float p[3] = {0, 0, 0};
     if (e.s.pivot == MML_SCALE_PIVOT_POINT) {
         p[0] = e.s.point[0]; p[1] = e.s.point[1]; p[2] = e.s.point[2];
-    } else if (e.s.pivot == MML_SCALE_PIVOT_BOTTOM && (fl & kBoundValid)) {
-        const float *lo = &game::at<float>(frame, kFrameBoxMin), *hi = &game::at<float>(frame, kFrameBoxMax);
+    } else if (lo) {
+        const float *hi = lo + 3;
         if (lo[0] <= hi[0] && lo[1] <= hi[1] && lo[2] <= hi[2]) { p[0] = (lo[0] + hi[0]) / 2; p[1] = lo[1]; p[2] = (lo[2] + hi[2]) / 2; }
     }
+    g_kept.push_back(k);
     // (row vectors: a point x in the frame's space is x * M; the pivot's place kept: t += sum p_i (1 - s_i) row_i)
     for (int i = 0; i < 3; i++) {
         for (int j = 0; j < 3; j++) m[12 + j] += p[i] * (1 - s[i]) * m[i * 4 + j];
@@ -131,17 +188,24 @@ void ScaleFrame(void *frame, const float s[3], const Entry &e) {
         for (int j = 0; j < 3; j++) m[i * 4 + j] *= s[i];
     for (int i = 0; i < 3; i++) sc[i] = k.scale[i] * s[i];
     fl = (fl & ~(kWorldValid | kBoundValid)) | kBuilt | kScaled | kChanged;
-    g_kept.push_back(k);
-    reinterpret_cast<UpdateFn>(Vt(frame, kVtUpdate))(frame);
+    UpdateModel(frame);
 }
 
 void Restore(const Kept &k) {
+#ifdef MML_ENGINE_PORT
+    MmlEngineFrame d{};
+    if (!engine::world.frames->access(k.frame, &d)) return;
+    float *m = d.local, *sc = d.scale;
+    uint32_t &flags = *d.flags;
+#else
     float *m = &game::at<float>(k.frame, kFrameLocal);
     float *sc = &game::at<float>(k.frame, kFrameScale);
+    uint32_t &flags = game::at<uint32_t>(k.frame, kFrameFlags);
+#endif
     memcpy(m, k.local, sizeof k.local);
     sc[0] = k.scale[0]; sc[1] = k.scale[1]; sc[2] = k.scale[2];
-    game::at<uint32_t>(k.frame, kFrameFlags) = (k.flags & ~(kWorldValid | kBoundValid)) | kChanged;
-    reinterpret_cast<UpdateFn>(Vt(k.frame, kVtUpdate))(k.frame);
+    flags = (k.flags & ~(kWorldValid | kBoundValid)) | kChanged;
+    UpdateModel(k.frame);
 }
 
 Entry *Find(void *who) {   // (one size an actor: the last mod's or the bridge's)
@@ -161,13 +225,32 @@ json EntryJson(const Entry &e) {
 
 } // namespace
 
+#ifdef MML_ENGINE_PORT
+bool EngineScaleReady() {
+    auto *f = engine::world.frames;
+    return f && f->size >= sizeof *f && f->local_box && f->update && f->access && engine::world.parent &&
+           EngineRailwayReady() && EnginePedestriansReady() && EngineSupportsEvent(MML_EVENT_RENDER_WORLD);
+}
+#endif
+
 int ActorScale(MmlMod *mod, void *actor, const MmlActorScale *s, std::string *err) {
+#ifdef MML_ENGINE_PORT
+    if (!EngineScaleReady() || !engine::ready()) { *err = "model scaling unavailable"; return 0; }
+#else
     if (!game::g_exe || !game::g_ls3d || !game::Ls3d().frameUpdateMatrix) { *err = "not a known build of the game"; return 0; }
+#endif
     if (s && s->size < sizeof(MmlActorScale)) { *err = "MmlActorScale.size: sizeof(MmlActorScale)"; return 0; }
     if (!actor) { *err = "no actor"; return 0; }
     std::vector<void *> peds = PedestrianElements();
     bool pedestrian = std::find(peds.begin(), peds.end(), actor) != peds.end();
     if (!pedestrian) {
+#ifdef MML_ENGINE_PORT
+        bool model = false;
+        if (!engine::attempt([&] { model = engine::known(actor, false) && engine::world.frame(actor); }) || !model) {
+            *err = HexOf(actor) + " is not a current actor with a model";
+            return 0;
+        }
+#else
         uint32_t vt = 0;
         if (!MemRead(reinterpret_cast<uintptr_t>(actor), &vt, 4) || !game::InExeSection(".rdata", vt)) {
             *err = HexOf(actor) + " is neither an actor nor a traffic pedestrian's element";
@@ -178,6 +261,7 @@ int ActorScale(MmlMod *mod, void *actor, const MmlActorScale *s, std::string *er
             *err = HexOf(actor) + " has no model frame";
             return 0;
         }
+#endif
     }
     Entry *e = Find(actor);
     if (!s || Plain(*s)) {
@@ -228,8 +312,8 @@ void ScaleBeforeRender() {
         const Entry &e = *ep;
         bool inside = false;
         auto up = [&] {
-            void *p = game::at<void *>(frame, game::kFrameParent);
-            for (int i = 0; p && i < 32 && !inside; i++, p = game::at<void *>(p, game::kFrameParent))
+            void *p = Parent(frame);
+            for (int i = 0; p && i < 32 && !inside; i++, p = Parent(p))
                 inside = std::binary_search(frames.begin(), frames.end(), p);
         };
         if (Guarded(up) || inside) continue;
@@ -318,8 +402,12 @@ bool ScaleMethod(const std::string &method, const std::string &paramsJson, std::
         const json &a = p["actor"];
         if (a.is_string()) {
             std::string text = a.get<std::string>();
+#ifdef MML_ENGINE_PORT
+            actor = engine::resolve(p);
+#else
             if (text != "player" && text != "car") actor = reinterpret_cast<void *>(ParseAddress(text));
             else if (!ParseActor(text, &actor, &err)) { *reply = "actor.scale: " + err; return true; }
+#endif
         } else if (a.is_number()) {
             actor = reinterpret_cast<void *>(static_cast<uintptr_t>(a.get<uint64_t>()));
         }

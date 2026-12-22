@@ -5,7 +5,9 @@
   "type": "native",
   "entry": "probe.dll",
   "enabled": false,
-  "builds": ["1.2", "1.0"],
+  "builds": ["1.2", "1.0", "mafia-re-x86", "mafia-re-x64"],
+  "requires_sdk": ["world_shapes", "world_ray", "world_sweep", "world_near", "camera_ray", "camera_project", "human_player", "human_skeleton", "draw_line", "draw_text", "mission_state", "config_number", "command", "reply_append", "subscribe"],
+  "requires_events": ["FRAME", "CONFIG_CHANGED"],
   "load_order": 100,
   "depends": []
 }

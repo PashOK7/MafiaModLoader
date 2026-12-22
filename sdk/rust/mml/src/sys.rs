@@ -159,7 +159,23 @@ pub const MML_MARKER_DISTANCE: u32 = 2;
 pub const MML_MARKER_EDGE: u32 = 4;
 pub const MML_MARKER_RADAR: u32 = 8;
 pub const MML_MARKER_COMPASS: u32 = 16;
+pub const MML_LOAD_BLOCKS: u32 = 1;
+pub const MML_LOAD_LIGHTMAPS: u32 = 2;
+pub const MML_LOAD_MODELS: u32 = 4;
+pub const MML_LOAD_STOCK: u32 = 8;
+pub const MML_LOAD_PRESENT: u32 = 16;
+pub const MML_LOAD_CLOCK: u32 = 32;
+pub const MML_LOAD_PLACEMENTS: u32 = 64;
+pub const MML_LOAD_VEHICLES: u32 = 128;
+pub const MML_LOAD_SKIDS: u32 = 256;
+pub const MML_LOAD_COMMANDS: u32 = 512;
+pub const MML_LOAD_FACES: u32 = 1024;
+pub const MML_LOAD_SPATIAL: u32 = 2048;
+pub const MML_LOAD_HIDE_PROGRESS: u32 = 4096;
+pub const MML_PACE_GAME: u32 = 1;
+pub const MML_PACE_MENU: u32 = 2;
 pub const MML_ACTOR_MESH_HIDDEN_ROOT: u32 = 1;
+pub const MML_ACTOR_MESH_SKINNED: u32 = 2;
 pub const MML_BULLET_EXTERNAL_SHAPE: i32 = -1;
 pub const MML_CAMERA_PROJECTION_FOV: u32 = 1;
 pub const MML_CAMERA_PROJECTION_EXACT: u32 = 2;
@@ -402,6 +418,7 @@ pub struct MmlMenuControl {
     pub text: *const ::core::ffi::c_char,
     pub flags: u32,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlMenuControl"][::core::mem::size_of::<MmlMenuControl>() - 32usize];
@@ -417,6 +434,23 @@ const _: () = {
         [::core::mem::offset_of!(MmlMenuControl, text) - 24usize];
     ["Offset of field: MmlMenuControl::flags"]
         [::core::mem::offset_of!(MmlMenuControl, flags) - 28usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlMenuControl"][::core::mem::size_of::<MmlMenuControl>() - 48usize];
+    ["Alignment of MmlMenuControl"][::core::mem::align_of::<MmlMenuControl>() - 8usize];
+    ["Offset of field: MmlMenuControl::id"][::core::mem::offset_of!(MmlMenuControl, id) - 0usize];
+    ["Offset of field: MmlMenuControl::kind"]
+        [::core::mem::offset_of!(MmlMenuControl, kind) - 8usize];
+    ["Offset of field: MmlMenuControl::x"][::core::mem::offset_of!(MmlMenuControl, x) - 16usize];
+    ["Offset of field: MmlMenuControl::y"][::core::mem::offset_of!(MmlMenuControl, y) - 20usize];
+    ["Offset of field: MmlMenuControl::w"][::core::mem::offset_of!(MmlMenuControl, w) - 24usize];
+    ["Offset of field: MmlMenuControl::h"][::core::mem::offset_of!(MmlMenuControl, h) - 28usize];
+    ["Offset of field: MmlMenuControl::text"]
+        [::core::mem::offset_of!(MmlMenuControl, text) - 32usize];
+    ["Offset of field: MmlMenuControl::flags"]
+        [::core::mem::offset_of!(MmlMenuControl, flags) - 40usize];
 };
 impl Default for MmlMenuControl {
     fn default() -> Self {
@@ -445,6 +479,7 @@ pub struct MmlScriptResult {
     pub frm: *const *mut ::core::ffi::c_void,
     pub frm_count: ::core::ffi::c_int,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlScriptResult"][::core::mem::size_of::<MmlScriptResult>() - 44usize];
@@ -472,6 +507,34 @@ const _: () = {
     ["Offset of field: MmlScriptResult::frm_count"]
         [::core::mem::offset_of!(MmlScriptResult, frm_count) - 40usize];
 };
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlScriptResult"][::core::mem::size_of::<MmlScriptResult>() - 80usize];
+    ["Alignment of MmlScriptResult"][::core::mem::align_of::<MmlScriptResult>() - 8usize];
+    ["Offset of field: MmlScriptResult::size"]
+        [::core::mem::offset_of!(MmlScriptResult, size) - 0usize];
+    ["Offset of field: MmlScriptResult::handle"]
+        [::core::mem::offset_of!(MmlScriptResult, handle) - 4usize];
+    ["Offset of field: MmlScriptResult::state"]
+        [::core::mem::offset_of!(MmlScriptResult, state) - 8usize];
+    ["Offset of field: MmlScriptResult::error"]
+        [::core::mem::offset_of!(MmlScriptResult, error) - 16usize];
+    ["Offset of field: MmlScriptResult::line"]
+        [::core::mem::offset_of!(MmlScriptResult, line) - 24usize];
+    ["Offset of field: MmlScriptResult::flt"]
+        [::core::mem::offset_of!(MmlScriptResult, flt) - 32usize];
+    ["Offset of field: MmlScriptResult::flt_count"]
+        [::core::mem::offset_of!(MmlScriptResult, flt_count) - 40usize];
+    ["Offset of field: MmlScriptResult::act"]
+        [::core::mem::offset_of!(MmlScriptResult, act) - 48usize];
+    ["Offset of field: MmlScriptResult::act_count"]
+        [::core::mem::offset_of!(MmlScriptResult, act_count) - 56usize];
+    ["Offset of field: MmlScriptResult::frm"]
+        [::core::mem::offset_of!(MmlScriptResult, frm) - 64usize];
+    ["Offset of field: MmlScriptResult::frm_count"]
+        [::core::mem::offset_of!(MmlScriptResult, frm_count) - 72usize];
+};
 impl Default for MmlScriptResult {
     fn default() -> Self {
         let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
@@ -498,6 +561,7 @@ pub struct MmlHumanHit {
     pub taken: ::core::ffi::c_int,
     pub shape: ::core::ffi::c_int,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlHumanHit"][::core::mem::size_of::<MmlHumanHit>() - 56usize];
@@ -515,6 +579,25 @@ const _: () = {
     ["Offset of field: MmlHumanHit::part"][::core::mem::offset_of!(MmlHumanHit, part) - 44usize];
     ["Offset of field: MmlHumanHit::taken"][::core::mem::offset_of!(MmlHumanHit, taken) - 48usize];
     ["Offset of field: MmlHumanHit::shape"][::core::mem::offset_of!(MmlHumanHit, shape) - 52usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlHumanHit"][::core::mem::size_of::<MmlHumanHit>() - 64usize];
+    ["Alignment of MmlHumanHit"][::core::mem::align_of::<MmlHumanHit>() - 8usize];
+    ["Offset of field: MmlHumanHit::type_"][::core::mem::offset_of!(MmlHumanHit, type_) - 0usize];
+    ["Offset of field: MmlHumanHit::dir"][::core::mem::offset_of!(MmlHumanHit, dir) - 4usize];
+    ["Offset of field: MmlHumanHit::pos"][::core::mem::offset_of!(MmlHumanHit, pos) - 16usize];
+    ["Offset of field: MmlHumanHit::damage"]
+        [::core::mem::offset_of!(MmlHumanHit, damage) - 28usize];
+    ["Offset of field: MmlHumanHit::attacker"]
+        [::core::mem::offset_of!(MmlHumanHit, attacker) - 32usize];
+    ["Offset of field: MmlHumanHit::was_alive"]
+        [::core::mem::offset_of!(MmlHumanHit, was_alive) - 40usize];
+    ["Offset of field: MmlHumanHit::alive"][::core::mem::offset_of!(MmlHumanHit, alive) - 44usize];
+    ["Offset of field: MmlHumanHit::part"][::core::mem::offset_of!(MmlHumanHit, part) - 48usize];
+    ["Offset of field: MmlHumanHit::taken"][::core::mem::offset_of!(MmlHumanHit, taken) - 52usize];
+    ["Offset of field: MmlHumanHit::shape"][::core::mem::offset_of!(MmlHumanHit, shape) - 56usize];
 };
 impl Default for MmlHumanHit {
     fn default() -> Self {
@@ -626,6 +709,7 @@ pub struct MmlPedestrian {
     pub alive: ::core::ffi::c_int,
     pub spawned: ::core::ffi::c_int,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlPedestrian"][::core::mem::size_of::<MmlPedestrian>() - 36usize];
@@ -642,6 +726,24 @@ const _: () = {
         [::core::mem::offset_of!(MmlPedestrian, alive) - 28usize];
     ["Offset of field: MmlPedestrian::spawned"]
         [::core::mem::offset_of!(MmlPedestrian, spawned) - 32usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlPedestrian"][::core::mem::size_of::<MmlPedestrian>() - 48usize];
+    ["Alignment of MmlPedestrian"][::core::mem::align_of::<MmlPedestrian>() - 8usize];
+    ["Offset of field: MmlPedestrian::size"][::core::mem::offset_of!(MmlPedestrian, size) - 0usize];
+    ["Offset of field: MmlPedestrian::element"]
+        [::core::mem::offset_of!(MmlPedestrian, element) - 8usize];
+    ["Offset of field: MmlPedestrian::model"]
+        [::core::mem::offset_of!(MmlPedestrian, model) - 16usize];
+    ["Offset of field: MmlPedestrian::pos"][::core::mem::offset_of!(MmlPedestrian, pos) - 24usize];
+    ["Offset of field: MmlPedestrian::health"]
+        [::core::mem::offset_of!(MmlPedestrian, health) - 36usize];
+    ["Offset of field: MmlPedestrian::alive"]
+        [::core::mem::offset_of!(MmlPedestrian, alive) - 40usize];
+    ["Offset of field: MmlPedestrian::spawned"]
+        [::core::mem::offset_of!(MmlPedestrian, spawned) - 44usize];
 };
 impl Default for MmlPedestrian {
     fn default() -> Self {
@@ -661,6 +763,7 @@ pub struct MmlShot {
     pub damage: f32,
     pub shots: ::core::ffi::c_int,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlShot"][::core::mem::size_of::<MmlShot>() - 36usize];
@@ -670,6 +773,17 @@ const _: () = {
     ["Offset of field: MmlShot::dir"][::core::mem::offset_of!(MmlShot, dir) - 16usize];
     ["Offset of field: MmlShot::damage"][::core::mem::offset_of!(MmlShot, damage) - 28usize];
     ["Offset of field: MmlShot::shots"][::core::mem::offset_of!(MmlShot, shots) - 32usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlShot"][::core::mem::size_of::<MmlShot>() - 40usize];
+    ["Alignment of MmlShot"][::core::mem::align_of::<MmlShot>() - 8usize];
+    ["Offset of field: MmlShot::shooter"][::core::mem::offset_of!(MmlShot, shooter) - 0usize];
+    ["Offset of field: MmlShot::pos"][::core::mem::offset_of!(MmlShot, pos) - 8usize];
+    ["Offset of field: MmlShot::dir"][::core::mem::offset_of!(MmlShot, dir) - 20usize];
+    ["Offset of field: MmlShot::damage"][::core::mem::offset_of!(MmlShot, damage) - 32usize];
+    ["Offset of field: MmlShot::shots"][::core::mem::offset_of!(MmlShot, shots) - 36usize];
 };
 impl Default for MmlShot {
     fn default() -> Self {
@@ -688,6 +802,7 @@ pub struct MmlExplosion {
     pub radius: f32,
     pub damage: f32,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlExplosion"][::core::mem::size_of::<MmlExplosion>() - 24usize];
@@ -699,6 +814,19 @@ const _: () = {
         [::core::mem::offset_of!(MmlExplosion, radius) - 16usize];
     ["Offset of field: MmlExplosion::damage"]
         [::core::mem::offset_of!(MmlExplosion, damage) - 20usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlExplosion"][::core::mem::size_of::<MmlExplosion>() - 32usize];
+    ["Alignment of MmlExplosion"][::core::mem::align_of::<MmlExplosion>() - 8usize];
+    ["Offset of field: MmlExplosion::source"]
+        [::core::mem::offset_of!(MmlExplosion, source) - 0usize];
+    ["Offset of field: MmlExplosion::pos"][::core::mem::offset_of!(MmlExplosion, pos) - 8usize];
+    ["Offset of field: MmlExplosion::radius"]
+        [::core::mem::offset_of!(MmlExplosion, radius) - 20usize];
+    ["Offset of field: MmlExplosion::damage"]
+        [::core::mem::offset_of!(MmlExplosion, damage) - 24usize];
 };
 impl Default for MmlExplosion {
     fn default() -> Self {
@@ -721,6 +849,7 @@ pub struct MmlBulletHit {
     pub flags: u32,
     pub prim: *const ::core::ffi::c_void,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlBulletHit"][::core::mem::size_of::<MmlBulletHit>() - 56usize];
@@ -738,6 +867,25 @@ const _: () = {
     ["Offset of field: MmlBulletHit::flags"]
         [::core::mem::offset_of!(MmlBulletHit, flags) - 48usize];
     ["Offset of field: MmlBulletHit::prim"][::core::mem::offset_of!(MmlBulletHit, prim) - 52usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlBulletHit"][::core::mem::size_of::<MmlBulletHit>() - 72usize];
+    ["Alignment of MmlBulletHit"][::core::mem::align_of::<MmlBulletHit>() - 8usize];
+    ["Offset of field: MmlBulletHit::shooter"]
+        [::core::mem::offset_of!(MmlBulletHit, shooter) - 0usize];
+    ["Offset of field: MmlBulletHit::pos"][::core::mem::offset_of!(MmlBulletHit, pos) - 8usize];
+    ["Offset of field: MmlBulletHit::normal"]
+        [::core::mem::offset_of!(MmlBulletHit, normal) - 20usize];
+    ["Offset of field: MmlBulletHit::dir"][::core::mem::offset_of!(MmlBulletHit, dir) - 32usize];
+    ["Offset of field: MmlBulletHit::damage"]
+        [::core::mem::offset_of!(MmlBulletHit, damage) - 44usize];
+    ["Offset of field: MmlBulletHit::actor"]
+        [::core::mem::offset_of!(MmlBulletHit, actor) - 48usize];
+    ["Offset of field: MmlBulletHit::flags"]
+        [::core::mem::offset_of!(MmlBulletHit, flags) - 56usize];
+    ["Offset of field: MmlBulletHit::prim"][::core::mem::offset_of!(MmlBulletHit, prim) - 64usize];
 };
 impl Default for MmlBulletHit {
     fn default() -> Self {
@@ -809,6 +957,7 @@ pub struct MmlTransportOccupant {
     pub carriage: ::core::ffi::c_int,
     pub shot_id: u32,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlTransportOccupant"][::core::mem::size_of::<MmlTransportOccupant>() - 36usize];
@@ -831,6 +980,30 @@ const _: () = {
         [::core::mem::offset_of!(MmlTransportOccupant, carriage) - 28usize];
     ["Offset of field: MmlTransportOccupant::shot_id"]
         [::core::mem::offset_of!(MmlTransportOccupant, shot_id) - 32usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlTransportOccupant"][::core::mem::size_of::<MmlTransportOccupant>() - 56usize];
+    ["Alignment of MmlTransportOccupant"][::core::mem::align_of::<MmlTransportOccupant>() - 8usize];
+    ["Offset of field: MmlTransportOccupant::size"]
+        [::core::mem::offset_of!(MmlTransportOccupant, size) - 0usize];
+    ["Offset of field: MmlTransportOccupant::kind"]
+        [::core::mem::offset_of!(MmlTransportOccupant, kind) - 4usize];
+    ["Offset of field: MmlTransportOccupant::flags"]
+        [::core::mem::offset_of!(MmlTransportOccupant, flags) - 8usize];
+    ["Offset of field: MmlTransportOccupant::carrier"]
+        [::core::mem::offset_of!(MmlTransportOccupant, carrier) - 16usize];
+    ["Offset of field: MmlTransportOccupant::model"]
+        [::core::mem::offset_of!(MmlTransportOccupant, model) - 24usize];
+    ["Offset of field: MmlTransportOccupant::identity"]
+        [::core::mem::offset_of!(MmlTransportOccupant, identity) - 32usize];
+    ["Offset of field: MmlTransportOccupant::clone"]
+        [::core::mem::offset_of!(MmlTransportOccupant, clone) - 40usize];
+    ["Offset of field: MmlTransportOccupant::carriage"]
+        [::core::mem::offset_of!(MmlTransportOccupant, carriage) - 48usize];
+    ["Offset of field: MmlTransportOccupant::shot_id"]
+        [::core::mem::offset_of!(MmlTransportOccupant, shot_id) - 52usize];
 };
 impl Default for MmlTransportOccupant {
     fn default() -> Self {
@@ -855,6 +1028,7 @@ pub struct MmlTransportShot {
     pub damage: f32,
     pub human_hit: ::core::ffi::c_int,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlTransportShot"][::core::mem::size_of::<MmlTransportShot>() - 56usize];
@@ -880,6 +1054,32 @@ const _: () = {
     ["Offset of field: MmlTransportShot::human_hit"]
         [::core::mem::offset_of!(MmlTransportShot, human_hit) - 52usize];
 };
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlTransportShot"][::core::mem::size_of::<MmlTransportShot>() - 72usize];
+    ["Alignment of MmlTransportShot"][::core::mem::align_of::<MmlTransportShot>() - 8usize];
+    ["Offset of field: MmlTransportShot::size"]
+        [::core::mem::offset_of!(MmlTransportShot, size) - 0usize];
+    ["Offset of field: MmlTransportShot::id"]
+        [::core::mem::offset_of!(MmlTransportShot, id) - 4usize];
+    ["Offset of field: MmlTransportShot::kind"]
+        [::core::mem::offset_of!(MmlTransportShot, kind) - 8usize];
+    ["Offset of field: MmlTransportShot::carrier"]
+        [::core::mem::offset_of!(MmlTransportShot, carrier) - 16usize];
+    ["Offset of field: MmlTransportShot::occupant_model"]
+        [::core::mem::offset_of!(MmlTransportShot, occupant_model) - 24usize];
+    ["Offset of field: MmlTransportShot::attacker"]
+        [::core::mem::offset_of!(MmlTransportShot, attacker) - 32usize];
+    ["Offset of field: MmlTransportShot::origin"]
+        [::core::mem::offset_of!(MmlTransportShot, origin) - 40usize];
+    ["Offset of field: MmlTransportShot::direction"]
+        [::core::mem::offset_of!(MmlTransportShot, direction) - 52usize];
+    ["Offset of field: MmlTransportShot::damage"]
+        [::core::mem::offset_of!(MmlTransportShot, damage) - 64usize];
+    ["Offset of field: MmlTransportShot::human_hit"]
+        [::core::mem::offset_of!(MmlTransportShot, human_hit) - 68usize];
+};
 impl Default for MmlTransportShot {
     fn default() -> Self {
         let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
@@ -900,6 +1100,7 @@ pub struct MmlProjectileSegment {
     pub limit: f32,
     pub damage: f32,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlProjectileSegment"][::core::mem::size_of::<MmlProjectileSegment>() - 52usize];
@@ -919,6 +1120,26 @@ const _: () = {
     ["Offset of field: MmlProjectileSegment::damage"]
         [::core::mem::offset_of!(MmlProjectileSegment, damage) - 48usize];
 };
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlProjectileSegment"][::core::mem::size_of::<MmlProjectileSegment>() - 64usize];
+    ["Alignment of MmlProjectileSegment"][::core::mem::align_of::<MmlProjectileSegment>() - 8usize];
+    ["Offset of field: MmlProjectileSegment::size"]
+        [::core::mem::offset_of!(MmlProjectileSegment, size) - 0usize];
+    ["Offset of field: MmlProjectileSegment::shooter"]
+        [::core::mem::offset_of!(MmlProjectileSegment, shooter) - 8usize];
+    ["Offset of field: MmlProjectileSegment::origin"]
+        [::core::mem::offset_of!(MmlProjectileSegment, origin) - 16usize];
+    ["Offset of field: MmlProjectileSegment::from"]
+        [::core::mem::offset_of!(MmlProjectileSegment, from) - 28usize];
+    ["Offset of field: MmlProjectileSegment::direction"]
+        [::core::mem::offset_of!(MmlProjectileSegment, direction) - 40usize];
+    ["Offset of field: MmlProjectileSegment::limit"]
+        [::core::mem::offset_of!(MmlProjectileSegment, limit) - 52usize];
+    ["Offset of field: MmlProjectileSegment::damage"]
+        [::core::mem::offset_of!(MmlProjectileSegment, damage) - 56usize];
+};
 impl Default for MmlProjectileSegment {
     fn default() -> Self {
         let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
@@ -936,6 +1157,7 @@ pub struct MmlProjectileHit {
     pub object: usize,
     pub part: ::core::ffi::c_int,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlProjectileHit"][::core::mem::size_of::<MmlProjectileHit>() - 16usize];
@@ -948,6 +1170,20 @@ const _: () = {
         [::core::mem::offset_of!(MmlProjectileHit, object) - 8usize];
     ["Offset of field: MmlProjectileHit::part"]
         [::core::mem::offset_of!(MmlProjectileHit, part) - 12usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlProjectileHit"][::core::mem::size_of::<MmlProjectileHit>() - 24usize];
+    ["Alignment of MmlProjectileHit"][::core::mem::align_of::<MmlProjectileHit>() - 8usize];
+    ["Offset of field: MmlProjectileHit::distance"]
+        [::core::mem::offset_of!(MmlProjectileHit, distance) - 0usize];
+    ["Offset of field: MmlProjectileHit::kind"]
+        [::core::mem::offset_of!(MmlProjectileHit, kind) - 4usize];
+    ["Offset of field: MmlProjectileHit::object"]
+        [::core::mem::offset_of!(MmlProjectileHit, object) - 8usize];
+    ["Offset of field: MmlProjectileHit::part"]
+        [::core::mem::offset_of!(MmlProjectileHit, part) - 16usize];
 };
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone)]
@@ -975,6 +1211,7 @@ pub struct MmlProjectileProvider {
         ) -> ::core::ffi::c_int,
     >,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlProjectileProvider"][::core::mem::size_of::<MmlProjectileProvider>() - 16usize];
@@ -989,6 +1226,21 @@ const _: () = {
     ["Offset of field: MmlProjectileProvider::exclude"]
         [::core::mem::offset_of!(MmlProjectileProvider, exclude) - 12usize];
 };
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlProjectileProvider"][::core::mem::size_of::<MmlProjectileProvider>() - 32usize];
+    ["Alignment of MmlProjectileProvider"]
+        [::core::mem::align_of::<MmlProjectileProvider>() - 8usize];
+    ["Offset of field: MmlProjectileProvider::size"]
+        [::core::mem::offset_of!(MmlProjectileProvider, size) - 0usize];
+    ["Offset of field: MmlProjectileProvider::query"]
+        [::core::mem::offset_of!(MmlProjectileProvider, query) - 8usize];
+    ["Offset of field: MmlProjectileProvider::impact"]
+        [::core::mem::offset_of!(MmlProjectileProvider, impact) - 16usize];
+    ["Offset of field: MmlProjectileProvider::exclude"]
+        [::core::mem::offset_of!(MmlProjectileProvider, exclude) - 24usize];
+};
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct MmlDogState {
@@ -1001,6 +1253,7 @@ pub struct MmlDogState {
     pub local_pos: MmlVec3,
     pub local_facing: MmlVec3,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlDogState"][::core::mem::size_of::<MmlDogState>() - 52usize];
@@ -1017,6 +1270,24 @@ const _: () = {
         [::core::mem::offset_of!(MmlDogState, local_pos) - 28usize];
     ["Offset of field: MmlDogState::local_facing"]
         [::core::mem::offset_of!(MmlDogState, local_facing) - 40usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlDogState"][::core::mem::size_of::<MmlDogState>() - 72usize];
+    ["Alignment of MmlDogState"][::core::mem::align_of::<MmlDogState>() - 8usize];
+    ["Offset of field: MmlDogState::size"][::core::mem::offset_of!(MmlDogState, size) - 0usize];
+    ["Offset of field: MmlDogState::flags"][::core::mem::offset_of!(MmlDogState, flags) - 4usize];
+    ["Offset of field: MmlDogState::actor"][::core::mem::offset_of!(MmlDogState, actor) - 8usize];
+    ["Offset of field: MmlDogState::model"][::core::mem::offset_of!(MmlDogState, model) - 16usize];
+    ["Offset of field: MmlDogState::volumes"]
+        [::core::mem::offset_of!(MmlDogState, volumes) - 24usize];
+    ["Offset of field: MmlDogState::health"]
+        [::core::mem::offset_of!(MmlDogState, health) - 40usize];
+    ["Offset of field: MmlDogState::local_pos"]
+        [::core::mem::offset_of!(MmlDogState, local_pos) - 44usize];
+    ["Offset of field: MmlDogState::local_facing"]
+        [::core::mem::offset_of!(MmlDogState, local_facing) - 56usize];
 };
 impl Default for MmlDogState {
     fn default() -> Self {
@@ -1041,6 +1312,7 @@ pub struct MmlDogHit {
     pub direction: MmlVec3,
     pub has_ray: ::core::ffi::c_int,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlDogHit"][::core::mem::size_of::<MmlDogHit>() - 56usize];
@@ -1059,6 +1331,26 @@ const _: () = {
     ["Offset of field: MmlDogHit::direction"]
         [::core::mem::offset_of!(MmlDogHit, direction) - 40usize];
     ["Offset of field: MmlDogHit::has_ray"][::core::mem::offset_of!(MmlDogHit, has_ray) - 52usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlDogHit"][::core::mem::size_of::<MmlDogHit>() - 72usize];
+    ["Alignment of MmlDogHit"][::core::mem::align_of::<MmlDogHit>() - 8usize];
+    ["Offset of field: MmlDogHit::size"][::core::mem::offset_of!(MmlDogHit, size) - 0usize];
+    ["Offset of field: MmlDogHit::type_"][::core::mem::offset_of!(MmlDogHit, type_) - 4usize];
+    ["Offset of field: MmlDogHit::health_before"]
+        [::core::mem::offset_of!(MmlDogHit, health_before) - 8usize];
+    ["Offset of field: MmlDogHit::health_after"]
+        [::core::mem::offset_of!(MmlDogHit, health_after) - 12usize];
+    ["Offset of field: MmlDogHit::damage"][::core::mem::offset_of!(MmlDogHit, damage) - 16usize];
+    ["Offset of field: MmlDogHit::attacker"]
+        [::core::mem::offset_of!(MmlDogHit, attacker) - 24usize];
+    ["Offset of field: MmlDogHit::model"][::core::mem::offset_of!(MmlDogHit, model) - 32usize];
+    ["Offset of field: MmlDogHit::origin"][::core::mem::offset_of!(MmlDogHit, origin) - 40usize];
+    ["Offset of field: MmlDogHit::direction"]
+        [::core::mem::offset_of!(MmlDogHit, direction) - 52usize];
+    ["Offset of field: MmlDogHit::has_ray"][::core::mem::offset_of!(MmlDogHit, has_ray) - 64usize];
 };
 impl Default for MmlDogHit {
     fn default() -> Self {
@@ -1105,6 +1397,7 @@ pub struct MmlFrameInfo {
     pub name: *const ::core::ffi::c_char,
     pub rotation: [f32; 4usize],
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlFrameInfo"][::core::mem::size_of::<MmlFrameInfo>() - 28usize];
@@ -1114,6 +1407,17 @@ const _: () = {
     ["Offset of field: MmlFrameInfo::name"][::core::mem::offset_of!(MmlFrameInfo, name) - 8usize];
     ["Offset of field: MmlFrameInfo::rotation"]
         [::core::mem::offset_of!(MmlFrameInfo, rotation) - 12usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlFrameInfo"][::core::mem::size_of::<MmlFrameInfo>() - 32usize];
+    ["Alignment of MmlFrameInfo"][::core::mem::align_of::<MmlFrameInfo>() - 8usize];
+    ["Offset of field: MmlFrameInfo::size"][::core::mem::offset_of!(MmlFrameInfo, size) - 0usize];
+    ["Offset of field: MmlFrameInfo::type_"][::core::mem::offset_of!(MmlFrameInfo, type_) - 4usize];
+    ["Offset of field: MmlFrameInfo::name"][::core::mem::offset_of!(MmlFrameInfo, name) - 8usize];
+    ["Offset of field: MmlFrameInfo::rotation"]
+        [::core::mem::offset_of!(MmlFrameInfo, rotation) - 16usize];
 };
 impl Default for MmlFrameInfo {
     fn default() -> Self {
@@ -1131,6 +1435,7 @@ pub struct MmlFramePoseWrite {
     pub position: *const MmlVec3,
     pub rotation: *const f32,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlFramePoseWrite"][::core::mem::size_of::<MmlFramePoseWrite>() - 12usize];
@@ -1141,6 +1446,18 @@ const _: () = {
         [::core::mem::offset_of!(MmlFramePoseWrite, position) - 4usize];
     ["Offset of field: MmlFramePoseWrite::rotation"]
         [::core::mem::offset_of!(MmlFramePoseWrite, rotation) - 8usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlFramePoseWrite"][::core::mem::size_of::<MmlFramePoseWrite>() - 24usize];
+    ["Alignment of MmlFramePoseWrite"][::core::mem::align_of::<MmlFramePoseWrite>() - 8usize];
+    ["Offset of field: MmlFramePoseWrite::frame"]
+        [::core::mem::offset_of!(MmlFramePoseWrite, frame) - 0usize];
+    ["Offset of field: MmlFramePoseWrite::position"]
+        [::core::mem::offset_of!(MmlFramePoseWrite, position) - 8usize];
+    ["Offset of field: MmlFramePoseWrite::rotation"]
+        [::core::mem::offset_of!(MmlFramePoseWrite, rotation) - 16usize];
 };
 impl Default for MmlFramePoseWrite {
     fn default() -> Self {
@@ -1173,6 +1490,7 @@ pub struct MmlPedMotion {
     pub model_position: MmlVec3,
     pub animation: ::core::ffi::c_int,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlPedMotion"][::core::mem::size_of::<MmlPedMotion>() - 40usize];
@@ -1187,6 +1505,23 @@ const _: () = {
         [::core::mem::offset_of!(MmlPedMotion, model_position) - 24usize];
     ["Offset of field: MmlPedMotion::animation"]
         [::core::mem::offset_of!(MmlPedMotion, animation) - 36usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlPedMotion"][::core::mem::size_of::<MmlPedMotion>() - 56usize];
+    ["Alignment of MmlPedMotion"][::core::mem::align_of::<MmlPedMotion>() - 8usize];
+    ["Offset of field: MmlPedMotion::size"][::core::mem::offset_of!(MmlPedMotion, size) - 0usize];
+    ["Offset of field: MmlPedMotion::element"]
+        [::core::mem::offset_of!(MmlPedMotion, element) - 8usize];
+    ["Offset of field: MmlPedMotion::model"]
+        [::core::mem::offset_of!(MmlPedMotion, model) - 16usize];
+    ["Offset of field: MmlPedMotion::position"]
+        [::core::mem::offset_of!(MmlPedMotion, position) - 24usize];
+    ["Offset of field: MmlPedMotion::model_position"]
+        [::core::mem::offset_of!(MmlPedMotion, model_position) - 36usize];
+    ["Offset of field: MmlPedMotion::animation"]
+        [::core::mem::offset_of!(MmlPedMotion, animation) - 48usize];
 };
 impl Default for MmlPedMotion {
     fn default() -> Self {
@@ -1206,6 +1541,7 @@ pub struct MmlPedCarImpact {
     pub applied_to_sweep: ::core::ffi::c_int,
     pub after: ::core::ffi::c_int,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlPedCarImpact"][::core::mem::size_of::<MmlPedCarImpact>() - 56usize];
@@ -1219,6 +1555,21 @@ const _: () = {
         [::core::mem::offset_of!(MmlPedCarImpact, applied_to_sweep) - 48usize];
     ["Offset of field: MmlPedCarImpact::after"]
         [::core::mem::offset_of!(MmlPedCarImpact, after) - 52usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlPedCarImpact"][::core::mem::size_of::<MmlPedCarImpact>() - 72usize];
+    ["Alignment of MmlPedCarImpact"][::core::mem::align_of::<MmlPedCarImpact>() - 8usize];
+    ["Offset of field: MmlPedCarImpact::size"]
+        [::core::mem::offset_of!(MmlPedCarImpact, size) - 0usize];
+    ["Offset of field: MmlPedCarImpact::id"][::core::mem::offset_of!(MmlPedCarImpact, id) - 4usize];
+    ["Offset of field: MmlPedCarImpact::ped"]
+        [::core::mem::offset_of!(MmlPedCarImpact, ped) - 8usize];
+    ["Offset of field: MmlPedCarImpact::applied_to_sweep"]
+        [::core::mem::offset_of!(MmlPedCarImpact, applied_to_sweep) - 64usize];
+    ["Offset of field: MmlPedCarImpact::after"]
+        [::core::mem::offset_of!(MmlPedCarImpact, after) - 68usize];
 };
 impl Default for MmlPedCarImpact {
     fn default() -> Self {
@@ -1247,6 +1598,7 @@ pub struct MmlPedMotionProvider {
     pub impact: MmlPedCarImpactFn,
     pub user: *mut ::core::ffi::c_void,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlPedMotionProvider"][::core::mem::size_of::<MmlPedMotionProvider>() - 16usize];
@@ -1259,6 +1611,20 @@ const _: () = {
         [::core::mem::offset_of!(MmlPedMotionProvider, impact) - 8usize];
     ["Offset of field: MmlPedMotionProvider::user"]
         [::core::mem::offset_of!(MmlPedMotionProvider, user) - 12usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlPedMotionProvider"][::core::mem::size_of::<MmlPedMotionProvider>() - 32usize];
+    ["Alignment of MmlPedMotionProvider"][::core::mem::align_of::<MmlPedMotionProvider>() - 8usize];
+    ["Offset of field: MmlPedMotionProvider::size"]
+        [::core::mem::offset_of!(MmlPedMotionProvider, size) - 0usize];
+    ["Offset of field: MmlPedMotionProvider::filter"]
+        [::core::mem::offset_of!(MmlPedMotionProvider, filter) - 8usize];
+    ["Offset of field: MmlPedMotionProvider::impact"]
+        [::core::mem::offset_of!(MmlPedMotionProvider, impact) - 16usize];
+    ["Offset of field: MmlPedMotionProvider::user"]
+        [::core::mem::offset_of!(MmlPedMotionProvider, user) - 24usize];
 };
 impl Default for MmlPedMotionProvider {
     fn default() -> Self {
@@ -1277,6 +1643,7 @@ pub struct MmlRoadSeat {
     pub door: ::core::ffi::c_int,
     pub owner: *mut ::core::ffi::c_void,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlRoadSeat"][::core::mem::size_of::<MmlRoadSeat>() - 24usize];
@@ -1286,6 +1653,17 @@ const _: () = {
         [::core::mem::offset_of!(MmlRoadSeat, usable) - 12usize];
     ["Offset of field: MmlRoadSeat::door"][::core::mem::offset_of!(MmlRoadSeat, door) - 16usize];
     ["Offset of field: MmlRoadSeat::owner"][::core::mem::offset_of!(MmlRoadSeat, owner) - 20usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlRoadSeat"][::core::mem::size_of::<MmlRoadSeat>() - 32usize];
+    ["Alignment of MmlRoadSeat"][::core::mem::align_of::<MmlRoadSeat>() - 8usize];
+    ["Offset of field: MmlRoadSeat::origin"][::core::mem::offset_of!(MmlRoadSeat, origin) - 0usize];
+    ["Offset of field: MmlRoadSeat::usable"]
+        [::core::mem::offset_of!(MmlRoadSeat, usable) - 12usize];
+    ["Offset of field: MmlRoadSeat::door"][::core::mem::offset_of!(MmlRoadSeat, door) - 16usize];
+    ["Offset of field: MmlRoadSeat::owner"][::core::mem::offset_of!(MmlRoadSeat, owner) - 24usize];
 };
 impl Default for MmlRoadSeat {
     fn default() -> Self {
@@ -1307,6 +1685,7 @@ pub struct MmlActorState {
     pub local_position: MmlVec3,
     pub facing: MmlVec3,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlActorState"][::core::mem::size_of::<MmlActorState>() - 44usize];
@@ -1323,6 +1702,24 @@ const _: () = {
         [::core::mem::offset_of!(MmlActorState, local_position) - 20usize];
     ["Offset of field: MmlActorState::facing"]
         [::core::mem::offset_of!(MmlActorState, facing) - 32usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlActorState"][::core::mem::size_of::<MmlActorState>() - 56usize];
+    ["Alignment of MmlActorState"][::core::mem::align_of::<MmlActorState>() - 8usize];
+    ["Offset of field: MmlActorState::size"][::core::mem::offset_of!(MmlActorState, size) - 0usize];
+    ["Offset of field: MmlActorState::kind"][::core::mem::offset_of!(MmlActorState, kind) - 4usize];
+    ["Offset of field: MmlActorState::alive"]
+        [::core::mem::offset_of!(MmlActorState, alive) - 8usize];
+    ["Offset of field: MmlActorState::class_token"]
+        [::core::mem::offset_of!(MmlActorState, class_token) - 16usize];
+    ["Offset of field: MmlActorState::frame"]
+        [::core::mem::offset_of!(MmlActorState, frame) - 24usize];
+    ["Offset of field: MmlActorState::local_position"]
+        [::core::mem::offset_of!(MmlActorState, local_position) - 32usize];
+    ["Offset of field: MmlActorState::facing"]
+        [::core::mem::offset_of!(MmlActorState, facing) - 44usize];
 };
 impl Default for MmlActorState {
     fn default() -> Self {
@@ -1346,6 +1743,7 @@ pub struct MmlHumanMotionState {
     pub world_velocity: MmlVec3,
     pub fall_speed: f32,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlHumanMotionState"][::core::mem::size_of::<MmlHumanMotionState>() - 52usize];
@@ -1369,6 +1767,30 @@ const _: () = {
     ["Offset of field: MmlHumanMotionState::fall_speed"]
         [::core::mem::offset_of!(MmlHumanMotionState, fall_speed) - 48usize];
 };
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlHumanMotionState"][::core::mem::size_of::<MmlHumanMotionState>() - 64usize];
+    ["Alignment of MmlHumanMotionState"][::core::mem::align_of::<MmlHumanMotionState>() - 8usize];
+    ["Offset of field: MmlHumanMotionState::size"]
+        [::core::mem::offset_of!(MmlHumanMotionState, size) - 0usize];
+    ["Offset of field: MmlHumanMotionState::state"]
+        [::core::mem::offset_of!(MmlHumanMotionState, state) - 4usize];
+    ["Offset of field: MmlHumanMotionState::clip"]
+        [::core::mem::offset_of!(MmlHumanMotionState, clip) - 8usize];
+    ["Offset of field: MmlHumanMotionState::time_ms"]
+        [::core::mem::offset_of!(MmlHumanMotionState, time_ms) - 12usize];
+    ["Offset of field: MmlHumanMotionState::length_ms"]
+        [::core::mem::offset_of!(MmlHumanMotionState, length_ms) - 16usize];
+    ["Offset of field: MmlHumanMotionState::vehicle"]
+        [::core::mem::offset_of!(MmlHumanMotionState, vehicle) - 24usize];
+    ["Offset of field: MmlHumanMotionState::local_velocity"]
+        [::core::mem::offset_of!(MmlHumanMotionState, local_velocity) - 32usize];
+    ["Offset of field: MmlHumanMotionState::world_velocity"]
+        [::core::mem::offset_of!(MmlHumanMotionState, world_velocity) - 44usize];
+    ["Offset of field: MmlHumanMotionState::fall_speed"]
+        [::core::mem::offset_of!(MmlHumanMotionState, fall_speed) - 56usize];
+};
 impl Default for MmlHumanMotionState {
     fn default() -> Self {
         let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
@@ -1385,6 +1807,7 @@ pub struct MmlPedestrianState {
     pub ped: MmlPedestrian,
     pub animation: ::core::ffi::c_int,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlPedestrianState"][::core::mem::size_of::<MmlPedestrianState>() - 44usize];
@@ -1395,6 +1818,18 @@ const _: () = {
         [::core::mem::offset_of!(MmlPedestrianState, ped) - 4usize];
     ["Offset of field: MmlPedestrianState::animation"]
         [::core::mem::offset_of!(MmlPedestrianState, animation) - 40usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlPedestrianState"][::core::mem::size_of::<MmlPedestrianState>() - 64usize];
+    ["Alignment of MmlPedestrianState"][::core::mem::align_of::<MmlPedestrianState>() - 8usize];
+    ["Offset of field: MmlPedestrianState::size"]
+        [::core::mem::offset_of!(MmlPedestrianState, size) - 0usize];
+    ["Offset of field: MmlPedestrianState::ped"]
+        [::core::mem::offset_of!(MmlPedestrianState, ped) - 8usize];
+    ["Offset of field: MmlPedestrianState::animation"]
+        [::core::mem::offset_of!(MmlPedestrianState, animation) - 56usize];
 };
 impl Default for MmlPedestrianState {
     fn default() -> Self {
@@ -1428,6 +1863,60 @@ const _: () = {
         [::core::mem::offset_of!(MmlCarDynamics, angular_velocity) - 28usize];
     ["Offset of field: MmlCarDynamics::mass"]
         [::core::mem::offset_of!(MmlCarDynamics, mass) - 40usize];
+};
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MmlCarDriveState {
+    pub size: u32,
+    pub engine_on: ::core::ffi::c_int,
+    pub gear: ::core::ffi::c_int,
+    pub gear_effective: ::core::ffi::c_int,
+    pub gear_max: ::core::ffi::c_int,
+    pub rpm: f32,
+    pub rpm_max: f32,
+    pub speed: f32,
+    pub fuel: f32,
+    pub fuel_tank: f32,
+    pub engine_health: f32,
+    pub steer_angle: f32,
+    pub steer_wanted: f32,
+    pub steer_max: f32,
+    pub clutch: f32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlCarDriveState"][::core::mem::size_of::<MmlCarDriveState>() - 60usize];
+    ["Alignment of MmlCarDriveState"][::core::mem::align_of::<MmlCarDriveState>() - 4usize];
+    ["Offset of field: MmlCarDriveState::size"]
+        [::core::mem::offset_of!(MmlCarDriveState, size) - 0usize];
+    ["Offset of field: MmlCarDriveState::engine_on"]
+        [::core::mem::offset_of!(MmlCarDriveState, engine_on) - 4usize];
+    ["Offset of field: MmlCarDriveState::gear"]
+        [::core::mem::offset_of!(MmlCarDriveState, gear) - 8usize];
+    ["Offset of field: MmlCarDriveState::gear_effective"]
+        [::core::mem::offset_of!(MmlCarDriveState, gear_effective) - 12usize];
+    ["Offset of field: MmlCarDriveState::gear_max"]
+        [::core::mem::offset_of!(MmlCarDriveState, gear_max) - 16usize];
+    ["Offset of field: MmlCarDriveState::rpm"]
+        [::core::mem::offset_of!(MmlCarDriveState, rpm) - 20usize];
+    ["Offset of field: MmlCarDriveState::rpm_max"]
+        [::core::mem::offset_of!(MmlCarDriveState, rpm_max) - 24usize];
+    ["Offset of field: MmlCarDriveState::speed"]
+        [::core::mem::offset_of!(MmlCarDriveState, speed) - 28usize];
+    ["Offset of field: MmlCarDriveState::fuel"]
+        [::core::mem::offset_of!(MmlCarDriveState, fuel) - 32usize];
+    ["Offset of field: MmlCarDriveState::fuel_tank"]
+        [::core::mem::offset_of!(MmlCarDriveState, fuel_tank) - 36usize];
+    ["Offset of field: MmlCarDriveState::engine_health"]
+        [::core::mem::offset_of!(MmlCarDriveState, engine_health) - 40usize];
+    ["Offset of field: MmlCarDriveState::steer_angle"]
+        [::core::mem::offset_of!(MmlCarDriveState, steer_angle) - 44usize];
+    ["Offset of field: MmlCarDriveState::steer_wanted"]
+        [::core::mem::offset_of!(MmlCarDriveState, steer_wanted) - 48usize];
+    ["Offset of field: MmlCarDriveState::steer_max"]
+        [::core::mem::offset_of!(MmlCarDriveState, steer_max) - 52usize];
+    ["Offset of field: MmlCarDriveState::clutch"]
+        [::core::mem::offset_of!(MmlCarDriveState, clutch) - 56usize];
 };
 impl MmlWheelContactFlags {
     pub const MML_WHEEL_GROUNDED: MmlWheelContactFlags = MmlWheelContactFlags(1);
@@ -1742,6 +2231,7 @@ pub struct MmlDroppedItem {
     pub angular: MmlVec3,
     pub release_velocity: MmlVec3,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlDroppedItem"][::core::mem::size_of::<MmlDroppedItem>() - 128usize];
@@ -1780,6 +2270,45 @@ const _: () = {
     ["Offset of field: MmlDroppedItem::release_velocity"]
         [::core::mem::offset_of!(MmlDroppedItem, release_velocity) - 116usize];
 };
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlDroppedItem"][::core::mem::size_of::<MmlDroppedItem>() - 136usize];
+    ["Alignment of MmlDroppedItem"][::core::mem::align_of::<MmlDroppedItem>() - 8usize];
+    ["Offset of field: MmlDroppedItem::size"]
+        [::core::mem::offset_of!(MmlDroppedItem, size) - 0usize];
+    ["Offset of field: MmlDroppedItem::id"][::core::mem::offset_of!(MmlDroppedItem, id) - 4usize];
+    ["Offset of field: MmlDroppedItem::phase"]
+        [::core::mem::offset_of!(MmlDroppedItem, phase) - 8usize];
+    ["Offset of field: MmlDroppedItem::controlled"]
+        [::core::mem::offset_of!(MmlDroppedItem, controlled) - 12usize];
+    ["Offset of field: MmlDroppedItem::held"]
+        [::core::mem::offset_of!(MmlDroppedItem, held) - 16usize];
+    ["Offset of field: MmlDroppedItem::release_sequence"]
+        [::core::mem::offset_of!(MmlDroppedItem, release_sequence) - 20usize];
+    ["Offset of field: MmlDroppedItem::item"]
+        [::core::mem::offset_of!(MmlDroppedItem, item) - 24usize];
+    ["Offset of field: MmlDroppedItem::loaded"]
+        [::core::mem::offset_of!(MmlDroppedItem, loaded) - 28usize];
+    ["Offset of field: MmlDroppedItem::reserve"]
+        [::core::mem::offset_of!(MmlDroppedItem, reserve) - 32usize];
+    ["Offset of field: MmlDroppedItem::frame"]
+        [::core::mem::offset_of!(MmlDroppedItem, frame) - 40usize];
+    ["Offset of field: MmlDroppedItem::position"]
+        [::core::mem::offset_of!(MmlDroppedItem, position) - 48usize];
+    ["Offset of field: MmlDroppedItem::rotation"]
+        [::core::mem::offset_of!(MmlDroppedItem, rotation) - 60usize];
+    ["Offset of field: MmlDroppedItem::bounds_min"]
+        [::core::mem::offset_of!(MmlDroppedItem, bounds_min) - 76usize];
+    ["Offset of field: MmlDroppedItem::bounds_max"]
+        [::core::mem::offset_of!(MmlDroppedItem, bounds_max) - 88usize];
+    ["Offset of field: MmlDroppedItem::linear"]
+        [::core::mem::offset_of!(MmlDroppedItem, linear) - 100usize];
+    ["Offset of field: MmlDroppedItem::angular"]
+        [::core::mem::offset_of!(MmlDroppedItem, angular) - 112usize];
+    ["Offset of field: MmlDroppedItem::release_velocity"]
+        [::core::mem::offset_of!(MmlDroppedItem, release_velocity) - 124usize];
+};
 impl Default for MmlDroppedItem {
     fn default() -> Self {
         let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
@@ -1809,6 +2338,7 @@ pub struct MmlRagdollGrip {
     pub contact_point: MmlVec3,
     pub contact_normal: MmlVec3,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlRagdollGrip"][::core::mem::size_of::<MmlRagdollGrip>() - 128usize];
@@ -1843,6 +2373,42 @@ const _: () = {
         [::core::mem::offset_of!(MmlRagdollGrip, contact_point) - 104usize];
     ["Offset of field: MmlRagdollGrip::contact_normal"]
         [::core::mem::offset_of!(MmlRagdollGrip, contact_normal) - 116usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlRagdollGrip"][::core::mem::size_of::<MmlRagdollGrip>() - 144usize];
+    ["Alignment of MmlRagdollGrip"][::core::mem::align_of::<MmlRagdollGrip>() - 8usize];
+    ["Offset of field: MmlRagdollGrip::size"]
+        [::core::mem::offset_of!(MmlRagdollGrip, size) - 0usize];
+    ["Offset of field: MmlRagdollGrip::op"][::core::mem::offset_of!(MmlRagdollGrip, op) - 4usize];
+    ["Offset of field: MmlRagdollGrip::handle"]
+        [::core::mem::offset_of!(MmlRagdollGrip, handle) - 8usize];
+    ["Offset of field: MmlRagdollGrip::actor"]
+        [::core::mem::offset_of!(MmlRagdollGrip, actor) - 16usize];
+    ["Offset of field: MmlRagdollGrip::from"]
+        [::core::mem::offset_of!(MmlRagdollGrip, from) - 24usize];
+    ["Offset of field: MmlRagdollGrip::to"][::core::mem::offset_of!(MmlRagdollGrip, to) - 36usize];
+    ["Offset of field: MmlRagdollGrip::target"]
+        [::core::mem::offset_of!(MmlRagdollGrip, target) - 48usize];
+    ["Offset of field: MmlRagdollGrip::release_velocity"]
+        [::core::mem::offset_of!(MmlRagdollGrip, release_velocity) - 64usize];
+    ["Offset of field: MmlRagdollGrip::point"]
+        [::core::mem::offset_of!(MmlRagdollGrip, point) - 72usize];
+    ["Offset of field: MmlRagdollGrip::normal"]
+        [::core::mem::offset_of!(MmlRagdollGrip, normal) - 84usize];
+    ["Offset of field: MmlRagdollGrip::velocity"]
+        [::core::mem::offset_of!(MmlRagdollGrip, velocity) - 96usize];
+    ["Offset of field: MmlRagdollGrip::part"]
+        [::core::mem::offset_of!(MmlRagdollGrip, part) - 108usize];
+    ["Offset of field: MmlRagdollGrip::fraction"]
+        [::core::mem::offset_of!(MmlRagdollGrip, fraction) - 112usize];
+    ["Offset of field: MmlRagdollGrip::touching"]
+        [::core::mem::offset_of!(MmlRagdollGrip, touching) - 116usize];
+    ["Offset of field: MmlRagdollGrip::contact_point"]
+        [::core::mem::offset_of!(MmlRagdollGrip, contact_point) - 120usize];
+    ["Offset of field: MmlRagdollGrip::contact_normal"]
+        [::core::mem::offset_of!(MmlRagdollGrip, contact_normal) - 132usize];
 };
 impl Default for MmlRagdollGrip {
     fn default() -> Self {
@@ -1911,6 +2477,7 @@ pub struct MmlEvent {
     pub dog_hit: *const MmlDogHit,
     pub telemetry: *const MmlVehicleTelemetry,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlEvent"][::core::mem::size_of::<MmlEvent>() - 100usize];
@@ -1944,6 +2511,41 @@ const _: () = {
     ["Offset of field: MmlEvent::dog_hit"][::core::mem::offset_of!(MmlEvent, dog_hit) - 92usize];
     ["Offset of field: MmlEvent::telemetry"]
         [::core::mem::offset_of!(MmlEvent, telemetry) - 96usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlEvent"][::core::mem::size_of::<MmlEvent>() - 176usize];
+    ["Alignment of MmlEvent"][::core::mem::align_of::<MmlEvent>() - 8usize];
+    ["Offset of field: MmlEvent::size"][::core::mem::offset_of!(MmlEvent, size) - 0usize];
+    ["Offset of field: MmlEvent::type_"][::core::mem::offset_of!(MmlEvent, type_) - 4usize];
+    ["Offset of field: MmlEvent::dt"][::core::mem::offset_of!(MmlEvent, dt) - 8usize];
+    ["Offset of field: MmlEvent::actor"][::core::mem::offset_of!(MmlEvent, actor) - 16usize];
+    ["Offset of field: MmlEvent::hit"][::core::mem::offset_of!(MmlEvent, hit) - 24usize];
+    ["Offset of field: MmlEvent::name"][::core::mem::offset_of!(MmlEvent, name) - 32usize];
+    ["Offset of field: MmlEvent::scene"][::core::mem::offset_of!(MmlEvent, scene) - 40usize];
+    ["Offset of field: MmlEvent::world"][::core::mem::offset_of!(MmlEvent, world) - 48usize];
+    ["Offset of field: MmlEvent::device"][::core::mem::offset_of!(MmlEvent, device) - 56usize];
+    ["Offset of field: MmlEvent::view"][::core::mem::offset_of!(MmlEvent, view) - 64usize];
+    ["Offset of field: MmlEvent::shot"][::core::mem::offset_of!(MmlEvent, shot) - 72usize];
+    ["Offset of field: MmlEvent::explosion"]
+        [::core::mem::offset_of!(MmlEvent, explosion) - 80usize];
+    ["Offset of field: MmlEvent::other"][::core::mem::offset_of!(MmlEvent, other) - 88usize];
+    ["Offset of field: MmlEvent::slot"][::core::mem::offset_of!(MmlEvent, slot) - 96usize];
+    ["Offset of field: MmlEvent::profile"][::core::mem::offset_of!(MmlEvent, profile) - 100usize];
+    ["Offset of field: MmlEvent::bullet"][::core::mem::offset_of!(MmlEvent, bullet) - 104usize];
+    ["Offset of field: MmlEvent::crash"][::core::mem::offset_of!(MmlEvent, crash) - 112usize];
+    ["Offset of field: MmlEvent::fall"][::core::mem::offset_of!(MmlEvent, fall) - 120usize];
+    ["Offset of field: MmlEvent::item"][::core::mem::offset_of!(MmlEvent, item) - 128usize];
+    ["Offset of field: MmlEvent::value"][::core::mem::offset_of!(MmlEvent, value) - 136usize];
+    ["Offset of field: MmlEvent::change"][::core::mem::offset_of!(MmlEvent, change) - 140usize];
+    ["Offset of field: MmlEvent::transport_occupant"]
+        [::core::mem::offset_of!(MmlEvent, transport_occupant) - 144usize];
+    ["Offset of field: MmlEvent::transport_shot"]
+        [::core::mem::offset_of!(MmlEvent, transport_shot) - 152usize];
+    ["Offset of field: MmlEvent::dog_hit"][::core::mem::offset_of!(MmlEvent, dog_hit) - 160usize];
+    ["Offset of field: MmlEvent::telemetry"]
+        [::core::mem::offset_of!(MmlEvent, telemetry) - 168usize];
 };
 impl Default for MmlEvent {
     fn default() -> Self {
@@ -2307,6 +2909,7 @@ pub struct MmlGfxFrame {
     pub render_height: ::core::ffi::c_uint,
     pub temporal_target: *mut ::core::ffi::c_void,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlGfxFrame"][::core::mem::size_of::<MmlGfxFrame>() - 232usize];
@@ -2355,6 +2958,55 @@ const _: () = {
     ["Offset of field: MmlGfxFrame::temporal_target"]
         [::core::mem::offset_of!(MmlGfxFrame, temporal_target) - 228usize];
 };
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlGfxFrame"][::core::mem::size_of::<MmlGfxFrame>() - 304usize];
+    ["Alignment of MmlGfxFrame"][::core::mem::align_of::<MmlGfxFrame>() - 8usize];
+    ["Offset of field: MmlGfxFrame::size"][::core::mem::offset_of!(MmlGfxFrame, size) - 0usize];
+    ["Offset of field: MmlGfxFrame::device"][::core::mem::offset_of!(MmlGfxFrame, device) - 8usize];
+    ["Offset of field: MmlGfxFrame::context"]
+        [::core::mem::offset_of!(MmlGfxFrame, context) - 16usize];
+    ["Offset of field: MmlGfxFrame::generation"]
+        [::core::mem::offset_of!(MmlGfxFrame, generation) - 24usize];
+    ["Offset of field: MmlGfxFrame::k"][::core::mem::offset_of!(MmlGfxFrame, k) - 32usize];
+    ["Offset of field: MmlGfxFrame::constants"]
+        [::core::mem::offset_of!(MmlGfxFrame, constants) - 40usize];
+    ["Offset of field: MmlGfxFrame::depth"][::core::mem::offset_of!(MmlGfxFrame, depth) - 48usize];
+    ["Offset of field: MmlGfxFrame::color"][::core::mem::offset_of!(MmlGfxFrame, color) - 56usize];
+    ["Offset of field: MmlGfxFrame::point"][::core::mem::offset_of!(MmlGfxFrame, point) - 64usize];
+    ["Offset of field: MmlGfxFrame::linear"]
+        [::core::mem::offset_of!(MmlGfxFrame, linear) - 72usize];
+    ["Offset of field: MmlGfxFrame::target"]
+        [::core::mem::offset_of!(MmlGfxFrame, target) - 80usize];
+    ["Offset of field: MmlGfxFrame::full_screen"]
+        [::core::mem::offset_of!(MmlGfxFrame, full_screen) - 88usize];
+    ["Offset of field: MmlGfxFrame::width"][::core::mem::offset_of!(MmlGfxFrame, width) - 96usize];
+    ["Offset of field: MmlGfxFrame::height"]
+        [::core::mem::offset_of!(MmlGfxFrame, height) - 100usize];
+    ["Offset of field: MmlGfxFrame::view"][::core::mem::offset_of!(MmlGfxFrame, view) - 104usize];
+    ["Offset of field: MmlGfxFrame::proj"][::core::mem::offset_of!(MmlGfxFrame, proj) - 168usize];
+    ["Offset of field: MmlGfxFrame::ui"][::core::mem::offset_of!(MmlGfxFrame, ui) - 232usize];
+    ["Offset of field: MmlGfxFrame::ui_frames"]
+        [::core::mem::offset_of!(MmlGfxFrame, ui_frames) - 240usize];
+    ["Offset of field: MmlGfxFrame::views"][::core::mem::offset_of!(MmlGfxFrame, views) - 248usize];
+    ["Offset of field: MmlGfxFrame::view_count"]
+        [::core::mem::offset_of!(MmlGfxFrame, view_count) - 256usize];
+    ["Offset of field: MmlGfxFrame::in_view"]
+        [::core::mem::offset_of!(MmlGfxFrame, in_view) - 260usize];
+    ["Offset of field: MmlGfxFrame::sun_shadow"]
+        [::core::mem::offset_of!(MmlGfxFrame, sun_shadow) - 264usize];
+    ["Offset of field: MmlGfxFrame::motion"]
+        [::core::mem::offset_of!(MmlGfxFrame, motion) - 272usize];
+    ["Offset of field: MmlGfxFrame::jitter"]
+        [::core::mem::offset_of!(MmlGfxFrame, jitter) - 280usize];
+    ["Offset of field: MmlGfxFrame::render_width"]
+        [::core::mem::offset_of!(MmlGfxFrame, render_width) - 288usize];
+    ["Offset of field: MmlGfxFrame::render_height"]
+        [::core::mem::offset_of!(MmlGfxFrame, render_height) - 292usize];
+    ["Offset of field: MmlGfxFrame::temporal_target"]
+        [::core::mem::offset_of!(MmlGfxFrame, temporal_target) - 296usize];
+};
 impl Default for MmlGfxFrame {
     fn default() -> Self {
         let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
@@ -2378,6 +3030,7 @@ pub struct MmlSharedTexture {
     pub format: u32,
     pub generation: u32,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlSharedTexture"][::core::mem::size_of::<MmlSharedTexture>() - 28usize];
@@ -2396,6 +3049,26 @@ const _: () = {
         [::core::mem::offset_of!(MmlSharedTexture, format) - 20usize];
     ["Offset of field: MmlSharedTexture::generation"]
         [::core::mem::offset_of!(MmlSharedTexture, generation) - 24usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlSharedTexture"][::core::mem::size_of::<MmlSharedTexture>() - 40usize];
+    ["Alignment of MmlSharedTexture"][::core::mem::align_of::<MmlSharedTexture>() - 8usize];
+    ["Offset of field: MmlSharedTexture::size"]
+        [::core::mem::offset_of!(MmlSharedTexture, size) - 0usize];
+    ["Offset of field: MmlSharedTexture::texture"]
+        [::core::mem::offset_of!(MmlSharedTexture, texture) - 8usize];
+    ["Offset of field: MmlSharedTexture::srv"]
+        [::core::mem::offset_of!(MmlSharedTexture, srv) - 16usize];
+    ["Offset of field: MmlSharedTexture::width"]
+        [::core::mem::offset_of!(MmlSharedTexture, width) - 24usize];
+    ["Offset of field: MmlSharedTexture::height"]
+        [::core::mem::offset_of!(MmlSharedTexture, height) - 28usize];
+    ["Offset of field: MmlSharedTexture::format"]
+        [::core::mem::offset_of!(MmlSharedTexture, format) - 32usize];
+    ["Offset of field: MmlSharedTexture::generation"]
+        [::core::mem::offset_of!(MmlSharedTexture, generation) - 36usize];
 };
 impl Default for MmlSharedTexture {
     fn default() -> Self {
@@ -2417,6 +3090,7 @@ pub struct MmlGfxShow {
     pub work_ms: f64,
     pub shows: u64,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlGfxShow"][::core::mem::size_of::<MmlGfxShow>() - 48usize];
@@ -2431,6 +3105,22 @@ const _: () = {
     ["Offset of field: MmlGfxShow::work_ms"]
         [::core::mem::offset_of!(MmlGfxShow, work_ms) - 32usize];
     ["Offset of field: MmlGfxShow::shows"][::core::mem::offset_of!(MmlGfxShow, shows) - 40usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlGfxShow"][::core::mem::size_of::<MmlGfxShow>() - 72usize];
+    ["Alignment of MmlGfxShow"][::core::mem::align_of::<MmlGfxShow>() - 8usize];
+    ["Offset of field: MmlGfxShow::size"][::core::mem::offset_of!(MmlGfxShow, size) - 0usize];
+    ["Offset of field: MmlGfxShow::frame"][::core::mem::offset_of!(MmlGfxShow, frame) - 8usize];
+    ["Offset of field: MmlGfxShow::max_extra"]
+        [::core::mem::offset_of!(MmlGfxShow, max_extra) - 16usize];
+    ["Offset of field: MmlGfxShow::extra"][::core::mem::offset_of!(MmlGfxShow, extra) - 24usize];
+    ["Offset of field: MmlGfxShow::interval_ms"]
+        [::core::mem::offset_of!(MmlGfxShow, interval_ms) - 48usize];
+    ["Offset of field: MmlGfxShow::work_ms"]
+        [::core::mem::offset_of!(MmlGfxShow, work_ms) - 56usize];
+    ["Offset of field: MmlGfxShow::shows"][::core::mem::offset_of!(MmlGfxShow, shows) - 64usize];
 };
 impl Default for MmlGfxShow {
     fn default() -> Self {
@@ -2510,6 +3200,72 @@ const _: () = {
         [::core::mem::offset_of!(MmlMidContext, eflags) - 32usize];
     ["Offset of field: MmlMidContext::eip"][::core::mem::offset_of!(MmlMidContext, eip) - 36usize];
 };
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MmlMidContext64 {
+    pub low: MmlMidContext,
+    pub r15: u64,
+    pub r14: u64,
+    pub r13: u64,
+    pub r12: u64,
+    pub r11: u64,
+    pub r10: u64,
+    pub r9: u64,
+    pub r8: u64,
+    pub rdi: u64,
+    pub rsi: u64,
+    pub rbp: u64,
+    pub rsp: u64,
+    pub rbx: u64,
+    pub rdx: u64,
+    pub rcx: u64,
+    pub rax: u64,
+    pub rflags: u64,
+    pub rip: u64,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlMidContext64"][::core::mem::size_of::<MmlMidContext64>() - 184usize];
+    ["Alignment of MmlMidContext64"][::core::mem::align_of::<MmlMidContext64>() - 8usize];
+    ["Offset of field: MmlMidContext64::low"]
+        [::core::mem::offset_of!(MmlMidContext64, low) - 0usize];
+    ["Offset of field: MmlMidContext64::r15"]
+        [::core::mem::offset_of!(MmlMidContext64, r15) - 40usize];
+    ["Offset of field: MmlMidContext64::r14"]
+        [::core::mem::offset_of!(MmlMidContext64, r14) - 48usize];
+    ["Offset of field: MmlMidContext64::r13"]
+        [::core::mem::offset_of!(MmlMidContext64, r13) - 56usize];
+    ["Offset of field: MmlMidContext64::r12"]
+        [::core::mem::offset_of!(MmlMidContext64, r12) - 64usize];
+    ["Offset of field: MmlMidContext64::r11"]
+        [::core::mem::offset_of!(MmlMidContext64, r11) - 72usize];
+    ["Offset of field: MmlMidContext64::r10"]
+        [::core::mem::offset_of!(MmlMidContext64, r10) - 80usize];
+    ["Offset of field: MmlMidContext64::r9"]
+        [::core::mem::offset_of!(MmlMidContext64, r9) - 88usize];
+    ["Offset of field: MmlMidContext64::r8"]
+        [::core::mem::offset_of!(MmlMidContext64, r8) - 96usize];
+    ["Offset of field: MmlMidContext64::rdi"]
+        [::core::mem::offset_of!(MmlMidContext64, rdi) - 104usize];
+    ["Offset of field: MmlMidContext64::rsi"]
+        [::core::mem::offset_of!(MmlMidContext64, rsi) - 112usize];
+    ["Offset of field: MmlMidContext64::rbp"]
+        [::core::mem::offset_of!(MmlMidContext64, rbp) - 120usize];
+    ["Offset of field: MmlMidContext64::rsp"]
+        [::core::mem::offset_of!(MmlMidContext64, rsp) - 128usize];
+    ["Offset of field: MmlMidContext64::rbx"]
+        [::core::mem::offset_of!(MmlMidContext64, rbx) - 136usize];
+    ["Offset of field: MmlMidContext64::rdx"]
+        [::core::mem::offset_of!(MmlMidContext64, rdx) - 144usize];
+    ["Offset of field: MmlMidContext64::rcx"]
+        [::core::mem::offset_of!(MmlMidContext64, rcx) - 152usize];
+    ["Offset of field: MmlMidContext64::rax"]
+        [::core::mem::offset_of!(MmlMidContext64, rax) - 160usize];
+    ["Offset of field: MmlMidContext64::rflags"]
+        [::core::mem::offset_of!(MmlMidContext64, rflags) - 168usize];
+    ["Offset of field: MmlMidContext64::rip"]
+        [::core::mem::offset_of!(MmlMidContext64, rip) - 176usize];
+};
 pub type MmlMidFn = ::core::option::Option<
     unsafe extern "C" fn(ctx: *mut MmlMidContext, user: *mut ::core::ffi::c_void),
 >;
@@ -2526,6 +3282,7 @@ pub struct MmlSharedFence {
     pub fence: *mut ::core::ffi::c_void,
     pub generation: u32,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlSharedFence"][::core::mem::size_of::<MmlSharedFence>() - 12usize];
@@ -2536,6 +3293,18 @@ const _: () = {
         [::core::mem::offset_of!(MmlSharedFence, fence) - 4usize];
     ["Offset of field: MmlSharedFence::generation"]
         [::core::mem::offset_of!(MmlSharedFence, generation) - 8usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlSharedFence"][::core::mem::size_of::<MmlSharedFence>() - 24usize];
+    ["Alignment of MmlSharedFence"][::core::mem::align_of::<MmlSharedFence>() - 8usize];
+    ["Offset of field: MmlSharedFence::size"]
+        [::core::mem::offset_of!(MmlSharedFence, size) - 0usize];
+    ["Offset of field: MmlSharedFence::fence"]
+        [::core::mem::offset_of!(MmlSharedFence, fence) - 8usize];
+    ["Offset of field: MmlSharedFence::generation"]
+        [::core::mem::offset_of!(MmlSharedFence, generation) - 16usize];
 };
 impl Default for MmlSharedFence {
     fn default() -> Self {
@@ -2607,6 +3376,7 @@ pub struct MmlGameCamera {
     pub far_z: f32,
     pub fov_held: ::core::ffi::c_int,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlGameCamera"][::core::mem::size_of::<MmlGameCamera>() - 44usize];
@@ -2623,6 +3393,24 @@ const _: () = {
         [::core::mem::offset_of!(MmlGameCamera, far_z) - 36usize];
     ["Offset of field: MmlGameCamera::fov_held"]
         [::core::mem::offset_of!(MmlGameCamera, fov_held) - 40usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlGameCamera"][::core::mem::size_of::<MmlGameCamera>() - 48usize];
+    ["Alignment of MmlGameCamera"][::core::mem::align_of::<MmlGameCamera>() - 8usize];
+    ["Offset of field: MmlGameCamera::size"][::core::mem::offset_of!(MmlGameCamera, size) - 0usize];
+    ["Offset of field: MmlGameCamera::mode"][::core::mem::offset_of!(MmlGameCamera, mode) - 4usize];
+    ["Offset of field: MmlGameCamera::mode_name"]
+        [::core::mem::offset_of!(MmlGameCamera, mode_name) - 8usize];
+    ["Offset of field: MmlGameCamera::car"][::core::mem::offset_of!(MmlGameCamera, car) - 24usize];
+    ["Offset of field: MmlGameCamera::fov"][::core::mem::offset_of!(MmlGameCamera, fov) - 32usize];
+    ["Offset of field: MmlGameCamera::near_z"]
+        [::core::mem::offset_of!(MmlGameCamera, near_z) - 36usize];
+    ["Offset of field: MmlGameCamera::far_z"]
+        [::core::mem::offset_of!(MmlGameCamera, far_z) - 40usize];
+    ["Offset of field: MmlGameCamera::fov_held"]
+        [::core::mem::offset_of!(MmlGameCamera, fov_held) - 44usize];
 };
 impl Default for MmlGameCamera {
     fn default() -> Self {
@@ -2649,6 +3437,7 @@ pub struct MmlGfxView {
     pub frames: ::core::ffi::c_uint,
     pub fresh: ::core::ffi::c_int,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlGfxView"][::core::mem::size_of::<MmlGfxView>() - 180usize];
@@ -2666,6 +3455,25 @@ const _: () = {
     ["Offset of field: MmlGfxView::eye"][::core::mem::offset_of!(MmlGfxView, eye) - 156usize];
     ["Offset of field: MmlGfxView::frames"][::core::mem::offset_of!(MmlGfxView, frames) - 172usize];
     ["Offset of field: MmlGfxView::fresh"][::core::mem::offset_of!(MmlGfxView, fresh) - 176usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlGfxView"][::core::mem::size_of::<MmlGfxView>() - 192usize];
+    ["Alignment of MmlGfxView"][::core::mem::align_of::<MmlGfxView>() - 8usize];
+    ["Offset of field: MmlGfxView::size"][::core::mem::offset_of!(MmlGfxView, size) - 0usize];
+    ["Offset of field: MmlGfxView::handle"][::core::mem::offset_of!(MmlGfxView, handle) - 4usize];
+    ["Offset of field: MmlGfxView::color"][::core::mem::offset_of!(MmlGfxView, color) - 8usize];
+    ["Offset of field: MmlGfxView::depth"][::core::mem::offset_of!(MmlGfxView, depth) - 16usize];
+    ["Offset of field: MmlGfxView::color_texture"]
+        [::core::mem::offset_of!(MmlGfxView, color_texture) - 24usize];
+    ["Offset of field: MmlGfxView::width"][::core::mem::offset_of!(MmlGfxView, width) - 32usize];
+    ["Offset of field: MmlGfxView::height"][::core::mem::offset_of!(MmlGfxView, height) - 36usize];
+    ["Offset of field: MmlGfxView::view"][::core::mem::offset_of!(MmlGfxView, view) - 40usize];
+    ["Offset of field: MmlGfxView::proj"][::core::mem::offset_of!(MmlGfxView, proj) - 104usize];
+    ["Offset of field: MmlGfxView::eye"][::core::mem::offset_of!(MmlGfxView, eye) - 168usize];
+    ["Offset of field: MmlGfxView::frames"][::core::mem::offset_of!(MmlGfxView, frames) - 184usize];
+    ["Offset of field: MmlGfxView::fresh"][::core::mem::offset_of!(MmlGfxView, fresh) - 188usize];
 };
 impl Default for MmlGfxView {
     fn default() -> Self {
@@ -2685,6 +3493,7 @@ pub struct MmlGeomGroup {
     pub first: ::core::ffi::c_uint,
     pub count: ::core::ffi::c_uint,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlGeomGroup"][::core::mem::size_of::<MmlGeomGroup>() - 20usize];
@@ -2698,6 +3507,21 @@ const _: () = {
         [::core::mem::offset_of!(MmlGeomGroup, first) - 12usize];
     ["Offset of field: MmlGeomGroup::count"]
         [::core::mem::offset_of!(MmlGeomGroup, count) - 16usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlGeomGroup"][::core::mem::size_of::<MmlGeomGroup>() - 32usize];
+    ["Alignment of MmlGeomGroup"][::core::mem::align_of::<MmlGeomGroup>() - 8usize];
+    ["Offset of field: MmlGeomGroup::visual"]
+        [::core::mem::offset_of!(MmlGeomGroup, visual) - 0usize];
+    ["Offset of field: MmlGeomGroup::group"][::core::mem::offset_of!(MmlGeomGroup, group) - 8usize];
+    ["Offset of field: MmlGeomGroup::texture"]
+        [::core::mem::offset_of!(MmlGeomGroup, texture) - 16usize];
+    ["Offset of field: MmlGeomGroup::first"]
+        [::core::mem::offset_of!(MmlGeomGroup, first) - 24usize];
+    ["Offset of field: MmlGeomGroup::count"]
+        [::core::mem::offset_of!(MmlGeomGroup, count) - 28usize];
 };
 impl Default for MmlGeomGroup {
     fn default() -> Self {
@@ -2718,6 +3542,7 @@ pub struct MmlGeomCapture {
     pub group_count: ::core::ffi::c_uint,
     pub unreadable: ::core::ffi::c_uint,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlGeomCapture"][::core::mem::size_of::<MmlGeomCapture>() - 24usize];
@@ -2734,6 +3559,24 @@ const _: () = {
         [::core::mem::offset_of!(MmlGeomCapture, group_count) - 16usize];
     ["Offset of field: MmlGeomCapture::unreadable"]
         [::core::mem::offset_of!(MmlGeomCapture, unreadable) - 20usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlGeomCapture"][::core::mem::size_of::<MmlGeomCapture>() - 40usize];
+    ["Alignment of MmlGeomCapture"][::core::mem::align_of::<MmlGeomCapture>() - 8usize];
+    ["Offset of field: MmlGeomCapture::size"]
+        [::core::mem::offset_of!(MmlGeomCapture, size) - 0usize];
+    ["Offset of field: MmlGeomCapture::tris"]
+        [::core::mem::offset_of!(MmlGeomCapture, tris) - 8usize];
+    ["Offset of field: MmlGeomCapture::count"]
+        [::core::mem::offset_of!(MmlGeomCapture, count) - 16usize];
+    ["Offset of field: MmlGeomCapture::groups"]
+        [::core::mem::offset_of!(MmlGeomCapture, groups) - 24usize];
+    ["Offset of field: MmlGeomCapture::group_count"]
+        [::core::mem::offset_of!(MmlGeomCapture, group_count) - 32usize];
+    ["Offset of field: MmlGeomCapture::unreadable"]
+        [::core::mem::offset_of!(MmlGeomCapture, unreadable) - 36usize];
 };
 impl Default for MmlGeomCapture {
     fn default() -> Self {
@@ -2767,6 +3610,7 @@ pub struct MmlSceneTextureStage {
     pub mag_filter: u32,
     pub mip_filter: u32,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlSceneTextureStage"][::core::mem::size_of::<MmlSceneTextureStage>() - 64usize];
@@ -2803,6 +3647,44 @@ const _: () = {
         [::core::mem::offset_of!(MmlSceneTextureStage, mag_filter) - 56usize];
     ["Offset of field: MmlSceneTextureStage::mip_filter"]
         [::core::mem::offset_of!(MmlSceneTextureStage, mip_filter) - 60usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlSceneTextureStage"][::core::mem::size_of::<MmlSceneTextureStage>() - 72usize];
+    ["Alignment of MmlSceneTextureStage"][::core::mem::align_of::<MmlSceneTextureStage>() - 8usize];
+    ["Offset of field: MmlSceneTextureStage::texture"]
+        [::core::mem::offset_of!(MmlSceneTextureStage, texture) - 0usize];
+    ["Offset of field: MmlSceneTextureStage::color_op"]
+        [::core::mem::offset_of!(MmlSceneTextureStage, color_op) - 8usize];
+    ["Offset of field: MmlSceneTextureStage::color_arg0"]
+        [::core::mem::offset_of!(MmlSceneTextureStage, color_arg0) - 12usize];
+    ["Offset of field: MmlSceneTextureStage::color_arg1"]
+        [::core::mem::offset_of!(MmlSceneTextureStage, color_arg1) - 16usize];
+    ["Offset of field: MmlSceneTextureStage::color_arg2"]
+        [::core::mem::offset_of!(MmlSceneTextureStage, color_arg2) - 20usize];
+    ["Offset of field: MmlSceneTextureStage::alpha_op"]
+        [::core::mem::offset_of!(MmlSceneTextureStage, alpha_op) - 24usize];
+    ["Offset of field: MmlSceneTextureStage::alpha_arg0"]
+        [::core::mem::offset_of!(MmlSceneTextureStage, alpha_arg0) - 28usize];
+    ["Offset of field: MmlSceneTextureStage::alpha_arg1"]
+        [::core::mem::offset_of!(MmlSceneTextureStage, alpha_arg1) - 32usize];
+    ["Offset of field: MmlSceneTextureStage::alpha_arg2"]
+        [::core::mem::offset_of!(MmlSceneTextureStage, alpha_arg2) - 36usize];
+    ["Offset of field: MmlSceneTextureStage::coordinate"]
+        [::core::mem::offset_of!(MmlSceneTextureStage, coordinate) - 40usize];
+    ["Offset of field: MmlSceneTextureStage::transform_flags"]
+        [::core::mem::offset_of!(MmlSceneTextureStage, transform_flags) - 44usize];
+    ["Offset of field: MmlSceneTextureStage::address_u"]
+        [::core::mem::offset_of!(MmlSceneTextureStage, address_u) - 48usize];
+    ["Offset of field: MmlSceneTextureStage::address_v"]
+        [::core::mem::offset_of!(MmlSceneTextureStage, address_v) - 52usize];
+    ["Offset of field: MmlSceneTextureStage::min_filter"]
+        [::core::mem::offset_of!(MmlSceneTextureStage, min_filter) - 56usize];
+    ["Offset of field: MmlSceneTextureStage::mag_filter"]
+        [::core::mem::offset_of!(MmlSceneTextureStage, mag_filter) - 60usize];
+    ["Offset of field: MmlSceneTextureStage::mip_filter"]
+        [::core::mem::offset_of!(MmlSceneTextureStage, mip_filter) - 64usize];
 };
 impl Default for MmlSceneTextureStage {
     fn default() -> Self {
@@ -2889,6 +3771,7 @@ pub struct MmlSceneDraw {
     pub stage_stride: u32,
     pub stages: *const MmlSceneTextureStage,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlSceneDraw"][::core::mem::size_of::<MmlSceneDraw>() - 168usize];
@@ -2937,6 +3820,55 @@ const _: () = {
     ["Offset of field: MmlSceneDraw::stages"]
         [::core::mem::offset_of!(MmlSceneDraw, stages) - 160usize];
 };
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlSceneDraw"][::core::mem::size_of::<MmlSceneDraw>() - 176usize];
+    ["Alignment of MmlSceneDraw"][::core::mem::align_of::<MmlSceneDraw>() - 8usize];
+    ["Offset of field: MmlSceneDraw::size"][::core::mem::offset_of!(MmlSceneDraw, size) - 0usize];
+    ["Offset of field: MmlSceneDraw::flags"][::core::mem::offset_of!(MmlSceneDraw, flags) - 4usize];
+    ["Offset of field: MmlSceneDraw::frame"][::core::mem::offset_of!(MmlSceneDraw, frame) - 8usize];
+    ["Offset of field: MmlSceneDraw::visual"]
+        [::core::mem::offset_of!(MmlSceneDraw, visual) - 16usize];
+    ["Offset of field: MmlSceneDraw::group"]
+        [::core::mem::offset_of!(MmlSceneDraw, group) - 24usize];
+    ["Offset of field: MmlSceneDraw::view"][::core::mem::offset_of!(MmlSceneDraw, view) - 32usize];
+    ["Offset of field: MmlSceneDraw::kind"][::core::mem::offset_of!(MmlSceneDraw, kind) - 36usize];
+    ["Offset of field: MmlSceneDraw::pass"][::core::mem::offset_of!(MmlSceneDraw, pass) - 40usize];
+    ["Offset of field: MmlSceneDraw::primitive_type"]
+        [::core::mem::offset_of!(MmlSceneDraw, primitive_type) - 44usize];
+    ["Offset of field: MmlSceneDraw::primitive_count"]
+        [::core::mem::offset_of!(MmlSceneDraw, primitive_count) - 48usize];
+    ["Offset of field: MmlSceneDraw::base_vertex"]
+        [::core::mem::offset_of!(MmlSceneDraw, base_vertex) - 52usize];
+    ["Offset of field: MmlSceneDraw::min_vertex"]
+        [::core::mem::offset_of!(MmlSceneDraw, min_vertex) - 56usize];
+    ["Offset of field: MmlSceneDraw::vertex_count"]
+        [::core::mem::offset_of!(MmlSceneDraw, vertex_count) - 60usize];
+    ["Offset of field: MmlSceneDraw::start_index"]
+        [::core::mem::offset_of!(MmlSceneDraw, start_index) - 64usize];
+    ["Offset of field: MmlSceneDraw::world"]
+        [::core::mem::offset_of!(MmlSceneDraw, world) - 68usize];
+    ["Offset of field: MmlSceneDraw::alpha_test"]
+        [::core::mem::offset_of!(MmlSceneDraw, alpha_test) - 132usize];
+    ["Offset of field: MmlSceneDraw::alpha_reference"]
+        [::core::mem::offset_of!(MmlSceneDraw, alpha_reference) - 136usize];
+    ["Offset of field: MmlSceneDraw::alpha_function"]
+        [::core::mem::offset_of!(MmlSceneDraw, alpha_function) - 140usize];
+    ["Offset of field: MmlSceneDraw::cull"][::core::mem::offset_of!(MmlSceneDraw, cull) - 144usize];
+    ["Offset of field: MmlSceneDraw::blend"]
+        [::core::mem::offset_of!(MmlSceneDraw, blend) - 148usize];
+    ["Offset of field: MmlSceneDraw::source_blend"]
+        [::core::mem::offset_of!(MmlSceneDraw, source_blend) - 152usize];
+    ["Offset of field: MmlSceneDraw::destination_blend"]
+        [::core::mem::offset_of!(MmlSceneDraw, destination_blend) - 156usize];
+    ["Offset of field: MmlSceneDraw::texture_factor"]
+        [::core::mem::offset_of!(MmlSceneDraw, texture_factor) - 160usize];
+    ["Offset of field: MmlSceneDraw::stage_stride"]
+        [::core::mem::offset_of!(MmlSceneDraw, stage_stride) - 164usize];
+    ["Offset of field: MmlSceneDraw::stages"]
+        [::core::mem::offset_of!(MmlSceneDraw, stages) - 168usize];
+};
 impl Default for MmlSceneDraw {
     fn default() -> Self {
         let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
@@ -2979,6 +3911,7 @@ pub struct MmlSceneGeometry {
     pub content_revision: u64,
     pub material_detail: *const MmlSceneMaterialDetail,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlSceneGeometry"][::core::mem::size_of::<MmlSceneGeometry>() - 48usize];
@@ -3002,6 +3935,30 @@ const _: () = {
     ["Offset of field: MmlSceneGeometry::material_detail"]
         [::core::mem::offset_of!(MmlSceneGeometry, material_detail) - 40usize];
 };
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlSceneGeometry"][::core::mem::size_of::<MmlSceneGeometry>() - 64usize];
+    ["Alignment of MmlSceneGeometry"][::core::mem::align_of::<MmlSceneGeometry>() - 8usize];
+    ["Offset of field: MmlSceneGeometry::size"]
+        [::core::mem::offset_of!(MmlSceneGeometry, size) - 0usize];
+    ["Offset of field: MmlSceneGeometry::vertices"]
+        [::core::mem::offset_of!(MmlSceneGeometry, vertices) - 4usize];
+    ["Offset of field: MmlSceneGeometry::vertex_stride"]
+        [::core::mem::offset_of!(MmlSceneGeometry, vertex_stride) - 8usize];
+    ["Offset of field: MmlSceneGeometry::vertex"]
+        [::core::mem::offset_of!(MmlSceneGeometry, vertex) - 16usize];
+    ["Offset of field: MmlSceneGeometry::triangles"]
+        [::core::mem::offset_of!(MmlSceneGeometry, triangles) - 24usize];
+    ["Offset of field: MmlSceneGeometry::index"]
+        [::core::mem::offset_of!(MmlSceneGeometry, index) - 32usize];
+    ["Offset of field: MmlSceneGeometry::source_fvf"]
+        [::core::mem::offset_of!(MmlSceneGeometry, source_fvf) - 40usize];
+    ["Offset of field: MmlSceneGeometry::content_revision"]
+        [::core::mem::offset_of!(MmlSceneGeometry, content_revision) - 48usize];
+    ["Offset of field: MmlSceneGeometry::material_detail"]
+        [::core::mem::offset_of!(MmlSceneGeometry, material_detail) - 56usize];
+};
 impl Default for MmlSceneGeometry {
     fn default() -> Self {
         let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
@@ -3022,6 +3979,7 @@ pub struct MmlSceneMissing {
     pub hi: [f32; 3usize],
     pub reason: u32,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlSceneMissing"][::core::mem::size_of::<MmlSceneMissing>() - 32usize];
@@ -3033,6 +3991,19 @@ const _: () = {
         [::core::mem::offset_of!(MmlSceneMissing, hi) - 16usize];
     ["Offset of field: MmlSceneMissing::reason"]
         [::core::mem::offset_of!(MmlSceneMissing, reason) - 28usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlSceneMissing"][::core::mem::size_of::<MmlSceneMissing>() - 40usize];
+    ["Alignment of MmlSceneMissing"][::core::mem::align_of::<MmlSceneMissing>() - 8usize];
+    ["Offset of field: MmlSceneMissing::visual"]
+        [::core::mem::offset_of!(MmlSceneMissing, visual) - 0usize];
+    ["Offset of field: MmlSceneMissing::lo"][::core::mem::offset_of!(MmlSceneMissing, lo) - 8usize];
+    ["Offset of field: MmlSceneMissing::hi"]
+        [::core::mem::offset_of!(MmlSceneMissing, hi) - 20usize];
+    ["Offset of field: MmlSceneMissing::reason"]
+        [::core::mem::offset_of!(MmlSceneMissing, reason) - 32usize];
 };
 impl Default for MmlSceneMissing {
     fn default() -> Self {
@@ -3265,6 +4236,7 @@ pub struct MmlTextureAuditEvent {
     pub texture: usize,
     pub kind: u32,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlTextureAuditEvent"][::core::mem::size_of::<MmlTextureAuditEvent>() - 24usize];
@@ -3277,6 +4249,20 @@ const _: () = {
         [::core::mem::offset_of!(MmlTextureAuditEvent, texture) - 16usize];
     ["Offset of field: MmlTextureAuditEvent::kind"]
         [::core::mem::offset_of!(MmlTextureAuditEvent, kind) - 20usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlTextureAuditEvent"][::core::mem::size_of::<MmlTextureAuditEvent>() - 32usize];
+    ["Alignment of MmlTextureAuditEvent"][::core::mem::align_of::<MmlTextureAuditEvent>() - 8usize];
+    ["Offset of field: MmlTextureAuditEvent::qpc"]
+        [::core::mem::offset_of!(MmlTextureAuditEvent, qpc) - 0usize];
+    ["Offset of field: MmlTextureAuditEvent::reserved_bytes"]
+        [::core::mem::offset_of!(MmlTextureAuditEvent, reserved_bytes) - 8usize];
+    ["Offset of field: MmlTextureAuditEvent::texture"]
+        [::core::mem::offset_of!(MmlTextureAuditEvent, texture) - 16usize];
+    ["Offset of field: MmlTextureAuditEvent::kind"]
+        [::core::mem::offset_of!(MmlTextureAuditEvent, kind) - 24usize];
 };
 pub const MML_BONE_PELVIS: ::core::ffi::c_int = 0;
 pub const MML_BONE_BACK1: ::core::ffi::c_int = 1;
@@ -3308,6 +4294,7 @@ pub struct MmlBone {
     pub rot: [f32; 4usize],
     pub pos: [f32; 3usize],
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlBone"][::core::mem::size_of::<MmlBone>() - 100usize];
@@ -3317,6 +4304,17 @@ const _: () = {
     ["Offset of field: MmlBone::world"][::core::mem::offset_of!(MmlBone, world) - 8usize];
     ["Offset of field: MmlBone::rot"][::core::mem::offset_of!(MmlBone, rot) - 72usize];
     ["Offset of field: MmlBone::pos"][::core::mem::offset_of!(MmlBone, pos) - 88usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlBone"][::core::mem::size_of::<MmlBone>() - 112usize];
+    ["Alignment of MmlBone"][::core::mem::align_of::<MmlBone>() - 8usize];
+    ["Offset of field: MmlBone::name"][::core::mem::offset_of!(MmlBone, name) - 0usize];
+    ["Offset of field: MmlBone::frame"][::core::mem::offset_of!(MmlBone, frame) - 8usize];
+    ["Offset of field: MmlBone::world"][::core::mem::offset_of!(MmlBone, world) - 16usize];
+    ["Offset of field: MmlBone::rot"][::core::mem::offset_of!(MmlBone, rot) - 80usize];
+    ["Offset of field: MmlBone::pos"][::core::mem::offset_of!(MmlBone, pos) - 96usize];
 };
 impl Default for MmlBone {
     fn default() -> Self {
@@ -3339,6 +4337,7 @@ pub struct MmlHit {
     pub classes: u32,
     pub prim: *const ::core::ffi::c_void,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlHit"][::core::mem::size_of::<MmlHit>() - 48usize];
@@ -3351,6 +4350,20 @@ const _: () = {
     ["Offset of field: MmlHit::flags"][::core::mem::offset_of!(MmlHit, flags) - 36usize];
     ["Offset of field: MmlHit::classes"][::core::mem::offset_of!(MmlHit, classes) - 40usize];
     ["Offset of field: MmlHit::prim"][::core::mem::offset_of!(MmlHit, prim) - 44usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlHit"][::core::mem::size_of::<MmlHit>() - 56usize];
+    ["Alignment of MmlHit"][::core::mem::align_of::<MmlHit>() - 8usize];
+    ["Offset of field: MmlHit::size"][::core::mem::offset_of!(MmlHit, size) - 0usize];
+    ["Offset of field: MmlHit::pos"][::core::mem::offset_of!(MmlHit, pos) - 4usize];
+    ["Offset of field: MmlHit::normal"][::core::mem::offset_of!(MmlHit, normal) - 16usize];
+    ["Offset of field: MmlHit::fraction"][::core::mem::offset_of!(MmlHit, fraction) - 28usize];
+    ["Offset of field: MmlHit::actor"][::core::mem::offset_of!(MmlHit, actor) - 32usize];
+    ["Offset of field: MmlHit::flags"][::core::mem::offset_of!(MmlHit, flags) - 40usize];
+    ["Offset of field: MmlHit::classes"][::core::mem::offset_of!(MmlHit, classes) - 44usize];
+    ["Offset of field: MmlHit::prim"][::core::mem::offset_of!(MmlHit, prim) - 48usize];
 };
 impl Default for MmlHit {
     fn default() -> Self {
@@ -3371,6 +4384,7 @@ pub struct MmlWater {
     pub covered: ::core::ffi::c_int,
     pub prim: *const ::core::ffi::c_void,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlWater"][::core::mem::size_of::<MmlWater>() - 24usize];
@@ -3381,6 +4395,18 @@ const _: () = {
     ["Offset of field: MmlWater::depth"][::core::mem::offset_of!(MmlWater, depth) - 12usize];
     ["Offset of field: MmlWater::covered"][::core::mem::offset_of!(MmlWater, covered) - 16usize];
     ["Offset of field: MmlWater::prim"][::core::mem::offset_of!(MmlWater, prim) - 20usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlWater"][::core::mem::size_of::<MmlWater>() - 32usize];
+    ["Alignment of MmlWater"][::core::mem::align_of::<MmlWater>() - 8usize];
+    ["Offset of field: MmlWater::size"][::core::mem::offset_of!(MmlWater, size) - 0usize];
+    ["Offset of field: MmlWater::height"][::core::mem::offset_of!(MmlWater, height) - 4usize];
+    ["Offset of field: MmlWater::surface"][::core::mem::offset_of!(MmlWater, surface) - 8usize];
+    ["Offset of field: MmlWater::depth"][::core::mem::offset_of!(MmlWater, depth) - 12usize];
+    ["Offset of field: MmlWater::covered"][::core::mem::offset_of!(MmlWater, covered) - 16usize];
+    ["Offset of field: MmlWater::prim"][::core::mem::offset_of!(MmlWater, prim) - 24usize];
 };
 impl Default for MmlWater {
     fn default() -> Self {
@@ -3470,6 +4496,7 @@ pub struct MmlPropWalkContact {
     pub normal: MmlVec3,
     pub point: MmlVec3,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlPropWalkContact"][::core::mem::size_of::<MmlPropWalkContact>() - 64usize];
@@ -3490,6 +4517,28 @@ const _: () = {
         [::core::mem::offset_of!(MmlPropWalkContact, normal) - 40usize];
     ["Offset of field: MmlPropWalkContact::point"]
         [::core::mem::offset_of!(MmlPropWalkContact, point) - 52usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlPropWalkContact"][::core::mem::size_of::<MmlPropWalkContact>() - 72usize];
+    ["Alignment of MmlPropWalkContact"][::core::mem::align_of::<MmlPropWalkContact>() - 8usize];
+    ["Offset of field: MmlPropWalkContact::player"]
+        [::core::mem::offset_of!(MmlPropWalkContact, player) - 0usize];
+    ["Offset of field: MmlPropWalkContact::from"]
+        [::core::mem::offset_of!(MmlPropWalkContact, from) - 8usize];
+    ["Offset of field: MmlPropWalkContact::delta"]
+        [::core::mem::offset_of!(MmlPropWalkContact, delta) - 20usize];
+    ["Offset of field: MmlPropWalkContact::radius"]
+        [::core::mem::offset_of!(MmlPropWalkContact, radius) - 32usize];
+    ["Offset of field: MmlPropWalkContact::fraction"]
+        [::core::mem::offset_of!(MmlPropWalkContact, fraction) - 36usize];
+    ["Offset of field: MmlPropWalkContact::frame"]
+        [::core::mem::offset_of!(MmlPropWalkContact, frame) - 40usize];
+    ["Offset of field: MmlPropWalkContact::normal"]
+        [::core::mem::offset_of!(MmlPropWalkContact, normal) - 48usize];
+    ["Offset of field: MmlPropWalkContact::point"]
+        [::core::mem::offset_of!(MmlPropWalkContact, point) - 60usize];
 };
 impl Default for MmlPropWalkContact {
     fn default() -> Self {
@@ -3514,6 +4563,7 @@ pub struct MmlPropPhysicsRequest {
     pub flags: u32,
     pub walk: *mut MmlPropWalkContact,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlPropPhysicsRequest"][::core::mem::size_of::<MmlPropPhysicsRequest>() - 76usize];
@@ -3539,6 +4589,33 @@ const _: () = {
         [::core::mem::offset_of!(MmlPropPhysicsRequest, flags) - 68usize];
     ["Offset of field: MmlPropPhysicsRequest::walk"]
         [::core::mem::offset_of!(MmlPropPhysicsRequest, walk) - 72usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlPropPhysicsRequest"][::core::mem::size_of::<MmlPropPhysicsRequest>() - 88usize];
+    ["Alignment of MmlPropPhysicsRequest"]
+        [::core::mem::align_of::<MmlPropPhysicsRequest>() - 8usize];
+    ["Offset of field: MmlPropPhysicsRequest::size"]
+        [::core::mem::offset_of!(MmlPropPhysicsRequest, size) - 0usize];
+    ["Offset of field: MmlPropPhysicsRequest::op"]
+        [::core::mem::offset_of!(MmlPropPhysicsRequest, op) - 4usize];
+    ["Offset of field: MmlPropPhysicsRequest::frame"]
+        [::core::mem::offset_of!(MmlPropPhysicsRequest, frame) - 8usize];
+    ["Offset of field: MmlPropPhysicsRequest::initial"]
+        [::core::mem::offset_of!(MmlPropPhysicsRequest, initial) - 16usize];
+    ["Offset of field: MmlPropPhysicsRequest::impulse"]
+        [::core::mem::offset_of!(MmlPropPhysicsRequest, impulse) - 32usize];
+    ["Offset of field: MmlPropPhysicsRequest::point"]
+        [::core::mem::offset_of!(MmlPropPhysicsRequest, point) - 44usize];
+    ["Offset of field: MmlPropPhysicsRequest::native_actor"]
+        [::core::mem::offset_of!(MmlPropPhysicsRequest, native_actor) - 56usize];
+    ["Offset of field: MmlPropPhysicsRequest::angular_velocity"]
+        [::core::mem::offset_of!(MmlPropPhysicsRequest, angular_velocity) - 64usize];
+    ["Offset of field: MmlPropPhysicsRequest::flags"]
+        [::core::mem::offset_of!(MmlPropPhysicsRequest, flags) - 76usize];
+    ["Offset of field: MmlPropPhysicsRequest::walk"]
+        [::core::mem::offset_of!(MmlPropPhysicsRequest, walk) - 80usize];
 };
 impl Default for MmlPropPhysicsRequest {
     fn default() -> Self {
@@ -3607,6 +4684,7 @@ pub struct MmlModelMesh {
     pub material: *const u16,
     pub triangles: ::core::ffi::c_int,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlModelMesh"][::core::mem::size_of::<MmlModelMesh>() - 28usize];
@@ -3623,6 +4701,24 @@ const _: () = {
         [::core::mem::offset_of!(MmlModelMesh, material) - 20usize];
     ["Offset of field: MmlModelMesh::triangles"]
         [::core::mem::offset_of!(MmlModelMesh, triangles) - 24usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlModelMesh"][::core::mem::size_of::<MmlModelMesh>() - 56usize];
+    ["Alignment of MmlModelMesh"][::core::mem::align_of::<MmlModelMesh>() - 8usize];
+    ["Offset of field: MmlModelMesh::pos"][::core::mem::offset_of!(MmlModelMesh, pos) - 0usize];
+    ["Offset of field: MmlModelMesh::normal"]
+        [::core::mem::offset_of!(MmlModelMesh, normal) - 8usize];
+    ["Offset of field: MmlModelMesh::uv"][::core::mem::offset_of!(MmlModelMesh, uv) - 16usize];
+    ["Offset of field: MmlModelMesh::vertices"]
+        [::core::mem::offset_of!(MmlModelMesh, vertices) - 24usize];
+    ["Offset of field: MmlModelMesh::index"]
+        [::core::mem::offset_of!(MmlModelMesh, index) - 32usize];
+    ["Offset of field: MmlModelMesh::material"]
+        [::core::mem::offset_of!(MmlModelMesh, material) - 40usize];
+    ["Offset of field: MmlModelMesh::triangles"]
+        [::core::mem::offset_of!(MmlModelMesh, triangles) - 48usize];
 };
 impl Default for MmlModelMesh {
     fn default() -> Self {
@@ -3686,6 +4782,7 @@ pub struct MmlMeshPiece {
     pub version: u32,
     pub moving: ::core::ffi::c_int,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlMeshPiece"][::core::mem::size_of::<MmlMeshPiece>() - 100usize];
@@ -3708,6 +4805,30 @@ const _: () = {
         [::core::mem::offset_of!(MmlMeshPiece, version) - 92usize];
     ["Offset of field: MmlMeshPiece::moving"]
         [::core::mem::offset_of!(MmlMeshPiece, moving) - 96usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlMeshPiece"][::core::mem::size_of::<MmlMeshPiece>() - 128usize];
+    ["Alignment of MmlMeshPiece"][::core::mem::align_of::<MmlMeshPiece>() - 8usize];
+    ["Offset of field: MmlMeshPiece::visual"]
+        [::core::mem::offset_of!(MmlMeshPiece, visual) - 0usize];
+    ["Offset of field: MmlMeshPiece::world"][::core::mem::offset_of!(MmlMeshPiece, world) - 8usize];
+    ["Offset of field: MmlMeshPiece::pos"][::core::mem::offset_of!(MmlMeshPiece, pos) - 72usize];
+    ["Offset of field: MmlMeshPiece::normal"]
+        [::core::mem::offset_of!(MmlMeshPiece, normal) - 80usize];
+    ["Offset of field: MmlMeshPiece::vertices"]
+        [::core::mem::offset_of!(MmlMeshPiece, vertices) - 88usize];
+    ["Offset of field: MmlMeshPiece::index"]
+        [::core::mem::offset_of!(MmlMeshPiece, index) - 96usize];
+    ["Offset of field: MmlMeshPiece::material"]
+        [::core::mem::offset_of!(MmlMeshPiece, material) - 104usize];
+    ["Offset of field: MmlMeshPiece::triangles"]
+        [::core::mem::offset_of!(MmlMeshPiece, triangles) - 112usize];
+    ["Offset of field: MmlMeshPiece::version"]
+        [::core::mem::offset_of!(MmlMeshPiece, version) - 116usize];
+    ["Offset of field: MmlMeshPiece::moving"]
+        [::core::mem::offset_of!(MmlMeshPiece, moving) - 120usize];
 };
 impl Default for MmlMeshPiece {
     fn default() -> Self {
@@ -3737,6 +4858,7 @@ pub struct MmlShaderRule {
     pub ps_code: *const ::core::ffi::c_void,
     pub ps_size: usize,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlShaderRule"][::core::mem::size_of::<MmlShaderRule>() - 60usize];
@@ -3771,6 +4893,41 @@ const _: () = {
     ["Offset of field: MmlShaderRule::ps_size"]
         [::core::mem::offset_of!(MmlShaderRule, ps_size) - 56usize];
 };
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlShaderRule"][::core::mem::size_of::<MmlShaderRule>() - 104usize];
+    ["Alignment of MmlShaderRule"][::core::mem::align_of::<MmlShaderRule>() - 8usize];
+    ["Offset of field: MmlShaderRule::size"][::core::mem::offset_of!(MmlShaderRule, size) - 0usize];
+    ["Offset of field: MmlShaderRule::pattern"]
+        [::core::mem::offset_of!(MmlShaderRule, pattern) - 8usize];
+    ["Offset of field: MmlShaderRule::kinds"]
+        [::core::mem::offset_of!(MmlShaderRule, kinds) - 16usize];
+    ["Offset of field: MmlShaderRule::classes"]
+        [::core::mem::offset_of!(MmlShaderRule, classes) - 20usize];
+    ["Offset of field: MmlShaderRule::where_"]
+        [::core::mem::offset_of!(MmlShaderRule, where_) - 24usize];
+    ["Offset of field: MmlShaderRule::flags"]
+        [::core::mem::offset_of!(MmlShaderRule, flags) - 28usize];
+    ["Offset of field: MmlShaderRule::source"]
+        [::core::mem::offset_of!(MmlShaderRule, source) - 32usize];
+    ["Offset of field: MmlShaderRule::vs_entry"]
+        [::core::mem::offset_of!(MmlShaderRule, vs_entry) - 40usize];
+    ["Offset of field: MmlShaderRule::ps_entry"]
+        [::core::mem::offset_of!(MmlShaderRule, ps_entry) - 48usize];
+    ["Offset of field: MmlShaderRule::vs_target"]
+        [::core::mem::offset_of!(MmlShaderRule, vs_target) - 56usize];
+    ["Offset of field: MmlShaderRule::ps_target"]
+        [::core::mem::offset_of!(MmlShaderRule, ps_target) - 64usize];
+    ["Offset of field: MmlShaderRule::vs_code"]
+        [::core::mem::offset_of!(MmlShaderRule, vs_code) - 72usize];
+    ["Offset of field: MmlShaderRule::vs_size"]
+        [::core::mem::offset_of!(MmlShaderRule, vs_size) - 80usize];
+    ["Offset of field: MmlShaderRule::ps_code"]
+        [::core::mem::offset_of!(MmlShaderRule, ps_code) - 88usize];
+    ["Offset of field: MmlShaderRule::ps_size"]
+        [::core::mem::offset_of!(MmlShaderRule, ps_size) - 96usize];
+};
 impl Default for MmlShaderRule {
     fn default() -> Self {
         let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
@@ -3786,12 +4943,21 @@ pub struct MmlSkinBone {
     pub joint: *const ::core::ffi::c_char,
     pub bind: [f32; 16usize],
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlSkinBone"][::core::mem::size_of::<MmlSkinBone>() - 68usize];
     ["Alignment of MmlSkinBone"][::core::mem::align_of::<MmlSkinBone>() - 4usize];
     ["Offset of field: MmlSkinBone::joint"][::core::mem::offset_of!(MmlSkinBone, joint) - 0usize];
     ["Offset of field: MmlSkinBone::bind"][::core::mem::offset_of!(MmlSkinBone, bind) - 4usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlSkinBone"][::core::mem::size_of::<MmlSkinBone>() - 72usize];
+    ["Alignment of MmlSkinBone"][::core::mem::align_of::<MmlSkinBone>() - 8usize];
+    ["Offset of field: MmlSkinBone::joint"][::core::mem::offset_of!(MmlSkinBone, joint) - 0usize];
+    ["Offset of field: MmlSkinBone::bind"][::core::mem::offset_of!(MmlSkinBone, bind) - 8usize];
 };
 impl Default for MmlSkinBone {
     fn default() -> Self {
@@ -3812,6 +4978,7 @@ pub struct MmlSkinLod {
     pub index: *const u16,
     pub weight: *const f32,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlSkinLod"][::core::mem::size_of::<MmlSkinLod>() - 24usize];
@@ -3823,6 +4990,19 @@ const _: () = {
     ["Offset of field: MmlSkinLod::count"][::core::mem::offset_of!(MmlSkinLod, count) - 12usize];
     ["Offset of field: MmlSkinLod::index"][::core::mem::offset_of!(MmlSkinLod, index) - 16usize];
     ["Offset of field: MmlSkinLod::weight"][::core::mem::offset_of!(MmlSkinLod, weight) - 20usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlSkinLod"][::core::mem::size_of::<MmlSkinLod>() - 40usize];
+    ["Alignment of MmlSkinLod"][::core::mem::align_of::<MmlSkinLod>() - 8usize];
+    ["Offset of field: MmlSkinLod::vertices"]
+        [::core::mem::offset_of!(MmlSkinLod, vertices) - 0usize];
+    ["Offset of field: MmlSkinLod::bones"][::core::mem::offset_of!(MmlSkinLod, bones) - 4usize];
+    ["Offset of field: MmlSkinLod::bone"][::core::mem::offset_of!(MmlSkinLod, bone) - 8usize];
+    ["Offset of field: MmlSkinLod::count"][::core::mem::offset_of!(MmlSkinLod, count) - 16usize];
+    ["Offset of field: MmlSkinLod::index"][::core::mem::offset_of!(MmlSkinLod, index) - 24usize];
+    ["Offset of field: MmlSkinLod::weight"][::core::mem::offset_of!(MmlSkinLod, weight) - 32usize];
 };
 impl Default for MmlSkinLod {
     fn default() -> Self {
@@ -3846,6 +5026,7 @@ pub struct MmlSkinMesh {
     pub index: *const u16,
     pub triangles: ::core::ffi::c_int,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlSkinMesh"][::core::mem::size_of::<MmlSkinMesh>() - 116usize];
@@ -3861,6 +5042,23 @@ const _: () = {
     ["Offset of field: MmlSkinMesh::index"][::core::mem::offset_of!(MmlSkinMesh, index) - 108usize];
     ["Offset of field: MmlSkinMesh::triangles"]
         [::core::mem::offset_of!(MmlSkinMesh, triangles) - 112usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlSkinMesh"][::core::mem::size_of::<MmlSkinMesh>() - 160usize];
+    ["Alignment of MmlSkinMesh"][::core::mem::align_of::<MmlSkinMesh>() - 8usize];
+    ["Offset of field: MmlSkinMesh::mesh"][::core::mem::offset_of!(MmlSkinMesh, mesh) - 0usize];
+    ["Offset of field: MmlSkinMesh::lods"][::core::mem::offset_of!(MmlSkinMesh, lods) - 64usize];
+    ["Offset of field: MmlSkinMesh::skin"][::core::mem::offset_of!(MmlSkinMesh, skin) - 72usize];
+    ["Offset of field: MmlSkinMesh::rigid"][::core::mem::offset_of!(MmlSkinMesh, rigid) - 112usize];
+    ["Offset of field: MmlSkinMesh::pos"][::core::mem::offset_of!(MmlSkinMesh, pos) - 120usize];
+    ["Offset of field: MmlSkinMesh::normal"]
+        [::core::mem::offset_of!(MmlSkinMesh, normal) - 128usize];
+    ["Offset of field: MmlSkinMesh::uv"][::core::mem::offset_of!(MmlSkinMesh, uv) - 136usize];
+    ["Offset of field: MmlSkinMesh::index"][::core::mem::offset_of!(MmlSkinMesh, index) - 144usize];
+    ["Offset of field: MmlSkinMesh::triangles"]
+        [::core::mem::offset_of!(MmlSkinMesh, triangles) - 152usize];
 };
 impl Default for MmlSkinMesh {
     fn default() -> Self {
@@ -3942,6 +5140,7 @@ pub struct MmlShape {
     pub actor: *mut ::core::ffi::c_void,
     pub prim: *const ::core::ffi::c_void,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlShape"][::core::mem::size_of::<MmlShape>() - 128usize];
@@ -3956,6 +5155,22 @@ const _: () = {
     ["Offset of field: MmlShape::axes"][::core::mem::offset_of!(MmlShape, axes) - 84usize];
     ["Offset of field: MmlShape::actor"][::core::mem::offset_of!(MmlShape, actor) - 120usize];
     ["Offset of field: MmlShape::prim"][::core::mem::offset_of!(MmlShape, prim) - 124usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlShape"][::core::mem::size_of::<MmlShape>() - 136usize];
+    ["Alignment of MmlShape"][::core::mem::align_of::<MmlShape>() - 8usize];
+    ["Offset of field: MmlShape::kind"][::core::mem::offset_of!(MmlShape, kind) - 0usize];
+    ["Offset of field: MmlShape::flags"][::core::mem::offset_of!(MmlShape, flags) - 4usize];
+    ["Offset of field: MmlShape::classes"][::core::mem::offset_of!(MmlShape, classes) - 8usize];
+    ["Offset of field: MmlShape::corner"][::core::mem::offset_of!(MmlShape, corner) - 12usize];
+    ["Offset of field: MmlShape::normal"][::core::mem::offset_of!(MmlShape, normal) - 48usize];
+    ["Offset of field: MmlShape::center"][::core::mem::offset_of!(MmlShape, center) - 60usize];
+    ["Offset of field: MmlShape::half"][::core::mem::offset_of!(MmlShape, half) - 72usize];
+    ["Offset of field: MmlShape::axes"][::core::mem::offset_of!(MmlShape, axes) - 84usize];
+    ["Offset of field: MmlShape::actor"][::core::mem::offset_of!(MmlShape, actor) - 120usize];
+    ["Offset of field: MmlShape::prim"][::core::mem::offset_of!(MmlShape, prim) - 128usize];
 };
 impl Default for MmlShape {
     fn default() -> Self {
@@ -4081,6 +5296,7 @@ pub struct MmlItemDef {
     pub flags: ::core::ffi::c_int,
     pub collected: *const ::core::ffi::c_char,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlItemDef"][::core::mem::size_of::<MmlItemDef>() - 28usize];
@@ -4093,6 +5309,20 @@ const _: () = {
     ["Offset of field: MmlItemDef::flags"][::core::mem::offset_of!(MmlItemDef, flags) - 20usize];
     ["Offset of field: MmlItemDef::collected"]
         [::core::mem::offset_of!(MmlItemDef, collected) - 24usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlItemDef"][::core::mem::size_of::<MmlItemDef>() - 48usize];
+    ["Alignment of MmlItemDef"][::core::mem::align_of::<MmlItemDef>() - 8usize];
+    ["Offset of field: MmlItemDef::size"][::core::mem::offset_of!(MmlItemDef, size) - 0usize];
+    ["Offset of field: MmlItemDef::name"][::core::mem::offset_of!(MmlItemDef, name) - 8usize];
+    ["Offset of field: MmlItemDef::label"][::core::mem::offset_of!(MmlItemDef, label) - 16usize];
+    ["Offset of field: MmlItemDef::model"][::core::mem::offset_of!(MmlItemDef, model) - 24usize];
+    ["Offset of field: MmlItemDef::like"][::core::mem::offset_of!(MmlItemDef, like) - 32usize];
+    ["Offset of field: MmlItemDef::flags"][::core::mem::offset_of!(MmlItemDef, flags) - 36usize];
+    ["Offset of field: MmlItemDef::collected"]
+        [::core::mem::offset_of!(MmlItemDef, collected) - 40usize];
 };
 impl Default for MmlItemDef {
     fn default() -> Self {
@@ -4123,6 +5353,7 @@ pub struct MmlLight {
     pub dir: [f32; 3usize],
     pub sectors: ::core::ffi::c_int,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlLight"][::core::mem::size_of::<MmlLight>() - 104usize];
@@ -4138,6 +5369,23 @@ const _: () = {
     ["Offset of field: MmlLight::pos"][::core::mem::offset_of!(MmlLight, pos) - 76usize];
     ["Offset of field: MmlLight::dir"][::core::mem::offset_of!(MmlLight, dir) - 88usize];
     ["Offset of field: MmlLight::sectors"][::core::mem::offset_of!(MmlLight, sectors) - 100usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlLight"][::core::mem::size_of::<MmlLight>() - 112usize];
+    ["Alignment of MmlLight"][::core::mem::align_of::<MmlLight>() - 8usize];
+    ["Offset of field: MmlLight::frame"][::core::mem::offset_of!(MmlLight, frame) - 0usize];
+    ["Offset of field: MmlLight::name"][::core::mem::offset_of!(MmlLight, name) - 8usize];
+    ["Offset of field: MmlLight::type_"][::core::mem::offset_of!(MmlLight, type_) - 40usize];
+    ["Offset of field: MmlLight::on"][::core::mem::offset_of!(MmlLight, on) - 44usize];
+    ["Offset of field: MmlLight::color"][::core::mem::offset_of!(MmlLight, color) - 48usize];
+    ["Offset of field: MmlLight::power"][::core::mem::offset_of!(MmlLight, power) - 60usize];
+    ["Offset of field: MmlLight::range"][::core::mem::offset_of!(MmlLight, range) - 64usize];
+    ["Offset of field: MmlLight::cone"][::core::mem::offset_of!(MmlLight, cone) - 72usize];
+    ["Offset of field: MmlLight::pos"][::core::mem::offset_of!(MmlLight, pos) - 80usize];
+    ["Offset of field: MmlLight::dir"][::core::mem::offset_of!(MmlLight, dir) - 92usize];
+    ["Offset of field: MmlLight::sectors"][::core::mem::offset_of!(MmlLight, sectors) - 104usize];
 };
 impl Default for MmlLight {
     fn default() -> Self {
@@ -4166,6 +5414,7 @@ pub struct MmlExhaust {
     pub add_death: [f32; 3usize],
     pub death_share: f32,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlExhaust"][::core::mem::size_of::<MmlExhaust>() - 348usize];
@@ -4190,6 +5439,32 @@ const _: () = {
         [::core::mem::offset_of!(MmlExhaust, add_death) - 332usize];
     ["Offset of field: MmlExhaust::death_share"]
         [::core::mem::offset_of!(MmlExhaust, death_share) - 344usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlExhaust"][::core::mem::size_of::<MmlExhaust>() - 360usize];
+    ["Alignment of MmlExhaust"][::core::mem::align_of::<MmlExhaust>() - 8usize];
+    ["Offset of field: MmlExhaust::size"][::core::mem::offset_of!(MmlExhaust, size) - 0usize];
+    ["Offset of field: MmlExhaust::car"][::core::mem::offset_of!(MmlExhaust, car) - 8usize];
+    ["Offset of field: MmlExhaust::dt_ms"][::core::mem::offset_of!(MmlExhaust, dt_ms) - 16usize];
+    ["Offset of field: MmlExhaust::type_"][::core::mem::offset_of!(MmlExhaust, type_) - 20usize];
+    ["Offset of field: MmlExhaust::emitting"]
+        [::core::mem::offset_of!(MmlExhaust, emitting) - 24usize];
+    ["Offset of field: MmlExhaust::jet_speed"]
+        [::core::mem::offset_of!(MmlExhaust, jet_speed) - 28usize];
+    ["Offset of field: MmlExhaust::max_speed"]
+        [::core::mem::offset_of!(MmlExhaust, max_speed) - 32usize];
+    ["Offset of field: MmlExhaust::pipes"][::core::mem::offset_of!(MmlExhaust, pipes) - 36usize];
+    ["Offset of field: MmlExhaust::pos"][::core::mem::offset_of!(MmlExhaust, pos) - 40usize];
+    ["Offset of field: MmlExhaust::dir"][::core::mem::offset_of!(MmlExhaust, dir) - 136usize];
+    ["Offset of field: MmlExhaust::carry"][::core::mem::offset_of!(MmlExhaust, carry) - 232usize];
+    ["Offset of field: MmlExhaust::add_birth"]
+        [::core::mem::offset_of!(MmlExhaust, add_birth) - 328usize];
+    ["Offset of field: MmlExhaust::add_death"]
+        [::core::mem::offset_of!(MmlExhaust, add_death) - 340usize];
+    ["Offset of field: MmlExhaust::death_share"]
+        [::core::mem::offset_of!(MmlExhaust, death_share) - 352usize];
 };
 impl Default for MmlExhaust {
     fn default() -> Self {
@@ -4219,6 +5494,7 @@ pub struct MmlParticle {
     pub pos: [f32; 3usize],
     pub moved: [f32; 3usize],
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlParticle"][::core::mem::size_of::<MmlParticle>() - 44usize];
@@ -4230,6 +5506,19 @@ const _: () = {
     ["Offset of field: MmlParticle::dt_ms"][::core::mem::offset_of!(MmlParticle, dt_ms) - 16usize];
     ["Offset of field: MmlParticle::pos"][::core::mem::offset_of!(MmlParticle, pos) - 20usize];
     ["Offset of field: MmlParticle::moved"][::core::mem::offset_of!(MmlParticle, moved) - 32usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlParticle"][::core::mem::size_of::<MmlParticle>() - 56usize];
+    ["Alignment of MmlParticle"][::core::mem::align_of::<MmlParticle>() - 8usize];
+    ["Offset of field: MmlParticle::size"][::core::mem::offset_of!(MmlParticle, size) - 0usize];
+    ["Offset of field: MmlParticle::frame"][::core::mem::offset_of!(MmlParticle, frame) - 8usize];
+    ["Offset of field: MmlParticle::kind"][::core::mem::offset_of!(MmlParticle, kind) - 16usize];
+    ["Offset of field: MmlParticle::first"][::core::mem::offset_of!(MmlParticle, first) - 20usize];
+    ["Offset of field: MmlParticle::dt_ms"][::core::mem::offset_of!(MmlParticle, dt_ms) - 24usize];
+    ["Offset of field: MmlParticle::pos"][::core::mem::offset_of!(MmlParticle, pos) - 28usize];
+    ["Offset of field: MmlParticle::moved"][::core::mem::offset_of!(MmlParticle, moved) - 40usize];
 };
 impl Default for MmlParticle {
     fn default() -> Self {
@@ -4403,6 +5692,7 @@ pub struct MmlVehicleStep {
     pub body: MmlVehicleBody,
     pub kind: ::core::ffi::c_int,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlVehicleStep"][::core::mem::size_of::<MmlVehicleStep>() - 92usize];
@@ -4417,6 +5707,22 @@ const _: () = {
         [::core::mem::offset_of!(MmlVehicleStep, body) - 16usize];
     ["Offset of field: MmlVehicleStep::kind"]
         [::core::mem::offset_of!(MmlVehicleStep, kind) - 88usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlVehicleStep"][::core::mem::size_of::<MmlVehicleStep>() - 104usize];
+    ["Alignment of MmlVehicleStep"][::core::mem::align_of::<MmlVehicleStep>() - 8usize];
+    ["Offset of field: MmlVehicleStep::size"]
+        [::core::mem::offset_of!(MmlVehicleStep, size) - 0usize];
+    ["Offset of field: MmlVehicleStep::car"][::core::mem::offset_of!(MmlVehicleStep, car) - 8usize];
+    ["Offset of field: MmlVehicleStep::dt"][::core::mem::offset_of!(MmlVehicleStep, dt) - 16usize];
+    ["Offset of field: MmlVehicleStep::player"]
+        [::core::mem::offset_of!(MmlVehicleStep, player) - 20usize];
+    ["Offset of field: MmlVehicleStep::body"]
+        [::core::mem::offset_of!(MmlVehicleStep, body) - 24usize];
+    ["Offset of field: MmlVehicleStep::kind"]
+        [::core::mem::offset_of!(MmlVehicleStep, kind) - 96usize];
 };
 impl Default for MmlVehicleStep {
     fn default() -> Self {
@@ -4448,6 +5754,7 @@ pub struct MmlCarInteraction {
     pub source_seat: ::core::ffi::c_int,
     pub alternate: ::core::ffi::c_int,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlCarInteraction"][::core::mem::size_of::<MmlCarInteraction>() - 32usize];
@@ -4468,6 +5775,28 @@ const _: () = {
         [::core::mem::offset_of!(MmlCarInteraction, source_seat) - 24usize];
     ["Offset of field: MmlCarInteraction::alternate"]
         [::core::mem::offset_of!(MmlCarInteraction, alternate) - 28usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlCarInteraction"][::core::mem::size_of::<MmlCarInteraction>() - 48usize];
+    ["Alignment of MmlCarInteraction"][::core::mem::align_of::<MmlCarInteraction>() - 8usize];
+    ["Offset of field: MmlCarInteraction::size"]
+        [::core::mem::offset_of!(MmlCarInteraction, size) - 0usize];
+    ["Offset of field: MmlCarInteraction::phase"]
+        [::core::mem::offset_of!(MmlCarInteraction, phase) - 4usize];
+    ["Offset of field: MmlCarInteraction::flags"]
+        [::core::mem::offset_of!(MmlCarInteraction, flags) - 8usize];
+    ["Offset of field: MmlCarInteraction::human"]
+        [::core::mem::offset_of!(MmlCarInteraction, human) - 16usize];
+    ["Offset of field: MmlCarInteraction::car"]
+        [::core::mem::offset_of!(MmlCarInteraction, car) - 24usize];
+    ["Offset of field: MmlCarInteraction::seat"]
+        [::core::mem::offset_of!(MmlCarInteraction, seat) - 32usize];
+    ["Offset of field: MmlCarInteraction::source_seat"]
+        [::core::mem::offset_of!(MmlCarInteraction, source_seat) - 36usize];
+    ["Offset of field: MmlCarInteraction::alternate"]
+        [::core::mem::offset_of!(MmlCarInteraction, alternate) - 40usize];
 };
 impl Default for MmlCarInteraction {
     fn default() -> Self {
@@ -4510,6 +5839,7 @@ pub struct MmlHumanAnim {
     pub time_ms: ::core::ffi::c_int,
     pub length_ms: ::core::ffi::c_int,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlHumanAnim"][::core::mem::size_of::<MmlHumanAnim>() - 32usize];
@@ -4527,6 +5857,25 @@ const _: () = {
         [::core::mem::offset_of!(MmlHumanAnim, time_ms) - 24usize];
     ["Offset of field: MmlHumanAnim::length_ms"]
         [::core::mem::offset_of!(MmlHumanAnim, length_ms) - 28usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlHumanAnim"][::core::mem::size_of::<MmlHumanAnim>() - 40usize];
+    ["Alignment of MmlHumanAnim"][::core::mem::align_of::<MmlHumanAnim>() - 8usize];
+    ["Offset of field: MmlHumanAnim::size"][::core::mem::offset_of!(MmlHumanAnim, size) - 0usize];
+    ["Offset of field: MmlHumanAnim::playing"]
+        [::core::mem::offset_of!(MmlHumanAnim, playing) - 4usize];
+    ["Offset of field: MmlHumanAnim::asked"][::core::mem::offset_of!(MmlHumanAnim, asked) - 8usize];
+    ["Offset of field: MmlHumanAnim::name"][::core::mem::offset_of!(MmlHumanAnim, name) - 16usize];
+    ["Offset of field: MmlHumanAnim::state"]
+        [::core::mem::offset_of!(MmlHumanAnim, state) - 24usize];
+    ["Offset of field: MmlHumanAnim::lying"]
+        [::core::mem::offset_of!(MmlHumanAnim, lying) - 28usize];
+    ["Offset of field: MmlHumanAnim::time_ms"]
+        [::core::mem::offset_of!(MmlHumanAnim, time_ms) - 32usize];
+    ["Offset of field: MmlHumanAnim::length_ms"]
+        [::core::mem::offset_of!(MmlHumanAnim, length_ms) - 36usize];
 };
 impl Default for MmlHumanAnim {
     fn default() -> Self {
@@ -4549,6 +5898,7 @@ pub struct MmlHudMarker {
     pub scale: f32,
     pub label: *const ::core::ffi::c_char,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of MmlHudMarker"][::core::mem::size_of::<MmlHudMarker>() - 40usize];
@@ -4566,6 +5916,25 @@ const _: () = {
         [::core::mem::offset_of!(MmlHudMarker, scale) - 32usize];
     ["Offset of field: MmlHudMarker::label"]
         [::core::mem::offset_of!(MmlHudMarker, label) - 36usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlHudMarker"][::core::mem::size_of::<MmlHudMarker>() - 48usize];
+    ["Alignment of MmlHudMarker"][::core::mem::align_of::<MmlHudMarker>() - 8usize];
+    ["Offset of field: MmlHudMarker::size"][::core::mem::offset_of!(MmlHudMarker, size) - 0usize];
+    ["Offset of field: MmlHudMarker::pos"][::core::mem::offset_of!(MmlHudMarker, pos) - 4usize];
+    ["Offset of field: MmlHudMarker::frame"]
+        [::core::mem::offset_of!(MmlHudMarker, frame) - 16usize];
+    ["Offset of field: MmlHudMarker::flags"]
+        [::core::mem::offset_of!(MmlHudMarker, flags) - 24usize];
+    ["Offset of field: MmlHudMarker::argb"][::core::mem::offset_of!(MmlHudMarker, argb) - 28usize];
+    ["Offset of field: MmlHudMarker::picture"]
+        [::core::mem::offset_of!(MmlHudMarker, picture) - 32usize];
+    ["Offset of field: MmlHudMarker::scale"]
+        [::core::mem::offset_of!(MmlHudMarker, scale) - 36usize];
+    ["Offset of field: MmlHudMarker::label"]
+        [::core::mem::offset_of!(MmlHudMarker, label) - 40usize];
 };
 impl Default for MmlHudMarker {
     fn default() -> Self {
@@ -4649,6 +6018,321 @@ pub type MmlCommandFn = ::core::option::Option<
         user: *mut ::core::ffi::c_void,
     ) -> ::core::ffi::c_int,
 >;
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MmlLoadingPolicy {
+    pub size: u32,
+    pub mask: u32,
+    pub disabled: u32,
+    pub near_m: f32,
+    pub step_m: f32,
+    pub block_us: u32,
+    pub light_us: u32,
+    pub model_menu_us: u32,
+    pub model_play_us: u32,
+    pub stock_start_us: u32,
+    pub stock_menu_us: u32,
+    pub stock_play_us: u32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlLoadingPolicy"][::core::mem::size_of::<MmlLoadingPolicy>() - 48usize];
+    ["Alignment of MmlLoadingPolicy"][::core::mem::align_of::<MmlLoadingPolicy>() - 4usize];
+    ["Offset of field: MmlLoadingPolicy::size"]
+        [::core::mem::offset_of!(MmlLoadingPolicy, size) - 0usize];
+    ["Offset of field: MmlLoadingPolicy::mask"]
+        [::core::mem::offset_of!(MmlLoadingPolicy, mask) - 4usize];
+    ["Offset of field: MmlLoadingPolicy::disabled"]
+        [::core::mem::offset_of!(MmlLoadingPolicy, disabled) - 8usize];
+    ["Offset of field: MmlLoadingPolicy::near_m"]
+        [::core::mem::offset_of!(MmlLoadingPolicy, near_m) - 12usize];
+    ["Offset of field: MmlLoadingPolicy::step_m"]
+        [::core::mem::offset_of!(MmlLoadingPolicy, step_m) - 16usize];
+    ["Offset of field: MmlLoadingPolicy::block_us"]
+        [::core::mem::offset_of!(MmlLoadingPolicy, block_us) - 20usize];
+    ["Offset of field: MmlLoadingPolicy::light_us"]
+        [::core::mem::offset_of!(MmlLoadingPolicy, light_us) - 24usize];
+    ["Offset of field: MmlLoadingPolicy::model_menu_us"]
+        [::core::mem::offset_of!(MmlLoadingPolicy, model_menu_us) - 28usize];
+    ["Offset of field: MmlLoadingPolicy::model_play_us"]
+        [::core::mem::offset_of!(MmlLoadingPolicy, model_play_us) - 32usize];
+    ["Offset of field: MmlLoadingPolicy::stock_start_us"]
+        [::core::mem::offset_of!(MmlLoadingPolicy, stock_start_us) - 36usize];
+    ["Offset of field: MmlLoadingPolicy::stock_menu_us"]
+        [::core::mem::offset_of!(MmlLoadingPolicy, stock_menu_us) - 40usize];
+    ["Offset of field: MmlLoadingPolicy::stock_play_us"]
+        [::core::mem::offset_of!(MmlLoadingPolicy, stock_play_us) - 44usize];
+};
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MmlLoadingState {
+    pub size: u32,
+    pub supported: u32,
+    pub owned: u32,
+    pub claimed: u32,
+    pub policy: MmlLoadingPolicy,
+    pub active_disabled: u32,
+    pub preparing: u32,
+    pub ram_ready: u32,
+    pub catalog_stage: u32,
+    pub ram_bytes: u64,
+    pub read_bytes: u64,
+    pub ram_files: u32,
+    pub ram_reads: u32,
+    pub reads: u32,
+    pub samples: u32,
+    pub music: u32,
+    pub cities: u32,
+    pub scenes: u32,
+    pub model_count: u32,
+    pub model_ready: u32,
+    pub model_pending: u32,
+    pub textures: u32,
+    pub stock: u32,
+    pub models_used: u32,
+    pub actors_used: u32,
+    pub textures_used: u32,
+    pub allocations_used: u32,
+    pub placements_used: u32,
+    pub templates_used: u32,
+    pub commands_used: u32,
+    pub marks_saved: u32,
+    pub first_tick: u32,
+    pub control_tick: u32,
+    pub frames: u32,
+    pub locked_ticks: u32,
+    pub combined: u32,
+    pub first_ms: f64,
+    pub control_ms: f64,
+    pub controlled_frame_ms: f64,
+    pub blocks_initial: u32,
+    pub blocks_loaded: u32,
+    pub blocks_pending: u32,
+    pub block_batches: u32,
+    pub lights_queued: u32,
+    pub lights_loaded: u32,
+    pub lights_pending: u32,
+    pub lights_retired: u32,
+    pub lights_failed: u32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlLoadingState"][::core::mem::size_of::<MmlLoadingState>() - 264usize];
+    ["Alignment of MmlLoadingState"][::core::mem::align_of::<MmlLoadingState>() - 8usize];
+    ["Offset of field: MmlLoadingState::size"]
+        [::core::mem::offset_of!(MmlLoadingState, size) - 0usize];
+    ["Offset of field: MmlLoadingState::supported"]
+        [::core::mem::offset_of!(MmlLoadingState, supported) - 4usize];
+    ["Offset of field: MmlLoadingState::owned"]
+        [::core::mem::offset_of!(MmlLoadingState, owned) - 8usize];
+    ["Offset of field: MmlLoadingState::claimed"]
+        [::core::mem::offset_of!(MmlLoadingState, claimed) - 12usize];
+    ["Offset of field: MmlLoadingState::policy"]
+        [::core::mem::offset_of!(MmlLoadingState, policy) - 16usize];
+    ["Offset of field: MmlLoadingState::active_disabled"]
+        [::core::mem::offset_of!(MmlLoadingState, active_disabled) - 64usize];
+    ["Offset of field: MmlLoadingState::preparing"]
+        [::core::mem::offset_of!(MmlLoadingState, preparing) - 68usize];
+    ["Offset of field: MmlLoadingState::ram_ready"]
+        [::core::mem::offset_of!(MmlLoadingState, ram_ready) - 72usize];
+    ["Offset of field: MmlLoadingState::catalog_stage"]
+        [::core::mem::offset_of!(MmlLoadingState, catalog_stage) - 76usize];
+    ["Offset of field: MmlLoadingState::ram_bytes"]
+        [::core::mem::offset_of!(MmlLoadingState, ram_bytes) - 80usize];
+    ["Offset of field: MmlLoadingState::read_bytes"]
+        [::core::mem::offset_of!(MmlLoadingState, read_bytes) - 88usize];
+    ["Offset of field: MmlLoadingState::ram_files"]
+        [::core::mem::offset_of!(MmlLoadingState, ram_files) - 96usize];
+    ["Offset of field: MmlLoadingState::ram_reads"]
+        [::core::mem::offset_of!(MmlLoadingState, ram_reads) - 100usize];
+    ["Offset of field: MmlLoadingState::reads"]
+        [::core::mem::offset_of!(MmlLoadingState, reads) - 104usize];
+    ["Offset of field: MmlLoadingState::samples"]
+        [::core::mem::offset_of!(MmlLoadingState, samples) - 108usize];
+    ["Offset of field: MmlLoadingState::music"]
+        [::core::mem::offset_of!(MmlLoadingState, music) - 112usize];
+    ["Offset of field: MmlLoadingState::cities"]
+        [::core::mem::offset_of!(MmlLoadingState, cities) - 116usize];
+    ["Offset of field: MmlLoadingState::scenes"]
+        [::core::mem::offset_of!(MmlLoadingState, scenes) - 120usize];
+    ["Offset of field: MmlLoadingState::model_count"]
+        [::core::mem::offset_of!(MmlLoadingState, model_count) - 124usize];
+    ["Offset of field: MmlLoadingState::model_ready"]
+        [::core::mem::offset_of!(MmlLoadingState, model_ready) - 128usize];
+    ["Offset of field: MmlLoadingState::model_pending"]
+        [::core::mem::offset_of!(MmlLoadingState, model_pending) - 132usize];
+    ["Offset of field: MmlLoadingState::textures"]
+        [::core::mem::offset_of!(MmlLoadingState, textures) - 136usize];
+    ["Offset of field: MmlLoadingState::stock"]
+        [::core::mem::offset_of!(MmlLoadingState, stock) - 140usize];
+    ["Offset of field: MmlLoadingState::models_used"]
+        [::core::mem::offset_of!(MmlLoadingState, models_used) - 144usize];
+    ["Offset of field: MmlLoadingState::actors_used"]
+        [::core::mem::offset_of!(MmlLoadingState, actors_used) - 148usize];
+    ["Offset of field: MmlLoadingState::textures_used"]
+        [::core::mem::offset_of!(MmlLoadingState, textures_used) - 152usize];
+    ["Offset of field: MmlLoadingState::allocations_used"]
+        [::core::mem::offset_of!(MmlLoadingState, allocations_used) - 156usize];
+    ["Offset of field: MmlLoadingState::placements_used"]
+        [::core::mem::offset_of!(MmlLoadingState, placements_used) - 160usize];
+    ["Offset of field: MmlLoadingState::templates_used"]
+        [::core::mem::offset_of!(MmlLoadingState, templates_used) - 164usize];
+    ["Offset of field: MmlLoadingState::commands_used"]
+        [::core::mem::offset_of!(MmlLoadingState, commands_used) - 168usize];
+    ["Offset of field: MmlLoadingState::marks_saved"]
+        [::core::mem::offset_of!(MmlLoadingState, marks_saved) - 172usize];
+    ["Offset of field: MmlLoadingState::first_tick"]
+        [::core::mem::offset_of!(MmlLoadingState, first_tick) - 176usize];
+    ["Offset of field: MmlLoadingState::control_tick"]
+        [::core::mem::offset_of!(MmlLoadingState, control_tick) - 180usize];
+    ["Offset of field: MmlLoadingState::frames"]
+        [::core::mem::offset_of!(MmlLoadingState, frames) - 184usize];
+    ["Offset of field: MmlLoadingState::locked_ticks"]
+        [::core::mem::offset_of!(MmlLoadingState, locked_ticks) - 188usize];
+    ["Offset of field: MmlLoadingState::combined"]
+        [::core::mem::offset_of!(MmlLoadingState, combined) - 192usize];
+    ["Offset of field: MmlLoadingState::first_ms"]
+        [::core::mem::offset_of!(MmlLoadingState, first_ms) - 200usize];
+    ["Offset of field: MmlLoadingState::control_ms"]
+        [::core::mem::offset_of!(MmlLoadingState, control_ms) - 208usize];
+    ["Offset of field: MmlLoadingState::controlled_frame_ms"]
+        [::core::mem::offset_of!(MmlLoadingState, controlled_frame_ms) - 216usize];
+    ["Offset of field: MmlLoadingState::blocks_initial"]
+        [::core::mem::offset_of!(MmlLoadingState, blocks_initial) - 224usize];
+    ["Offset of field: MmlLoadingState::blocks_loaded"]
+        [::core::mem::offset_of!(MmlLoadingState, blocks_loaded) - 228usize];
+    ["Offset of field: MmlLoadingState::blocks_pending"]
+        [::core::mem::offset_of!(MmlLoadingState, blocks_pending) - 232usize];
+    ["Offset of field: MmlLoadingState::block_batches"]
+        [::core::mem::offset_of!(MmlLoadingState, block_batches) - 236usize];
+    ["Offset of field: MmlLoadingState::lights_queued"]
+        [::core::mem::offset_of!(MmlLoadingState, lights_queued) - 240usize];
+    ["Offset of field: MmlLoadingState::lights_loaded"]
+        [::core::mem::offset_of!(MmlLoadingState, lights_loaded) - 244usize];
+    ["Offset of field: MmlLoadingState::lights_pending"]
+        [::core::mem::offset_of!(MmlLoadingState, lights_pending) - 248usize];
+    ["Offset of field: MmlLoadingState::lights_retired"]
+        [::core::mem::offset_of!(MmlLoadingState, lights_retired) - 252usize];
+    ["Offset of field: MmlLoadingState::lights_failed"]
+        [::core::mem::offset_of!(MmlLoadingState, lights_failed) - 256usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct MmlLoadingModel {
+    pub size: u32,
+    pub ready: u32,
+    pub pending: u32,
+    pub path: [::core::ffi::c_char; 512usize],
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlLoadingModel"][::core::mem::size_of::<MmlLoadingModel>() - 524usize];
+    ["Alignment of MmlLoadingModel"][::core::mem::align_of::<MmlLoadingModel>() - 4usize];
+    ["Offset of field: MmlLoadingModel::size"]
+        [::core::mem::offset_of!(MmlLoadingModel, size) - 0usize];
+    ["Offset of field: MmlLoadingModel::ready"]
+        [::core::mem::offset_of!(MmlLoadingModel, ready) - 4usize];
+    ["Offset of field: MmlLoadingModel::pending"]
+        [::core::mem::offset_of!(MmlLoadingModel, pending) - 8usize];
+    ["Offset of field: MmlLoadingModel::path"]
+        [::core::mem::offset_of!(MmlLoadingModel, path) - 12usize];
+};
+impl Default for MmlLoadingModel {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MmlPacingPolicy {
+    pub size: u32,
+    pub loops: u32,
+    pub max_fps: u32,
+    pub reserved: u32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlPacingPolicy"][::core::mem::size_of::<MmlPacingPolicy>() - 16usize];
+    ["Alignment of MmlPacingPolicy"][::core::mem::align_of::<MmlPacingPolicy>() - 4usize];
+    ["Offset of field: MmlPacingPolicy::size"]
+        [::core::mem::offset_of!(MmlPacingPolicy, size) - 0usize];
+    ["Offset of field: MmlPacingPolicy::loops"]
+        [::core::mem::offset_of!(MmlPacingPolicy, loops) - 4usize];
+    ["Offset of field: MmlPacingPolicy::max_fps"]
+        [::core::mem::offset_of!(MmlPacingPolicy, max_fps) - 8usize];
+    ["Offset of field: MmlPacingPolicy::reserved"]
+        [::core::mem::offset_of!(MmlPacingPolicy, reserved) - 12usize];
+};
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MmlPacingState {
+    pub size: u32,
+    pub supported: u32,
+    pub owned: u32,
+    pub generation: u32,
+    pub policy: MmlPacingPolicy,
+    pub loop_: u32,
+    pub active: u32,
+    pub step_ms: u32,
+    pub duration_ns: u32,
+    pub frame_ms: f32,
+    pub fps: f32,
+    pub steps_per_second: f32,
+    pub carry_ms: f32,
+    pub frames: u64,
+    pub sub_ms_frames: u64,
+    pub steps: u64,
+    pub elapsed_ms: u64,
+    pub actor_steps: u64,
+    pub small_rotations: u64,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlPacingState"][::core::mem::size_of::<MmlPacingState>() - 112usize];
+    ["Alignment of MmlPacingState"][::core::mem::align_of::<MmlPacingState>() - 8usize];
+    ["Offset of field: MmlPacingState::size"]
+        [::core::mem::offset_of!(MmlPacingState, size) - 0usize];
+    ["Offset of field: MmlPacingState::supported"]
+        [::core::mem::offset_of!(MmlPacingState, supported) - 4usize];
+    ["Offset of field: MmlPacingState::owned"]
+        [::core::mem::offset_of!(MmlPacingState, owned) - 8usize];
+    ["Offset of field: MmlPacingState::generation"]
+        [::core::mem::offset_of!(MmlPacingState, generation) - 12usize];
+    ["Offset of field: MmlPacingState::policy"]
+        [::core::mem::offset_of!(MmlPacingState, policy) - 16usize];
+    ["Offset of field: MmlPacingState::loop_"]
+        [::core::mem::offset_of!(MmlPacingState, loop_) - 32usize];
+    ["Offset of field: MmlPacingState::active"]
+        [::core::mem::offset_of!(MmlPacingState, active) - 36usize];
+    ["Offset of field: MmlPacingState::step_ms"]
+        [::core::mem::offset_of!(MmlPacingState, step_ms) - 40usize];
+    ["Offset of field: MmlPacingState::duration_ns"]
+        [::core::mem::offset_of!(MmlPacingState, duration_ns) - 44usize];
+    ["Offset of field: MmlPacingState::frame_ms"]
+        [::core::mem::offset_of!(MmlPacingState, frame_ms) - 48usize];
+    ["Offset of field: MmlPacingState::fps"]
+        [::core::mem::offset_of!(MmlPacingState, fps) - 52usize];
+    ["Offset of field: MmlPacingState::steps_per_second"]
+        [::core::mem::offset_of!(MmlPacingState, steps_per_second) - 56usize];
+    ["Offset of field: MmlPacingState::carry_ms"]
+        [::core::mem::offset_of!(MmlPacingState, carry_ms) - 60usize];
+    ["Offset of field: MmlPacingState::frames"]
+        [::core::mem::offset_of!(MmlPacingState, frames) - 64usize];
+    ["Offset of field: MmlPacingState::sub_ms_frames"]
+        [::core::mem::offset_of!(MmlPacingState, sub_ms_frames) - 72usize];
+    ["Offset of field: MmlPacingState::steps"]
+        [::core::mem::offset_of!(MmlPacingState, steps) - 80usize];
+    ["Offset of field: MmlPacingState::elapsed_ms"]
+        [::core::mem::offset_of!(MmlPacingState, elapsed_ms) - 88usize];
+    ["Offset of field: MmlPacingState::actor_steps"]
+        [::core::mem::offset_of!(MmlPacingState, actor_steps) - 96usize];
+    ["Offset of field: MmlPacingState::small_rotations"]
+        [::core::mem::offset_of!(MmlPacingState, small_rotations) - 104usize];
+};
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone)]
 pub struct MmlHost {
@@ -6741,10 +8425,67 @@ pub struct MmlHost {
             out: *mut MmlFfbDevice,
         ) -> ::core::ffi::c_int,
     >,
+    pub car_drive_state: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            car: *mut ::core::ffi::c_void,
+            out: *mut MmlCarDriveState,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub vehicle_wake: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            car: *mut ::core::ffi::c_void,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub player_car:
+        ::core::option::Option<unsafe extern "C" fn(mod_: *mut MmlMod) -> *mut ::core::ffi::c_void>,
+    pub loading_state: ::core::option::Option<
+        unsafe extern "C" fn(mod_: *mut MmlMod, out: *mut MmlLoadingState) -> ::core::ffi::c_int,
+    >,
+    pub loading_policy: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            policy: *const MmlLoadingPolicy,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub loading_read: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            path: *const ::core::ffi::c_char,
+            offset: u32,
+            dst: *mut ::core::ffi::c_void,
+            count: u32,
+            length: *mut u32,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub loading_model: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            index: u32,
+            out: *mut MmlLoadingModel,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub loading_prioritize: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            path: *const ::core::ffi::c_char,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub pacing_state: ::core::option::Option<
+        unsafe extern "C" fn(mod_: *mut MmlMod, out: *mut MmlPacingState) -> ::core::ffi::c_int,
+    >,
+    pub pacing_policy: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            policy: *const MmlPacingPolicy,
+        ) -> ::core::ffi::c_int,
+    >,
 }
+#[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of MmlHost"][::core::mem::size_of::<MmlHost>() - 1284usize];
+    ["Size of MmlHost"][::core::mem::size_of::<MmlHost>() - 1324usize];
     ["Alignment of MmlHost"][::core::mem::align_of::<MmlHost>() - 4usize];
     ["Offset of field: MmlHost::size"][::core::mem::offset_of!(MmlHost, size) - 0usize];
     ["Offset of field: MmlHost::api_version"]
@@ -7325,6 +9066,641 @@ const _: () = {
         [::core::mem::offset_of!(MmlHost, ffb_state) - 1276usize];
     ["Offset of field: MmlHost::ffb_device"]
         [::core::mem::offset_of!(MmlHost, ffb_device) - 1280usize];
+    ["Offset of field: MmlHost::car_drive_state"]
+        [::core::mem::offset_of!(MmlHost, car_drive_state) - 1284usize];
+    ["Offset of field: MmlHost::vehicle_wake"]
+        [::core::mem::offset_of!(MmlHost, vehicle_wake) - 1288usize];
+    ["Offset of field: MmlHost::player_car"]
+        [::core::mem::offset_of!(MmlHost, player_car) - 1292usize];
+    ["Offset of field: MmlHost::loading_state"]
+        [::core::mem::offset_of!(MmlHost, loading_state) - 1296usize];
+    ["Offset of field: MmlHost::loading_policy"]
+        [::core::mem::offset_of!(MmlHost, loading_policy) - 1300usize];
+    ["Offset of field: MmlHost::loading_read"]
+        [::core::mem::offset_of!(MmlHost, loading_read) - 1304usize];
+    ["Offset of field: MmlHost::loading_model"]
+        [::core::mem::offset_of!(MmlHost, loading_model) - 1308usize];
+    ["Offset of field: MmlHost::loading_prioritize"]
+        [::core::mem::offset_of!(MmlHost, loading_prioritize) - 1312usize];
+    ["Offset of field: MmlHost::pacing_state"]
+        [::core::mem::offset_of!(MmlHost, pacing_state) - 1316usize];
+    ["Offset of field: MmlHost::pacing_policy"]
+        [::core::mem::offset_of!(MmlHost, pacing_policy) - 1320usize];
+};
+#[cfg(target_pointer_width = "64")]
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlHost"][::core::mem::size_of::<MmlHost>() - 2640usize];
+    ["Alignment of MmlHost"][::core::mem::align_of::<MmlHost>() - 8usize];
+    ["Offset of field: MmlHost::size"][::core::mem::offset_of!(MmlHost, size) - 0usize];
+    ["Offset of field: MmlHost::api_version"]
+        [::core::mem::offset_of!(MmlHost, api_version) - 4usize];
+    ["Offset of field: MmlHost::game_build"][::core::mem::offset_of!(MmlHost, game_build) - 8usize];
+    ["Offset of field: MmlHost::game_dir"][::core::mem::offset_of!(MmlHost, game_dir) - 16usize];
+    ["Offset of field: MmlHost::mod_id"][::core::mem::offset_of!(MmlHost, mod_id) - 24usize];
+    ["Offset of field: MmlHost::mod_dir"][::core::mem::offset_of!(MmlHost, mod_dir) - 32usize];
+    ["Offset of field: MmlHost::log"][::core::mem::offset_of!(MmlHost, log) - 40usize];
+    ["Offset of field: MmlHost::mem_read"][::core::mem::offset_of!(MmlHost, mem_read) - 48usize];
+    ["Offset of field: MmlHost::mem_write"][::core::mem::offset_of!(MmlHost, mem_write) - 56usize];
+    ["Offset of field: MmlHost::module_base"]
+        [::core::mem::offset_of!(MmlHost, module_base) - 64usize];
+    ["Offset of field: MmlHost::hook"][::core::mem::offset_of!(MmlHost, hook) - 72usize];
+    ["Offset of field: MmlHost::unhook"][::core::mem::offset_of!(MmlHost, unhook) - 80usize];
+    ["Offset of field: MmlHost::subscribe"][::core::mem::offset_of!(MmlHost, subscribe) - 88usize];
+    ["Offset of field: MmlHost::command"][::core::mem::offset_of!(MmlHost, command) - 96usize];
+    ["Offset of field: MmlHost::reply_append"]
+        [::core::mem::offset_of!(MmlHost, reply_append) - 104usize];
+    ["Offset of field: MmlHost::reply_error"]
+        [::core::mem::offset_of!(MmlHost, reply_error) - 112usize];
+    ["Offset of field: MmlHost::state_put"][::core::mem::offset_of!(MmlHost, state_put) - 120usize];
+    ["Offset of field: MmlHost::state_get"][::core::mem::offset_of!(MmlHost, state_get) - 128usize];
+    ["Offset of field: MmlHost::service_publish"]
+        [::core::mem::offset_of!(MmlHost, service_publish) - 136usize];
+    ["Offset of field: MmlHost::service_find"]
+        [::core::mem::offset_of!(MmlHost, service_find) - 144usize];
+    ["Offset of field: MmlHost::post"][::core::mem::offset_of!(MmlHost, post) - 152usize];
+    ["Offset of field: MmlHost::draw_text"][::core::mem::offset_of!(MmlHost, draw_text) - 160usize];
+    ["Offset of field: MmlHost::draw_text_width"]
+        [::core::mem::offset_of!(MmlHost, draw_text_width) - 168usize];
+    ["Offset of field: MmlHost::draw_line"][::core::mem::offset_of!(MmlHost, draw_line) - 176usize];
+    ["Offset of field: MmlHost::draw_rect"][::core::mem::offset_of!(MmlHost, draw_rect) - 184usize];
+    ["Offset of field: MmlHost::key_code"][::core::mem::offset_of!(MmlHost, key_code) - 192usize];
+    ["Offset of field: MmlHost::key_down"][::core::mem::offset_of!(MmlHost, key_down) - 200usize];
+    ["Offset of field: MmlHost::key_pressed"]
+        [::core::mem::offset_of!(MmlHost, key_pressed) - 208usize];
+    ["Offset of field: MmlHost::action_slot"]
+        [::core::mem::offset_of!(MmlHost, action_slot) - 216usize];
+    ["Offset of field: MmlHost::action_held"]
+        [::core::mem::offset_of!(MmlHost, action_held) - 224usize];
+    ["Offset of field: MmlHost::action_pressed"]
+        [::core::mem::offset_of!(MmlHost, action_pressed) - 232usize];
+    ["Offset of field: MmlHost::hotkey"][::core::mem::offset_of!(MmlHost, hotkey) - 240usize];
+    ["Offset of field: MmlHost::mission_name"]
+        [::core::mem::offset_of!(MmlHost, mission_name) - 248usize];
+    ["Offset of field: MmlHost::mission_state"]
+        [::core::mem::offset_of!(MmlHost, mission_state) - 256usize];
+    ["Offset of field: MmlHost::mod_data_dir"]
+        [::core::mem::offset_of!(MmlHost, mod_data_dir) - 264usize];
+    ["Offset of field: MmlHost::config_number"]
+        [::core::mem::offset_of!(MmlHost, config_number) - 272usize];
+    ["Offset of field: MmlHost::config_string"]
+        [::core::mem::offset_of!(MmlHost, config_string) - 280usize];
+    ["Offset of field: MmlHost::config_json"]
+        [::core::mem::offset_of!(MmlHost, config_json) - 288usize];
+    ["Offset of field: MmlHost::config_set"]
+        [::core::mem::offset_of!(MmlHost, config_set) - 296usize];
+    ["Offset of field: MmlHost::menu_item"][::core::mem::offset_of!(MmlHost, menu_item) - 304usize];
+    ["Offset of field: MmlHost::menu_open"][::core::mem::offset_of!(MmlHost, menu_open) - 312usize];
+    ["Offset of field: MmlHost::menu_close"]
+        [::core::mem::offset_of!(MmlHost, menu_close) - 320usize];
+    ["Offset of field: MmlHost::menu_set_text"]
+        [::core::mem::offset_of!(MmlHost, menu_set_text) - 328usize];
+    ["Offset of field: MmlHost::menu_set_value"]
+        [::core::mem::offset_of!(MmlHost, menu_set_value) - 336usize];
+    ["Offset of field: MmlHost::menu_value"]
+        [::core::mem::offset_of!(MmlHost, menu_value) - 344usize];
+    ["Offset of field: MmlHost::menu_set_range"]
+        [::core::mem::offset_of!(MmlHost, menu_set_range) - 352usize];
+    ["Offset of field: MmlHost::menu_text"][::core::mem::offset_of!(MmlHost, menu_text) - 360usize];
+    ["Offset of field: MmlHost::script_run"]
+        [::core::mem::offset_of!(MmlHost, script_run) - 368usize];
+    ["Offset of field: MmlHost::script_stop"]
+        [::core::mem::offset_of!(MmlHost, script_stop) - 376usize];
+    ["Offset of field: MmlHost::script_state"]
+        [::core::mem::offset_of!(MmlHost, script_state) - 384usize];
+    ["Offset of field: MmlHost::actor_spawn"]
+        [::core::mem::offset_of!(MmlHost, actor_spawn) - 392usize];
+    ["Offset of field: MmlHost::actor_remove"]
+        [::core::mem::offset_of!(MmlHost, actor_remove) - 400usize];
+    ["Offset of field: MmlHost::actor_teleport"]
+        [::core::mem::offset_of!(MmlHost, actor_teleport) - 408usize];
+    ["Offset of field: MmlHost::item_id"][::core::mem::offset_of!(MmlHost, item_id) - 416usize];
+    ["Offset of field: MmlHost::give_item"][::core::mem::offset_of!(MmlHost, give_item) - 424usize];
+    ["Offset of field: MmlHost::actor_seat"]
+        [::core::mem::offset_of!(MmlHost, actor_seat) - 432usize];
+    ["Offset of field: MmlHost::file_add"][::core::mem::offset_of!(MmlHost, file_add) - 440usize];
+    ["Offset of field: MmlHost::file_source"]
+        [::core::mem::offset_of!(MmlHost, file_source) - 448usize];
+    ["Offset of field: MmlHost::file_read"][::core::mem::offset_of!(MmlHost, file_read) - 456usize];
+    ["Offset of field: MmlHost::render_device"]
+        [::core::mem::offset_of!(MmlHost, render_device) - 464usize];
+    ["Offset of field: MmlHost::render_camera"]
+        [::core::mem::offset_of!(MmlHost, render_camera) - 472usize];
+    ["Offset of field: MmlHost::gfx_pass"][::core::mem::offset_of!(MmlHost, gfx_pass) - 480usize];
+    ["Offset of field: MmlHost::gfx_pass_remove"]
+        [::core::mem::offset_of!(MmlHost, gfx_pass_remove) - 488usize];
+    ["Offset of field: MmlHost::gfx_ui"][::core::mem::offset_of!(MmlHost, gfx_ui) - 496usize];
+    ["Offset of field: MmlHost::scene_view"]
+        [::core::mem::offset_of!(MmlHost, scene_view) - 504usize];
+    ["Offset of field: MmlHost::scene_view_remove"]
+        [::core::mem::offset_of!(MmlHost, scene_view_remove) - 512usize];
+    ["Offset of field: MmlHost::gfx_pass_views"]
+        [::core::mem::offset_of!(MmlHost, gfx_pass_views) - 520usize];
+    ["Offset of field: MmlHost::geom_hide"][::core::mem::offset_of!(MmlHost, geom_hide) - 528usize];
+    ["Offset of field: MmlHost::geom_show"][::core::mem::offset_of!(MmlHost, geom_show) - 536usize];
+    ["Offset of field: MmlHost::geom_capture"]
+        [::core::mem::offset_of!(MmlHost, geom_capture) - 544usize];
+    ["Offset of field: MmlHost::frame_stats"]
+        [::core::mem::offset_of!(MmlHost, frame_stats) - 552usize];
+    ["Offset of field: MmlHost::humans_list"]
+        [::core::mem::offset_of!(MmlHost, humans_list) - 560usize];
+    ["Offset of field: MmlHost::human_skeleton"]
+        [::core::mem::offset_of!(MmlHost, human_skeleton) - 568usize];
+    ["Offset of field: MmlHost::bone_set"][::core::mem::offset_of!(MmlHost, bone_set) - 576usize];
+    ["Offset of field: MmlHost::human_player"]
+        [::core::mem::offset_of!(MmlHost, human_player) - 584usize];
+    ["Offset of field: MmlHost::camera_override"]
+        [::core::mem::offset_of!(MmlHost, camera_override) - 592usize];
+    ["Offset of field: MmlHost::camera_project"]
+        [::core::mem::offset_of!(MmlHost, camera_project) - 600usize];
+    ["Offset of field: MmlHost::camera_ray"]
+        [::core::mem::offset_of!(MmlHost, camera_ray) - 608usize];
+    ["Offset of field: MmlHost::world_ray"][::core::mem::offset_of!(MmlHost, world_ray) - 616usize];
+    ["Offset of field: MmlHost::world_sweep"]
+        [::core::mem::offset_of!(MmlHost, world_sweep) - 624usize];
+    ["Offset of field: MmlHost::world_near"]
+        [::core::mem::offset_of!(MmlHost, world_near) - 632usize];
+    ["Offset of field: MmlHost::world_shapes"]
+        [::core::mem::offset_of!(MmlHost, world_shapes) - 640usize];
+    ["Offset of field: MmlHost::money"][::core::mem::offset_of!(MmlHost, money) - 648usize];
+    ["Offset of field: MmlHost::money_set"][::core::mem::offset_of!(MmlHost, money_set) - 656usize];
+    ["Offset of field: MmlHost::human_health"]
+        [::core::mem::offset_of!(MmlHost, human_health) - 664usize];
+    ["Offset of field: MmlHost::human_health_set"]
+        [::core::mem::offset_of!(MmlHost, human_health_set) - 672usize];
+    ["Offset of field: MmlHost::human_items"]
+        [::core::mem::offset_of!(MmlHost, human_items) - 680usize];
+    ["Offset of field: MmlHost::item_ammo_set"]
+        [::core::mem::offset_of!(MmlHost, item_ammo_set) - 688usize];
+    ["Offset of field: MmlHost::human_take_item"]
+        [::core::mem::offset_of!(MmlHost, human_take_item) - 696usize];
+    ["Offset of field: MmlHost::scene_lights"]
+        [::core::mem::offset_of!(MmlHost, scene_lights) - 704usize];
+    ["Offset of field: MmlHost::light_set"][::core::mem::offset_of!(MmlHost, light_set) - 712usize];
+    ["Offset of field: MmlHost::scene_sun"][::core::mem::offset_of!(MmlHost, scene_sun) - 720usize];
+    ["Offset of field: MmlHost::car_exhaust"]
+        [::core::mem::offset_of!(MmlHost, car_exhaust) - 728usize];
+    ["Offset of field: MmlHost::exhaust_hook"]
+        [::core::mem::offset_of!(MmlHost, exhaust_hook) - 736usize];
+    ["Offset of field: MmlHost::particle_def"]
+        [::core::mem::offset_of!(MmlHost, particle_def) - 744usize];
+    ["Offset of field: MmlHost::particle_def_set"]
+        [::core::mem::offset_of!(MmlHost, particle_def_set) - 752usize];
+    ["Offset of field: MmlHost::particle_hook"]
+        [::core::mem::offset_of!(MmlHost, particle_hook) - 760usize];
+    ["Offset of field: MmlHost::weather_get"]
+        [::core::mem::offset_of!(MmlHost, weather_get) - 768usize];
+    ["Offset of field: MmlHost::weather_set"]
+        [::core::mem::offset_of!(MmlHost, weather_set) - 776usize];
+    ["Offset of field: MmlHost::weather_reset"]
+        [::core::mem::offset_of!(MmlHost, weather_reset) - 784usize];
+    ["Offset of field: MmlHost::prop_create"]
+        [::core::mem::offset_of!(MmlHost, prop_create) - 792usize];
+    ["Offset of field: MmlHost::prop_place"]
+        [::core::mem::offset_of!(MmlHost, prop_place) - 800usize];
+    ["Offset of field: MmlHost::prop_attach"]
+        [::core::mem::offset_of!(MmlHost, prop_attach) - 808usize];
+    ["Offset of field: MmlHost::prop_show"][::core::mem::offset_of!(MmlHost, prop_show) - 816usize];
+    ["Offset of field: MmlHost::prop_remove"]
+        [::core::mem::offset_of!(MmlHost, prop_remove) - 824usize];
+    ["Offset of field: MmlHost::actor_frame"]
+        [::core::mem::offset_of!(MmlHost, actor_frame) - 832usize];
+    ["Offset of field: MmlHost::frame_world"]
+        [::core::mem::offset_of!(MmlHost, frame_world) - 840usize];
+    ["Offset of field: MmlHost::sound_play"]
+        [::core::mem::offset_of!(MmlHost, sound_play) - 848usize];
+    ["Offset of field: MmlHost::sound_set"][::core::mem::offset_of!(MmlHost, sound_set) - 856usize];
+    ["Offset of field: MmlHost::sound_move"]
+        [::core::mem::offset_of!(MmlHost, sound_move) - 864usize];
+    ["Offset of field: MmlHost::sound_stop"]
+        [::core::mem::offset_of!(MmlHost, sound_stop) - 872usize];
+    ["Offset of field: MmlHost::sound_state"]
+        [::core::mem::offset_of!(MmlHost, sound_state) - 880usize];
+    ["Offset of field: MmlHost::music_play"]
+        [::core::mem::offset_of!(MmlHost, music_play) - 888usize];
+    ["Offset of field: MmlHost::music_set"][::core::mem::offset_of!(MmlHost, music_set) - 896usize];
+    ["Offset of field: MmlHost::music_stop"]
+        [::core::mem::offset_of!(MmlHost, music_stop) - 904usize];
+    ["Offset of field: MmlHost::music_game"]
+        [::core::mem::offset_of!(MmlHost, music_game) - 912usize];
+    ["Offset of field: MmlHost::key_capture"]
+        [::core::mem::offset_of!(MmlHost, key_capture) - 920usize];
+    ["Offset of field: MmlHost::action_capture"]
+        [::core::mem::offset_of!(MmlHost, action_capture) - 928usize];
+    ["Offset of field: MmlHost::player_lock"]
+        [::core::mem::offset_of!(MmlHost, player_lock) - 936usize];
+    ["Offset of field: MmlHost::vehicle_hook"]
+        [::core::mem::offset_of!(MmlHost, vehicle_hook) - 944usize];
+    ["Offset of field: MmlHost::vehicle_body"]
+        [::core::mem::offset_of!(MmlHost, vehicle_body) - 952usize];
+    ["Offset of field: MmlHost::zone_add"][::core::mem::offset_of!(MmlHost, zone_add) - 960usize];
+    ["Offset of field: MmlHost::use_point_add"]
+        [::core::mem::offset_of!(MmlHost, use_point_add) - 968usize];
+    ["Offset of field: MmlHost::timer_add"][::core::mem::offset_of!(MmlHost, timer_add) - 976usize];
+    ["Offset of field: MmlHost::interact_remove"]
+        [::core::mem::offset_of!(MmlHost, interact_remove) - 984usize];
+    ["Offset of field: MmlHost::picture_load"]
+        [::core::mem::offset_of!(MmlHost, picture_load) - 992usize];
+    ["Offset of field: MmlHost::picture_size"]
+        [::core::mem::offset_of!(MmlHost, picture_size) - 1000usize];
+    ["Offset of field: MmlHost::picture_free"]
+        [::core::mem::offset_of!(MmlHost, picture_free) - 1008usize];
+    ["Offset of field: MmlHost::draw_picture"]
+        [::core::mem::offset_of!(MmlHost, draw_picture) - 1016usize];
+    ["Offset of field: MmlHost::hud_console"]
+        [::core::mem::offset_of!(MmlHost, hud_console) - 1024usize];
+    ["Offset of field: MmlHost::hud_help"][::core::mem::offset_of!(MmlHost, hud_help) - 1032usize];
+    ["Offset of field: MmlHost::hud_marker_add"]
+        [::core::mem::offset_of!(MmlHost, hud_marker_add) - 1040usize];
+    ["Offset of field: MmlHost::hud_marker_set"]
+        [::core::mem::offset_of!(MmlHost, hud_marker_set) - 1048usize];
+    ["Offset of field: MmlHost::hud_marker_remove"]
+        [::core::mem::offset_of!(MmlHost, hud_marker_remove) - 1056usize];
+    ["Offset of field: MmlHost::save_put"][::core::mem::offset_of!(MmlHost, save_put) - 1064usize];
+    ["Offset of field: MmlHost::save_get"][::core::mem::offset_of!(MmlHost, save_get) - 1072usize];
+    ["Offset of field: MmlHost::human_anim_play"]
+        [::core::mem::offset_of!(MmlHost, human_anim_play) - 1080usize];
+    ["Offset of field: MmlHost::human_anim_stop"]
+        [::core::mem::offset_of!(MmlHost, human_anim_stop) - 1088usize];
+    ["Offset of field: MmlHost::human_anim_replace"]
+        [::core::mem::offset_of!(MmlHost, human_anim_replace) - 1096usize];
+    ["Offset of field: MmlHost::human_anim_state"]
+        [::core::mem::offset_of!(MmlHost, human_anim_state) - 1104usize];
+    ["Offset of field: MmlHost::human_get_up"]
+        [::core::mem::offset_of!(MmlHost, human_get_up) - 1112usize];
+    ["Offset of field: MmlHost::item_define"]
+        [::core::mem::offset_of!(MmlHost, item_define) - 1120usize];
+    ["Offset of field: MmlHost::item_find"]
+        [::core::mem::offset_of!(MmlHost, item_find) - 1128usize];
+    ["Offset of field: MmlHost::stats_get"]
+        [::core::mem::offset_of!(MmlHost, stats_get) - 1136usize];
+    ["Offset of field: MmlHost::profile_progress"]
+        [::core::mem::offset_of!(MmlHost, profile_progress) - 1144usize];
+    ["Offset of field: MmlHost::profile_saves"]
+        [::core::mem::offset_of!(MmlHost, profile_saves) - 1152usize];
+    ["Offset of field: MmlHost::world_water"]
+        [::core::mem::offset_of!(MmlHost, world_water) - 1160usize];
+    ["Offset of field: MmlHost::zone_watch"]
+        [::core::mem::offset_of!(MmlHost, zone_watch) - 1168usize];
+    ["Offset of field: MmlHost::prop_anim_play"]
+        [::core::mem::offset_of!(MmlHost, prop_anim_play) - 1176usize];
+    ["Offset of field: MmlHost::prop_anim_stop"]
+        [::core::mem::offset_of!(MmlHost, prop_anim_stop) - 1184usize];
+    ["Offset of field: MmlHost::prop_anim_state"]
+        [::core::mem::offset_of!(MmlHost, prop_anim_state) - 1192usize];
+    ["Offset of field: MmlHost::prop_physics"]
+        [::core::mem::offset_of!(MmlHost, prop_physics) - 1200usize];
+    ["Offset of field: MmlHost::prop_push"]
+        [::core::mem::offset_of!(MmlHost, prop_push) - 1208usize];
+    ["Offset of field: MmlHost::prop_body"]
+        [::core::mem::offset_of!(MmlHost, prop_body) - 1216usize];
+    ["Offset of field: MmlHost::game_files"]
+        [::core::mem::offset_of!(MmlHost, game_files) - 1224usize];
+    ["Offset of field: MmlHost::model_file"]
+        [::core::mem::offset_of!(MmlHost, model_file) - 1232usize];
+    ["Offset of field: MmlHost::model_open"]
+        [::core::mem::offset_of!(MmlHost, model_open) - 1240usize];
+    ["Offset of field: MmlHost::model_nodes"]
+        [::core::mem::offset_of!(MmlHost, model_nodes) - 1248usize];
+    ["Offset of field: MmlHost::model_mesh"]
+        [::core::mem::offset_of!(MmlHost, model_mesh) - 1256usize];
+    ["Offset of field: MmlHost::model_materials"]
+        [::core::mem::offset_of!(MmlHost, model_materials) - 1264usize];
+    ["Offset of field: MmlHost::model_close"]
+        [::core::mem::offset_of!(MmlHost, model_close) - 1272usize];
+    ["Offset of field: MmlHost::scene_focus"]
+        [::core::mem::offset_of!(MmlHost, scene_focus) - 1280usize];
+    ["Offset of field: MmlHost::scene_pieces"]
+        [::core::mem::offset_of!(MmlHost, scene_pieces) - 1288usize];
+    ["Offset of field: MmlHost::actor_meshes"]
+        [::core::mem::offset_of!(MmlHost, actor_meshes) - 1296usize];
+    ["Offset of field: MmlHost::shader_add"]
+        [::core::mem::offset_of!(MmlHost, shader_add) - 1304usize];
+    ["Offset of field: MmlHost::shader_remove"]
+        [::core::mem::offset_of!(MmlHost, shader_remove) - 1312usize];
+    ["Offset of field: MmlHost::shader_shadows"]
+        [::core::mem::offset_of!(MmlHost, shader_shadows) - 1320usize];
+    ["Offset of field: MmlHost::game_camera"]
+        [::core::mem::offset_of!(MmlHost, game_camera) - 1328usize];
+    ["Offset of field: MmlHost::game_camera_mode"]
+        [::core::mem::offset_of!(MmlHost, game_camera_mode) - 1336usize];
+    ["Offset of field: MmlHost::game_camera_fov"]
+        [::core::mem::offset_of!(MmlHost, game_camera_fov) - 1344usize];
+    ["Offset of field: MmlHost::vehicle_kinds"]
+        [::core::mem::offset_of!(MmlHost, vehicle_kinds) - 1352usize];
+    ["Offset of field: MmlHost::human_order"]
+        [::core::mem::offset_of!(MmlHost, human_order) - 1360usize];
+    ["Offset of field: MmlHost::human_order_state"]
+        [::core::mem::offset_of!(MmlHost, human_order_state) - 1368usize];
+    ["Offset of field: MmlHost::road_near"]
+        [::core::mem::offset_of!(MmlHost, road_near) - 1376usize];
+    ["Offset of field: MmlHost::channel_open"]
+        [::core::mem::offset_of!(MmlHost, channel_open) - 1384usize];
+    ["Offset of field: MmlHost::channel_write"]
+        [::core::mem::offset_of!(MmlHost, channel_write) - 1392usize];
+    ["Offset of field: MmlHost::channel_read"]
+        [::core::mem::offset_of!(MmlHost, channel_read) - 1400usize];
+    ["Offset of field: MmlHost::gfx_shared_texture"]
+        [::core::mem::offset_of!(MmlHost, gfx_shared_texture) - 1408usize];
+    ["Offset of field: MmlHost::channel_wait"]
+        [::core::mem::offset_of!(MmlHost, channel_wait) - 1416usize];
+    ["Offset of field: MmlHost::human_invulnerable"]
+        [::core::mem::offset_of!(MmlHost, human_invulnerable) - 1424usize];
+    ["Offset of field: MmlHost::hud_game"][::core::mem::offset_of!(MmlHost, hud_game) - 1432usize];
+    ["Offset of field: MmlHost::web_nodes"]
+        [::core::mem::offset_of!(MmlHost, web_nodes) - 1440usize];
+    ["Offset of field: MmlHost::material_name"]
+        [::core::mem::offset_of!(MmlHost, material_name) - 1448usize];
+    ["Offset of field: MmlHost::gfx_state"]
+        [::core::mem::offset_of!(MmlHost, gfx_state) - 1456usize];
+    ["Offset of field: MmlHost::gfx_motion"]
+        [::core::mem::offset_of!(MmlHost, gfx_motion) - 1464usize];
+    ["Offset of field: MmlHost::skin_set"][::core::mem::offset_of!(MmlHost, skin_set) - 1472usize];
+    ["Offset of field: MmlHost::skin_get"][::core::mem::offset_of!(MmlHost, skin_get) - 1480usize];
+    ["Offset of field: MmlHost::skin_gpu"][::core::mem::offset_of!(MmlHost, skin_gpu) - 1488usize];
+    ["Offset of field: MmlHost::shader_constants"]
+        [::core::mem::offset_of!(MmlHost, shader_constants) - 1496usize];
+    ["Offset of field: MmlHost::shader_vertex_data"]
+        [::core::mem::offset_of!(MmlHost, shader_vertex_data) - 1504usize];
+    ["Offset of field: MmlHost::hit_filter"]
+        [::core::mem::offset_of!(MmlHost, hit_filter) - 1512usize];
+    ["Offset of field: MmlHost::human_hit"]
+        [::core::mem::offset_of!(MmlHost, human_hit) - 1520usize];
+    ["Offset of field: MmlHost::pedestrians_list"]
+        [::core::mem::offset_of!(MmlHost, pedestrians_list) - 1528usize];
+    ["Offset of field: MmlHost::bullet_shape"]
+        [::core::mem::offset_of!(MmlHost, bullet_shape) - 1536usize];
+    ["Offset of field: MmlHost::frame_watch"]
+        [::core::mem::offset_of!(MmlHost, frame_watch) - 1544usize];
+    ["Offset of field: MmlHost::draw_world"]
+        [::core::mem::offset_of!(MmlHost, draw_world) - 1552usize];
+    ["Offset of field: MmlHost::scene_ready"]
+        [::core::mem::offset_of!(MmlHost, scene_ready) - 1560usize];
+    ["Offset of field: MmlHost::actor_scale"]
+        [::core::mem::offset_of!(MmlHost, actor_scale) - 1568usize];
+    ["Offset of field: MmlHost::scale_beat"]
+        [::core::mem::offset_of!(MmlHost, scale_beat) - 1576usize];
+    ["Offset of field: MmlHost::gfx_shared_fence"]
+        [::core::mem::offset_of!(MmlHost, gfx_shared_fence) - 1584usize];
+    ["Offset of field: MmlHost::gfx_show"][::core::mem::offset_of!(MmlHost, gfx_show) - 1592usize];
+    ["Offset of field: MmlHost::gfx_jitter"]
+        [::core::mem::offset_of!(MmlHost, gfx_jitter) - 1600usize];
+    ["Offset of field: MmlHost::gfx_upscale"]
+        [::core::mem::offset_of!(MmlHost, gfx_upscale) - 1608usize];
+    ["Offset of field: MmlHost::hook_mid"][::core::mem::offset_of!(MmlHost, hook_mid) - 1616usize];
+    ["Offset of field: MmlHost::code_patch"]
+        [::core::mem::offset_of!(MmlHost, code_patch) - 1624usize];
+    ["Offset of field: MmlHost::gfx_show_stats"]
+        [::core::mem::offset_of!(MmlHost, gfx_show_stats) - 1632usize];
+    ["Offset of field: MmlHost::scene_sun_seen"]
+        [::core::mem::offset_of!(MmlHost, scene_sun_seen) - 1640usize];
+    ["Offset of field: MmlHost::shader_shadows_from"]
+        [::core::mem::offset_of!(MmlHost, shader_shadows_from) - 1648usize];
+    ["Offset of field: MmlHost::shader_shadows_fit"]
+        [::core::mem::offset_of!(MmlHost, shader_shadows_fit) - 1656usize];
+    ["Offset of field: MmlHost::shader_shadows_surface"]
+        [::core::mem::offset_of!(MmlHost, shader_shadows_surface) - 1664usize];
+    ["Offset of field: MmlHost::scene_atmosphere"]
+        [::core::mem::offset_of!(MmlHost, scene_atmosphere) - 1672usize];
+    ["Offset of field: MmlHost::scene_atmosphere_state"]
+        [::core::mem::offset_of!(MmlHost, scene_atmosphere_state) - 1680usize];
+    ["Offset of field: MmlHost::camera_projection_state"]
+        [::core::mem::offset_of!(MmlHost, camera_projection_state) - 1688usize];
+    ["Offset of field: MmlHost::scene_view_features"]
+        [::core::mem::offset_of!(MmlHost, scene_view_features) - 1696usize];
+    ["Offset of field: MmlHost::scene_draw_observe"]
+        [::core::mem::offset_of!(MmlHost, scene_draw_observe) - 1704usize];
+    ["Offset of field: MmlHost::scene_draw_geometry"]
+        [::core::mem::offset_of!(MmlHost, scene_draw_geometry) - 1712usize];
+    ["Offset of field: MmlHost::scene_draw_collect"]
+        [::core::mem::offset_of!(MmlHost, scene_draw_collect) - 1720usize];
+    ["Offset of field: MmlHost::scene_draw_collect_ex"]
+        [::core::mem::offset_of!(MmlHost, scene_draw_collect_ex) - 1728usize];
+    ["Offset of field: MmlHost::scene_draw_billboard"]
+        [::core::mem::offset_of!(MmlHost, scene_draw_billboard) - 1736usize];
+    ["Offset of field: MmlHost::scene_residency"]
+        [::core::mem::offset_of!(MmlHost, scene_residency) - 1744usize];
+    ["Offset of field: MmlHost::scene_residency_state"]
+        [::core::mem::offset_of!(MmlHost, scene_residency_state) - 1752usize];
+    ["Offset of field: MmlHost::scene_residency_camera"]
+        [::core::mem::offset_of!(MmlHost, scene_residency_camera) - 1760usize];
+    ["Offset of field: MmlHost::scene_draw_collect_features"]
+        [::core::mem::offset_of!(MmlHost, scene_draw_collect_features) - 1768usize];
+    ["Offset of field: MmlHost::scene_owned_submit"]
+        [::core::mem::offset_of!(MmlHost, scene_owned_submit) - 1776usize];
+    ["Offset of field: MmlHost::scene_owned_join"]
+        [::core::mem::offset_of!(MmlHost, scene_owned_join) - 1784usize];
+    ["Offset of field: MmlHost::human_get_up_cancel"]
+        [::core::mem::offset_of!(MmlHost, human_get_up_cancel) - 1792usize];
+    ["Offset of field: MmlHost::human_get_up_pose"]
+        [::core::mem::offset_of!(MmlHost, human_get_up_pose) - 1800usize];
+    ["Offset of field: MmlHost::human_vehicle_contact"]
+        [::core::mem::offset_of!(MmlHost, human_vehicle_contact) - 1808usize];
+    ["Offset of field: MmlHost::vehicle_support_hook"]
+        [::core::mem::offset_of!(MmlHost, vehicle_support_hook) - 1816usize];
+    ["Offset of field: MmlHost::actor_meshes_ex"]
+        [::core::mem::offset_of!(MmlHost, actor_meshes_ex) - 1824usize];
+    ["Offset of field: MmlHost::camera_provider"]
+        [::core::mem::offset_of!(MmlHost, camera_provider) - 1832usize];
+    ["Offset of field: MmlHost::camera_action_capture"]
+        [::core::mem::offset_of!(MmlHost, camera_action_capture) - 1840usize];
+    ["Offset of field: MmlHost::car_interaction_hook"]
+        [::core::mem::offset_of!(MmlHost, car_interaction_hook) - 1848usize];
+    ["Offset of field: MmlHost::car_entry_can"]
+        [::core::mem::offset_of!(MmlHost, car_entry_can) - 1856usize];
+    ["Offset of field: MmlHost::car_entry_resume"]
+        [::core::mem::offset_of!(MmlHost, car_entry_resume) - 1864usize];
+    ["Offset of field: MmlHost::car_pull_occupant"]
+        [::core::mem::offset_of!(MmlHost, car_pull_occupant) - 1872usize];
+    ["Offset of field: MmlHost::car_entry_reserved"]
+        [::core::mem::offset_of!(MmlHost, car_entry_reserved) - 1880usize];
+    ["Offset of field: MmlHost::car_entry_cancel"]
+        [::core::mem::offset_of!(MmlHost, car_entry_cancel) - 1888usize];
+    ["Offset of field: MmlHost::transport_occupant_flags"]
+        [::core::mem::offset_of!(MmlHost, transport_occupant_flags) - 1896usize];
+    ["Offset of field: MmlHost::railway_carriage_at"]
+        [::core::mem::offset_of!(MmlHost, railway_carriage_at) - 1904usize];
+    ["Offset of field: MmlHost::railway_carriage_frame"]
+        [::core::mem::offset_of!(MmlHost, railway_carriage_frame) - 1912usize];
+    ["Offset of field: MmlHost::railway_cabin_ray"]
+        [::core::mem::offset_of!(MmlHost, railway_cabin_ray) - 1920usize];
+    ["Offset of field: MmlHost::railway_passenger"]
+        [::core::mem::offset_of!(MmlHost, railway_passenger) - 1928usize];
+    ["Offset of field: MmlHost::railway_set_passenger"]
+        [::core::mem::offset_of!(MmlHost, railway_set_passenger) - 1936usize];
+    ["Offset of field: MmlHost::projectile_trace"]
+        [::core::mem::offset_of!(MmlHost, projectile_trace) - 1944usize];
+    ["Offset of field: MmlHost::dog_ai_filter"]
+        [::core::mem::offset_of!(MmlHost, dog_ai_filter) - 1952usize];
+    ["Offset of field: MmlHost::dog_state"]
+        [::core::mem::offset_of!(MmlHost, dog_state) - 1960usize];
+    ["Offset of field: MmlHost::dog_place"]
+        [::core::mem::offset_of!(MmlHost, dog_place) - 1968usize];
+    ["Offset of field: MmlHost::dog_resume"]
+        [::core::mem::offset_of!(MmlHost, dog_resume) - 1976usize];
+    ["Offset of field: MmlHost::dog_bullet_hit"]
+        [::core::mem::offset_of!(MmlHost, dog_bullet_hit) - 1984usize];
+    ["Offset of field: MmlHost::blood_impact"]
+        [::core::mem::offset_of!(MmlHost, blood_impact) - 1992usize];
+    ["Offset of field: MmlHost::frame_parent"]
+        [::core::mem::offset_of!(MmlHost, frame_parent) - 2000usize];
+    ["Offset of field: MmlHost::frame_local_pose"]
+        [::core::mem::offset_of!(MmlHost, frame_local_pose) - 2008usize];
+    ["Offset of field: MmlHost::frame_local_write"]
+        [::core::mem::offset_of!(MmlHost, frame_local_write) - 2016usize];
+    ["Offset of field: MmlHost::frame_refresh"]
+        [::core::mem::offset_of!(MmlHost, frame_refresh) - 2024usize];
+    ["Offset of field: MmlHost::frame_is_on"]
+        [::core::mem::offset_of!(MmlHost, frame_is_on) - 2032usize];
+    ["Offset of field: MmlHost::frame_set_on"]
+        [::core::mem::offset_of!(MmlHost, frame_set_on) - 2040usize];
+    ["Offset of field: MmlHost::frame_view_on"]
+        [::core::mem::offset_of!(MmlHost, frame_view_on) - 2048usize];
+    ["Offset of field: MmlHost::ped_motion_provider"]
+        [::core::mem::offset_of!(MmlHost, ped_motion_provider) - 2056usize];
+    ["Offset of field: MmlHost::road_car_flags"]
+        [::core::mem::offset_of!(MmlHost, road_car_flags) - 2064usize];
+    ["Offset of field: MmlHost::road_seats"]
+        [::core::mem::offset_of!(MmlHost, road_seats) - 2072usize];
+    ["Offset of field: MmlHost::road_seat_of"]
+        [::core::mem::offset_of!(MmlHost, road_seat_of) - 2080usize];
+    ["Offset of field: MmlHost::road_seat_attach"]
+        [::core::mem::offset_of!(MmlHost, road_seat_attach) - 2088usize];
+    ["Offset of field: MmlHost::road_seat_move"]
+        [::core::mem::offset_of!(MmlHost, road_seat_move) - 2096usize];
+    ["Offset of field: MmlHost::road_seat_detach"]
+        [::core::mem::offset_of!(MmlHost, road_seat_detach) - 2104usize];
+    ["Offset of field: MmlHost::actor_sync_frame_position"]
+        [::core::mem::offset_of!(MmlHost, actor_sync_frame_position) - 2112usize];
+    ["Offset of field: MmlHost::frame_info"]
+        [::core::mem::offset_of!(MmlHost, frame_info) - 2120usize];
+    ["Offset of field: MmlHost::frame_find_child"]
+        [::core::mem::offset_of!(MmlHost, frame_find_child) - 2128usize];
+    ["Offset of field: MmlHost::frame_children"]
+        [::core::mem::offset_of!(MmlHost, frame_children) - 2136usize];
+    ["Offset of field: MmlHost::frame_local_scale"]
+        [::core::mem::offset_of!(MmlHost, frame_local_scale) - 2144usize];
+    ["Offset of field: MmlHost::frame_quat_from_matrix"]
+        [::core::mem::offset_of!(MmlHost, frame_quat_from_matrix) - 2152usize];
+    ["Offset of field: MmlHost::frame_pose_batch"]
+        [::core::mem::offset_of!(MmlHost, frame_pose_batch) - 2160usize];
+    ["Offset of field: MmlHost::actor_state"]
+        [::core::mem::offset_of!(MmlHost, actor_state) - 2168usize];
+    ["Offset of field: MmlHost::actor_world_position"]
+        [::core::mem::offset_of!(MmlHost, actor_world_position) - 2176usize];
+    ["Offset of field: MmlHost::human_motion_state"]
+        [::core::mem::offset_of!(MmlHost, human_motion_state) - 2184usize];
+    ["Offset of field: MmlHost::human_clear_fall_speed"]
+        [::core::mem::offset_of!(MmlHost, human_clear_fall_speed) - 2192usize];
+    ["Offset of field: MmlHost::pedestrian_state"]
+        [::core::mem::offset_of!(MmlHost, pedestrian_state) - 2200usize];
+    ["Offset of field: MmlHost::pedestrian_sync_frame_position"]
+        [::core::mem::offset_of!(MmlHost, pedestrian_sync_frame_position) - 2208usize];
+    ["Offset of field: MmlHost::car_dynamics"]
+        [::core::mem::offset_of!(MmlHost, car_dynamics) - 2216usize];
+    ["Offset of field: MmlHost::car_add_velocity"]
+        [::core::mem::offset_of!(MmlHost, car_add_velocity) - 2224usize];
+    ["Offset of field: MmlHost::car_wheel_index"]
+        [::core::mem::offset_of!(MmlHost, car_wheel_index) - 2232usize];
+    ["Offset of field: MmlHost::actors_list"]
+        [::core::mem::offset_of!(MmlHost, actors_list) - 2240usize];
+    ["Offset of field: MmlHost::frame_world_to_parent"]
+        [::core::mem::offset_of!(MmlHost, frame_world_to_parent) - 2248usize];
+    ["Offset of field: MmlHost::prop_disable_shadow_receivers"]
+        [::core::mem::offset_of!(MmlHost, prop_disable_shadow_receivers) - 2256usize];
+    ["Offset of field: MmlHost::railway_motion_state"]
+        [::core::mem::offset_of!(MmlHost, railway_motion_state) - 2264usize];
+    ["Offset of field: MmlHost::scope_lens_set"]
+        [::core::mem::offset_of!(MmlHost, scope_lens_set) - 2272usize];
+    ["Offset of field: MmlHost::scope_lens_state"]
+        [::core::mem::offset_of!(MmlHost, scope_lens_state) - 2280usize];
+    ["Offset of field: MmlHost::scene_wireframe"]
+        [::core::mem::offset_of!(MmlHost, scene_wireframe) - 2288usize];
+    ["Offset of field: MmlHost::human_kinematic"]
+        [::core::mem::offset_of!(MmlHost, human_kinematic) - 2296usize];
+    ["Offset of field: MmlHost::human_kinematic_move"]
+        [::core::mem::offset_of!(MmlHost, human_kinematic_move) - 2304usize];
+    ["Offset of field: MmlHost::item_ammo_capacity"]
+        [::core::mem::offset_of!(MmlHost, item_ammo_capacity) - 2312usize];
+    ["Offset of field: MmlHost::aim_axis_scale"]
+        [::core::mem::offset_of!(MmlHost, aim_axis_scale) - 2320usize];
+    ["Offset of field: MmlHost::camera_action_send"]
+        [::core::mem::offset_of!(MmlHost, camera_action_send) - 2328usize];
+    ["Offset of field: MmlHost::car_wheel_contact"]
+        [::core::mem::offset_of!(MmlHost, car_wheel_contact) - 2336usize];
+    ["Offset of field: MmlHost::ragdoll_grip_provider"]
+        [::core::mem::offset_of!(MmlHost, ragdoll_grip_provider) - 2344usize];
+    ["Offset of field: MmlHost::ragdoll_grip"]
+        [::core::mem::offset_of!(MmlHost, ragdoll_grip) - 2352usize];
+    ["Offset of field: MmlHost::dropped_items"]
+        [::core::mem::offset_of!(MmlHost, dropped_items) - 2360usize];
+    ["Offset of field: MmlHost::dropped_item_state"]
+        [::core::mem::offset_of!(MmlHost, dropped_item_state) - 2368usize];
+    ["Offset of field: MmlHost::dropped_item_control"]
+        [::core::mem::offset_of!(MmlHost, dropped_item_control) - 2376usize];
+    ["Offset of field: MmlHost::dropped_item_pose"]
+        [::core::mem::offset_of!(MmlHost, dropped_item_pose) - 2384usize];
+    ["Offset of field: MmlHost::dropped_item_grab"]
+        [::core::mem::offset_of!(MmlHost, dropped_item_grab) - 2392usize];
+    ["Offset of field: MmlHost::dropped_item_pickup"]
+        [::core::mem::offset_of!(MmlHost, dropped_item_pickup) - 2400usize];
+    ["Offset of field: MmlHost::frame_meshes"]
+        [::core::mem::offset_of!(MmlHost, frame_meshes) - 2408usize];
+    ["Offset of field: MmlHost::prop_physics_provider"]
+        [::core::mem::offset_of!(MmlHost, prop_physics_provider) - 2416usize];
+    ["Offset of field: MmlHost::prop_physics_pose"]
+        [::core::mem::offset_of!(MmlHost, prop_physics_pose) - 2424usize];
+    ["Offset of field: MmlHost::prop_physics_provider_ex"]
+        [::core::mem::offset_of!(MmlHost, prop_physics_provider_ex) - 2432usize];
+    ["Offset of field: MmlHost::prop_physics_motion"]
+        [::core::mem::offset_of!(MmlHost, prop_physics_motion) - 2440usize];
+    ["Offset of field: MmlHost::human_corpse_collision"]
+        [::core::mem::offset_of!(MmlHost, human_corpse_collision) - 2448usize];
+    ["Offset of field: MmlHost::prop_physics_contact"]
+        [::core::mem::offset_of!(MmlHost, prop_physics_contact) - 2456usize];
+    ["Offset of field: MmlHost::projectile_human_hit"]
+        [::core::mem::offset_of!(MmlHost, projectile_human_hit) - 2464usize];
+    ["Offset of field: MmlHost::prop_spawn_casings"]
+        [::core::mem::offset_of!(MmlHost, prop_spawn_casings) - 2472usize];
+    ["Offset of field: MmlHost::gfx_show_limited"]
+        [::core::mem::offset_of!(MmlHost, gfx_show_limited) - 2480usize];
+    ["Offset of field: MmlHost::scene_texture_prefetch"]
+        [::core::mem::offset_of!(MmlHost, scene_texture_prefetch) - 2488usize];
+    ["Offset of field: MmlHost::scene_texture_prefetch_state"]
+        [::core::mem::offset_of!(MmlHost, scene_texture_prefetch_state) - 2496usize];
+    ["Offset of field: MmlHost::scene_texture_audit"]
+        [::core::mem::offset_of!(MmlHost, scene_texture_audit) - 2504usize];
+    ["Offset of field: MmlHost::scene_texture_audit_read"]
+        [::core::mem::offset_of!(MmlHost, scene_texture_audit_read) - 2512usize];
+    ["Offset of field: MmlHost::scene_texture_audit_features"]
+        [::core::mem::offset_of!(MmlHost, scene_texture_audit_features) - 2520usize];
+    ["Offset of field: MmlHost::vehicle_contact_threshold"]
+        [::core::mem::offset_of!(MmlHost, vehicle_contact_threshold) - 2528usize];
+    ["Offset of field: MmlHost::ffb_mute"][::core::mem::offset_of!(MmlHost, ffb_mute) - 2536usize];
+    ["Offset of field: MmlHost::ffb_state"]
+        [::core::mem::offset_of!(MmlHost, ffb_state) - 2544usize];
+    ["Offset of field: MmlHost::ffb_device"]
+        [::core::mem::offset_of!(MmlHost, ffb_device) - 2552usize];
+    ["Offset of field: MmlHost::car_drive_state"]
+        [::core::mem::offset_of!(MmlHost, car_drive_state) - 2560usize];
+    ["Offset of field: MmlHost::vehicle_wake"]
+        [::core::mem::offset_of!(MmlHost, vehicle_wake) - 2568usize];
+    ["Offset of field: MmlHost::player_car"]
+        [::core::mem::offset_of!(MmlHost, player_car) - 2576usize];
+    ["Offset of field: MmlHost::loading_state"]
+        [::core::mem::offset_of!(MmlHost, loading_state) - 2584usize];
+    ["Offset of field: MmlHost::loading_policy"]
+        [::core::mem::offset_of!(MmlHost, loading_policy) - 2592usize];
+    ["Offset of field: MmlHost::loading_read"]
+        [::core::mem::offset_of!(MmlHost, loading_read) - 2600usize];
+    ["Offset of field: MmlHost::loading_model"]
+        [::core::mem::offset_of!(MmlHost, loading_model) - 2608usize];
+    ["Offset of field: MmlHost::loading_prioritize"]
+        [::core::mem::offset_of!(MmlHost, loading_prioritize) - 2616usize];
+    ["Offset of field: MmlHost::pacing_state"]
+        [::core::mem::offset_of!(MmlHost, pacing_state) - 2624usize];
+    ["Offset of field: MmlHost::pacing_policy"]
+        [::core::mem::offset_of!(MmlHost, pacing_policy) - 2632usize];
 };
 pub type MmlModLoadFn = ::core::option::Option<
     unsafe extern "C" fn(host: *const MmlHost, mod_: *mut MmlMod) -> ::core::ffi::c_int,

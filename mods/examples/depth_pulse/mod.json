@@ -5,7 +5,9 @@
   "type": "native",
   "entry": "depth_pulse.dll",
   "enabled": false,
-  "builds": ["1.2", "1.0"],
+  "builds": ["1.2", "1.0", "mafia-re-x86", "mafia-re-x64"],
+  "requires_sdk": ["gfx_pass", "player_car", "human_player", "actor_world_position", "mission_state", "mission_name", "hotkey", "command", "reply_append", "subscribe", "config_string", "config_number"],
+  "requires_events": ["CONFIG_CHANGED", "RENDER_WORLD"],
   "gfx": true,
   "load_order": 100,
   "depends": []

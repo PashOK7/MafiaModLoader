@@ -1,0 +1,18 @@
+{
+  "id": "load_remover",
+  "name": "LoadRemover",
+  "version": "0.1.0",
+  "type": "native",
+  "entry": "load_remover.dll",
+  "enabled": false,
+  "builds": ["mafia-re-x64"],
+  "requires_sdk": ["loading_policy", "loading_state", "config_number", "command", "reply_append", "subscribe", "log"],
+  "requires_events": ["CONFIG_CHANGED"],
+  "settings": {
+    "title": "LoadRemover",
+    "controls": [
+      {"key": "hide_progress", "label": "Hide loading screen"},
+      {"key": "delay_first_frame", "label": "Use original frame delay"}
+    ]
+  }
+}

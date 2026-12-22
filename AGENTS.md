@@ -1,6 +1,6 @@
 # MafiaModLoader: guide for AI agents
 
-A mod loader for **Mafia: The City of Lost Heaven** (2002; builds 1.2 and 1.0) made for agents first: an MCP server
+A mod loader for **Mafia: The City of Lost Heaven** (2002) made for agents first. Its MCP server
 gives you the live game (its memory, its objects, the loader's log, its crashes), every mod hot-reloads, and the
 game can be started, queried and closed without a human at the keyboard. Read this file, then
 `docs/STATUS.md` (current validation, publication and unresolved defects), `docs/PATCHNOTES_2026-11-15.md`
@@ -10,6 +10,14 @@ missing) and the end of `docs/JOURNAL.md`. Keep the roadmap and the journal curr
 `docs/README.md` maps the complete documentation. Dated journals, incident notes and binary hashes are
 historical evidence; check current status and the actual installed files before treating them as today's state.
 The host/SDK source is shared here; the ragdoll implementation lives in its separate repository.
+
+For native Mafia-RE x64, read [the Hf1 source guide](docs/HF1_QUICKSTART.md) and
+[Win32 compatibility](docs/COMPAT32.md). Verify the exact game before staging.
+Use `tools/hf1.py`, the `ports/` build and the configured `mafia-re-x64` lab.
+The retail ASI instructions below apply to 1.2 and 1.0. Use the x64
+[LoadRemover](mods/examples/load_remover/README.md) and
+[FPS Unlock](mods/examples/fps_unlock/x64.md) examples for native SDK clients.
+A profile or save number in a test receipt belongs to that lab.
 
 **Client setup and complete instructions:** this file exceeds Codex's default 32 KiB instruction limit. Read the
 whole file from disk even if its injected copy ends mid-sentence; the later rules still apply. See
@@ -123,6 +131,15 @@ alone does not configure the `mafia` server in Codex.
   apexes, exit line and control sequence together through the affected linked corners. Compare from
   the same measured entry state, through the exit and over the full route before promoting a winner.
   A loss caused by chasing the old line cannot justify retaining a brake or establish that it saves time.
+- **Reusable mechanisms belong in the shared MafiaModLoader SDK** (owner decision, 2026-12-22).
+  Give any mod a documented, capability-checked interface. Keep hooks, private engine layouts, thread
+  affinity, resource lifetime and safety limits in the host and build adapters. Keep individual policies,
+  presets and presentation choices in independently selectable mods or settings. Preserve working defaults
+  with no consumer. Allow independent consumers to coexist and release requests on unload, reload and fault.
+  Keep the ABI append-only and the C, C++ and Rust interfaces usable. Advertise only working capabilities
+  on each build. Compare performance-sensitive changes on the same workload against the previous build.
+  Keep loading, frame pacing and graphics independently usable. Never require a particular mod to enable
+  another mod's access to a shared mechanism.
 - **Renderer features are SDK services**: put shared mechanisms and owner-scoped lifecycle in the host/SDK,
   artistic presets and settings in small mods. Do not couple host code to an example's id or config. For fog,
   weather and water/atmosphere integration read `docs/ATMOSPHERE_SDK.md` first; extend the shared contract and

@@ -102,16 +102,21 @@ fn inspect_with(file: Option<String>, details: bool) -> Result<(Value, HashSet<S
     let exc: MinidumpException = dump.get_stream().map_err(|e| format!("no exception stream: {e}"))?;
     let rec = &exc.raw.exception_record;
     let code = rec.exception_code;
-    let at = rec.exception_address as u32 as u64;
+    let wide = matches!(sys.cpu.pointer_width(), minidump::system_info::PointerWidth::Bits64);
+    // WOW64 sometimes sign-extends 32-bit exception values. A native
+    // AMD64 process needs all bits of the record and of each return PC.
+    let address = |a: u64| if wide { a } else { a as u32 as u64 };
+    let at = address(rec.exception_address);
     let mut out = json!({
         "file": name,
         "exception": format!("0x{code:08X}"),
         "at": where_(&mods, at),
+        "pointer_bytes": if wide { 8 } else { 4 },
         "thread": exc.get_crashing_thread_id(),
     });
     if code == 0xC0000005 && rec.number_parameters >= 2 {
         let kind = match rec.exception_information[0] { 0 => "read", 1 => "write", 8 => "execute", _ => "?" };
-        let addr = rec.exception_information[1] as u32 as u64;
+        let addr = address(rec.exception_information[1]);
         out["access"] = json!({"kind": kind, "address": format!("0x{addr:08X}"), "where": where_(&mods, addr)});
         if details && let Ok(infos) = dump.get_stream::<MinidumpMemoryInfoList>() {
             if let Some(i) = infos.memory_info_at_address(addr) {
@@ -130,25 +135,32 @@ fn inspect_with(file: Option<String>, details: bool) -> Result<(Value, HashSet<S
     }
     if details && let Some(ctx) = exc.context(&sys, misc.as_ref()) {
         let mut regs = serde_json::Map::new();
-        for r in ["eip", "esp", "ebp", "eax", "ebx", "ecx", "edx", "esi", "edi"] {
+        let registers: &[&str] = if wide {
+            &["rip", "rsp", "rbp", "rax", "rbx", "rcx", "rdx", "rsi", "rdi",
+              "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"]
+        } else {
+            &["eip", "esp", "ebp", "eax", "ebx", "ecx", "edx", "esi", "edi"]
+        };
+        for &r in registers {
             if let Some(v) = ctx.get_register(r) {
                 regs.insert(r.into(), json!(format!("0x{v:08X}")));
             }
         }
         out["registers"] = Value::Object(regs);
         // the crashing thread's stack, scanned for code addresses
-        if let (Some(esp), Ok(mem)) = (ctx.get_register("esp"), dump.get_stream::<MinidumpMemoryList>()) {
-            if let Some(region) = mem.memory_at_address(esp) {
-                let bytes = region.bytes;
-                let start = (esp - region.base_address) as usize;
+        let (sp_name, width) = if wide { ("rsp", 8) } else { ("esp", 4) };
+        if let (Some(sp), Ok(mem)) = (ctx.get_register(sp_name), dump.get_stream::<MinidumpMemoryList>()) {
+            if let Some(region) = mem.memory_at_address(sp) {
+                let start = (sp - region.base_address) as usize;
                 let mut found = vec![];
-                let mut off = start;
-                while off + 4 <= bytes.len() && found.len() < 48 {
-                    let v = u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]) as u64;
+                for (i, slot) in region.bytes.get(start..).unwrap_or_default().chunks_exact(width).enumerate() {
+                    let mut raw = [0; 8];
+                    raw[..width].copy_from_slice(slot);
+                    let v = u64::from_le_bytes(raw);
                     if mods.module_at_address(v).is_some() {
-                        found.push(format!("[esp+{:04X}] {}", off - start, where_(&mods, v)));
+                        found.push(format!("[{sp_name}+{:04X}] {}", i * width, where_(&mods, v)));
+                        if found.len() == 48 { break; }
                     }
-                    off += 4;
                 }
                 out["stack_scan"] = json!(found);
             }
@@ -187,7 +199,7 @@ fn owner(frame: &str, system: &HashSet<String>) -> Owner {
     if frame.contains("(mod ") { return Owner::Mod; }
     let m = frame.split('+').next().unwrap_or("").to_lowercase();
     if system.contains(&m) { return Owner::System; }
-    if m == "mafiamodloader.asi" { return Owner::Ours; }
+    if m == "mafiamodloader.asi" || m == "mmlengine.dll" { return Owner::Ours; }
     if ["game.exe", "ls3df.dll", "rw_data.dll", "ijoy.dll", "binkw32.dll", "mml_harness.exe"].contains(&m.as_str()) { return Owner::Game; }
     let system = ["ntdll.dll", "kernel32.dll", "kernelbase.dll", "user32.dll", "gdi32.dll", "win32u.dll", "msvcrt.dll",
                   "ucrtbase.dll", "dinput8.dll", "dinput.dll", "dsound.dll", "winmm.dll", "dxwrapper.dll", "dbghelp.dll"];
@@ -273,7 +285,7 @@ pub fn triage(file: Option<String>, details: bool) -> Result<Value, String> {
     // the verdict
     let mut v = format!("{} ({code}) at {site}", exception_name(&code));
     if let (Some(k), Some(a)) = (access["kind"].as_str(), access["address"].as_str()) {
-        let near_null = u32::from_str_radix(a.trim_start_matches("0x"), 16).is_ok_and(|x| x < 0x10000);
+        let near_null = u64::from_str_radix(a.trim_start_matches("0x"), 16).is_ok_and(|x| x < 0x10000);
         if details {
             v += &format!(", a {k} of {a}");
         } else {

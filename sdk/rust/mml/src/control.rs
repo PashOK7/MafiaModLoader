@@ -9,6 +9,7 @@ pub use sys::MmlVehicleBody as VehicleBody;
 pub use sys::MmlCarInteraction as CarInteraction;
 pub use sys::MmlRoadSeat as RoadSeat;
 pub use sys::MmlCarDynamics as CarDynamics;
+pub use sys::MmlCarDriveState as CarDriveState;
 pub use sys::MmlWheelContact as WheelContact;
 pub use sys::{MmlVehicleTelemetry as VehicleTelemetry, MmlWheelTelemetry as WheelTelemetry,
               MmlFfbState as FfbState, MmlFfbDevice as FfbDevice};
@@ -111,6 +112,23 @@ impl Host {
     }
     pub fn road_car_flags(&self, car: Actor) -> u32 {
         host_fn!(self, road_car_flags).map_or(0, |f| unsafe { f(self.module, car.as_ptr()) })
+    }
+    /// Current car or the last one shown by the speedometer.
+    pub fn player_car(&self) -> Option<Actor> {
+        let f = host_fn!(self, player_car)?;
+        Actor::from_ptr(unsafe { f(self.module) })
+    }
+
+    /// Snapshot of the native engine, gearbox, steering and fuel.
+    pub fn car_drive_state(&self, car: Actor) -> Option<CarDriveState> {
+        let f = host_fn!(self, car_drive_state)?;
+        let mut state: CarDriveState = unsafe { core::mem::zeroed() };
+        state.size = core::mem::size_of::<CarDriveState>() as u32;
+        (unsafe { f(self.module, car.as_ptr(), &mut state) } != 0).then_some(state)
+    }
+    /// Request a physics step for a resting car without changing its velocity.
+    pub fn vehicle_wake(&self, car: Actor) -> bool {
+        host_fn!(self, vehicle_wake).map_or(false, |f| unsafe { f(self.module, car.as_ptr()) != 0 })
     }
     pub fn car_dynamics(&self, car: Actor) -> Option<CarDynamics> {
         let f = host_fn!(self, car_dynamics)?;

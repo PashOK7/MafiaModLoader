@@ -1,0 +1,99 @@
+"""Offline checks for a source checkout, including the native examples if built."""
+import contextlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import hf1
+
+OUT = ROOT / "build/ports-x64/out/Release"
+LAUNCHER = OUT / "Hf1Launcher.exe"
+
+
+class SourceTests(unittest.TestCase):
+    def setUp(self):
+        (ROOT / "build").mkdir(exist_ok=True)
+        tmp = tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="Hf1 test ")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_verify_requires_every_image_without_writing(self):
+        files = {"Game.exe": b"sample", "Game.dll": b"another"}
+        hashes = {key: hf1.lab.sha(data) for key, data in files.items()}
+        with patch.dict(hf1.lab.HF1, {"images": hashes}):
+            for key, data in files.items():
+                with (self.root / key).open("xb") as file:
+                    file.write(data)
+            self.assertEqual(hf1.verify(self.root), files)
+            dll = self.root / "Game.dll"
+            with self.assertRaisesRegex(ValueError, "unexpected Game.dll"):
+                with patch.dict(hashes, {"Game.dll": "0" * 64}):
+                    hf1.verify(self.root)
+            self.assertEqual(dll.read_bytes(), files["Game.dll"])
+            with patch.dict(hashes, {"Missing.dll": "0" * 64}):
+                with self.assertRaisesRegex(ValueError, "missing .*Missing.dll"):
+                    hf1.verify(self.root)
+            self.assertEqual({f.name: f.read_bytes() for f in self.root.iterdir()}, files)
+
+    def test_bad_arguments(self):
+        for args in (["verify", "--patch", "a"], ["verify", "--game", "b", "--retail", "c"],
+                     ["verify", "--patch", "a", "--game", "b"], ["build", "-j", "0"]):
+            with self.subTest(args=args), patch.object(sys, "argv", ["hf1.py", *args]), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                hf1.main()
+            self.assertEqual(exc.exception.code, 2)
+
+    def test_download_is_checked_and_existing_files_are_preserved(self):
+        target = self.root / "include" / "test.h"
+        data = b"example header"
+
+        def download(url, dest):
+            with dest.open("xb") as output:
+                output.write(data)
+
+        with patch.object(hf1.fetch, "download", side_effect=download) as fetch:
+            with self.assertRaisesRegex(ValueError, "unexpected download"):
+                hf1.pinned("test", target, "f" * 64)
+            self.assertFalse(target.exists())
+            hf1.pinned("test", target, hf1.lab.sha(data))
+            hf1.pinned("test", target, hf1.lab.sha(data))
+            with self.assertRaisesRegex(ValueError, "unexpected local file"):
+                hf1.pinned("test", target, "f" * 64)
+            self.assertEqual(fetch.call_count, 2)
+        self.assertEqual(target.read_bytes(), data)
+
+    @unittest.skipUnless(LAUNCHER.is_file(), "build the x64 launcher first")
+    def test_launcher_rejects_bad_options_and_checks_without_starting(self):
+        for args, code in ((["--profile", "-1"], 2), (["--profile", "4xyz"], 2),
+                           (["--profile", "1000"], 2), (["--check"], 1)):
+            with self.subTest(args=args):
+                result = subprocess.run([LAUNCHER, *args], cwd=self.root, timeout=10)
+                self.assertEqual(result.returncode, code)
+        self.assertFalse(list(self.root.iterdir()))
+
+    @unittest.skipUnless(LAUNCHER.is_file(), "build the x64 examples first")
+    def test_x64_examples(self):
+        for name, service, enabled in (("load_remover", "loading", False), ("fps_unlock", "pacing", True)):
+            with self.subTest(name=name):
+                root = OUT / "mml/mods" / name
+                manifest = json.loads((root / "mod.json").read_bytes())
+                self.assertEqual(manifest["id"], name)
+                self.assertEqual(manifest["builds"], [hf1.lab.X64])
+                self.assertIs(manifest["enabled"], enabled)
+                self.assertIn(service + "_policy", manifest["requires_sdk"])
+                self.assertIn(service + "_state", manifest["requires_sdk"])
+                defaults = json.loads((root / "config.json").read_bytes())
+                self.assertTrue(all(c["key"] in defaults for c in manifest["settings"]["controls"]))
+                exports = hf1.lab.pe((root / manifest["entry"]).read_bytes(), hf1.lab.X64, name)
+                self.assertTrue({b"mml_mod_api", b"mml_mod_load", b"mml_mod_unload"} <= exports)
+
+
+if __name__ == "__main__":
+    unittest.main()

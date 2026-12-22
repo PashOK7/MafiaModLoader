@@ -1,11 +1,16 @@
 {
   "id": "telemetry",
   "name": "Telemetry: a speed and lap-time overlay (the mod kit's complete example)",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "native",
   "entry": "telemetry.dll",
   "enabled": false,
-  "builds": ["1.2", "1.0"],
+  "builds": ["1.2", "1.0", "mafia-re-x86", "mafia-re-x64"],
+  "requires_sdk": ["human_player", "human_motion_state", "actor_state", "player_car", "vehicle_body", "car_drive_state",
+                   "actor_frame", "frame_world", "actor_world_position", "actor_spawn", "actor_remove", "script_run",
+                   "key_down", "hotkey", "action_slot", "action_held", "config_set", "draw_rect", "draw_line", "draw_text",
+                   "menu_value", "menu_item", "menu_open", "menu_set_value", "menu_close"],
+  "requires_events": ["MISSION_OPEN", "MISSION_LOADED", "MISSION_TICK", "GAME_PAUSED", "GAME_RESUMED", "FRAME", "CONFIG_CHANGED"],
   "load_order": 100,
-  "depends": ["core"]
+  "depends": []
 }

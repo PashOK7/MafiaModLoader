@@ -37,8 +37,12 @@
 #include <string>
 #include <vector>
 #include "json.hpp"
+#ifdef MML_ENGINE_PORT
+#include "mml/engine_saves.h"
+#else
 #include "mml/game/game_build.h"
 #include "mml/game/game.h"
+#endif
 
 using json = nlohmann::json;
 
@@ -56,6 +60,9 @@ int g_slotNow = -1, g_profileLoaded = -1;
 unsigned g_saves, g_loads, g_news;
 std::string g_lastFile, g_lastError;
 
+#ifdef MML_ENGINE_PORT
+MmlEngineSaves bindings{};
+#else
 using SaveFn = int(__fastcall *)(void *mgr, void *edx, int quick);
 using LoadFn = int(__fastcall *)(void *mgr, void *edx);
 using NewFn = void(__fastcall *)(void *mgr, void *edx);
@@ -64,9 +71,11 @@ SaveFn oSave;
 LoadFn oLoad;
 NewFn oNew;
 DeleteFn oDelete;
+#endif
 bool g_hooked;
 thread_local unsigned g_loadingDepth;
 
+#ifndef MML_ENGINE_PORT
 template <class F> auto LoadWorld(F &load) -> decltype(load()) {
     ++g_loadingDepth;
     __try { return load(); }
@@ -74,6 +83,7 @@ template <class F> auto LoadWorld(F &load) -> decltype(load()) {
 }
 
 const game::ExeBuild &E() { return game::Exe(); }
+#endif
 
 // restore points
 constexpr int kRestoreSlot = 599;
@@ -83,6 +93,10 @@ template <class F> DWORD Guarded(F &f) {
     __try { f(); return 0; } __except (EXCEPTION_EXECUTE_HANDLER) { return GetExceptionCode(); }
 }
 
+#ifdef MML_ENGINE_PORT
+int ProfileNow() { return g_hooked ? bindings.profile() : -1; }
+int SlotNow() { return g_hooked ? bindings.slot() : -1; }
+#else
 int ManagerInt(int off) {
     int v = -1;
     auto f = [&] { v = game::at<int>(reinterpret_cast<void *>(E().loadSave), off); };
@@ -91,6 +105,7 @@ int ManagerInt(int off) {
 }
 int ProfileNow() { return game::g_exe ? ManagerInt(E().saveProfile) : -1; }
 int SlotNow() { return game::g_exe ? ManagerInt(E().saveSlot) : -1; }
+#endif
 
 std::string SlotFile(int profile, int slot) {
     char b[64];
@@ -192,48 +207,49 @@ void Tell(MmlEventType type, int slot, int profile) {
     Dispatch(ev);
 }
 
-int __fastcall hkSave(void *mgr, void *edx, int quick) {
-    int profile = ProfileNow(), slot = SlotNow();
-    Tell(MML_EVENT_GAME_SAVING, slot, profile);   // (the mods put their state now)
-    int r = oSave(mgr, edx, quick);
+void Saved(int profile, int slot, const std::string &save) {
     std::lock_guard<std::recursive_mutex> g(g_lock);
-    if (profile >= 0 && slot >= 0 && PathExists(GameSaveFile(profile, slot))) {
-        g_lastFile = SlotFile(profile, slot);
+    if (profile >= 0 && slot >= 0 && PathExists(save)) {
+        g_lastFile = save + ".mml";
         if (WriteBlobs(g_lastFile, g_slot)) g_saves++;
         else Log(MML_LOG_WARN, "host", "saves: %s", g_lastError.c_str());
         g_slotNow = slot;
     }
-    return r;
 }
 
 void SetSlot(int slot) {
+#ifdef MML_ENGINE_PORT
+    bindings.select_slot(slot);
+#else
     auto f = [&] { game::at<int>(reinterpret_cast<void *>(E().loadSave), E().saveSlot) = slot; };
     Guarded(f);
+#endif
 }
 
-int __fastcall hkLoad(void *mgr, void *edx) {
-    int profile = ProfileNow(), slot = SlotNow();
+void BeforeLoad(int slot, const std::string &file) {
     {
         std::lock_guard<std::recursive_mutex> g(g_lock);
-        g_lastFile = SlotFile(profile, slot);
+        g_lastFile = file;
         Blobs b;
         ReadBlobs(g_lastFile, &b);   // (none: this save has no mod state)
         g_slot.swap(b);
         g_slotNow = slot;
         g_loads++;
     }
-    SceneResidencySceneChanged(); // same-mission loads need not close/open the native mission
-    AnimsBeforeLoad();
-    DroppedItemsReset();
-    auto load = [&] { return oLoad(mgr, edx); };
-    int r = LoadWorld(load);
+}
+
+void AfterLoad(int profile, int slot) {
     if (g_restoring.active && slot == kRestoreSlot) {
         // a restore point loaded: the game's slot, its next script save and the files as they were
         Restoring done = g_restoring;
         g_restoring.active = false;
         SetSlot(done.prevSlot);
-        auto f = [&] { game::at<uint8_t>(mgr, game::kSaveSuppress) = 0; };
+#ifdef MML_ENGINE_PORT
+        bindings.resume_saving();
+#else
+        auto f = [&] { game::at<uint8_t>(reinterpret_cast<void *>(E().loadSave), game::kSaveSuppress) = 0; };
         Guarded(f);
+#endif
         PathDelete(GameSaveFile(profile, kRestoreSlot));
         PathDelete(SlotFile(profile, kRestoreSlot));
         {
@@ -246,14 +262,9 @@ int __fastcall hkLoad(void *mgr, void *edx) {
     }
     HappenGameLoaded();   // (the money and the items as loaded are no change the player made)
     Tell(MML_EVENT_GAME_LOADED, slot, profile);
-    return r;
 }
 
-void __fastcall hkNew(void *mgr, void *edx) {
-    SceneResidencySceneChanged();
-    AnimsBeforeLoad();
-    auto load = [&] { oNew(mgr, edx); };
-    LoadWorld(load);
+void NewGame() {
     {
         std::lock_guard<std::recursive_mutex> g(g_lock);
         g_slot.clear();
@@ -264,14 +275,7 @@ void __fastcall hkNew(void *mgr, void *edx) {
     Tell(MML_EVENT_GAME_LOADED, -1, ProfileNow());
 }
 
-int __fastcall hkDelete(void *mgr, void *edx, unsigned index) {
-    int profile = -1;
-    auto f = [&] {
-        uint8_t *list = game::at<uint8_t *>(mgr, 4);
-        if (list) profile = *reinterpret_cast<int *>(list + 0x54 * index + 8);
-    };
-    Guarded(f);
-    int r = oDelete(mgr, edx, index);
+void Deleted(int profile) {
     if (profile >= 0) {
         std::lock_guard<std::recursive_mutex> g(g_lock);
         PathDelete(ProfileFile(profile));
@@ -280,8 +284,50 @@ int __fastcall hkDelete(void *mgr, void *edx, unsigned index) {
         for (const FoundFile &fd : ListDir(GameDir() + pat)) PathDelete(GameDir() + "savegame\\" + fd.name);
         g_profiles.erase(profile);
     }
+}
+
+#ifndef MML_ENGINE_PORT
+int __fastcall hkSave(void *mgr, void *edx, int quick) {
+    int profile = ProfileNow(), slot = SlotNow();
+    Tell(MML_EVENT_GAME_SAVING, slot, profile);
+    int r = oSave(mgr, edx, quick);
+    Saved(profile, slot, GameSaveFile(profile, slot));
     return r;
 }
+
+int __fastcall hkLoad(void *mgr, void *edx) {
+    int profile = ProfileNow(), slot = SlotNow();
+    BeforeLoad(slot, SlotFile(profile, slot));
+    SceneResidencySceneChanged(); // same-mission loads need not close/open the native mission
+    AnimsBeforeLoad();
+    DroppedItemsReset();
+    auto load = [&] { return oLoad(mgr, edx); };
+    int r = LoadWorld(load);
+    AfterLoad(profile, slot);
+    return r;
+}
+
+void __fastcall hkNew(void *mgr, void *edx) {
+    SceneResidencySceneChanged();
+    AnimsBeforeLoad();
+    auto load = [&] { oNew(mgr, edx); };
+    LoadWorld(load);
+    NewGame();
+}
+
+int __fastcall hkDelete(void *mgr, void *edx, unsigned index) {
+    int profile = -1;
+    auto f = [&] {
+        uint8_t *list = game::at<uint8_t *>(mgr, 4);
+        if (list) profile = *reinterpret_cast<int *>(list + 0x54 * index + 8);
+    };
+    Guarded(f);
+    int r = oDelete(mgr, edx, index);
+    Deleted(profile);
+    return r;
+}
+
+#endif
 
 std::string Who(MmlMod *mod) { return mod ? ModIdOf(mod) : "bridge"; }
 
@@ -295,9 +341,14 @@ bool RestoreName(const std::string &n) {
 }
 
 DWORD CallSave() {   // SaveGameSave through its hooked entry (hkSave: the mods put their state, the .mml written)
+#ifdef MML_ENGINE_PORT
+    auto save = [] { bindings.write_full(); };
+    return Guarded(save);
+#else
     auto save = reinterpret_cast<SaveFn>(E().saveGameSave);
     __try { save(reinterpret_cast<void *>(E().loadSave), nullptr, 1); return 0; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return GetExceptionCode(); }
+#endif
 }
 
 bool FileSize(const std::string &path, uint64_t *size) {
@@ -309,9 +360,12 @@ bool FileSize(const std::string &path, uint64_t *size) {
 
 // Slot 599 must be free: a save there is not ours (ours never stays) and is never overwritten.
 bool SlotFree(int profile, std::string *err) {
-    if (!PathExists(GameSaveFile(profile, kRestoreSlot))) return true;
-    *err = GameSaveFile(profile, kRestoreSlot) + " holds a save the loader did not make: no restore points while it is there (move it away)";
-    return false;
+    for (const auto &file : {GameSaveFile(profile, kRestoreSlot), SlotFile(profile, kRestoreSlot)}) {
+        if (!PathExists(file)) continue;
+        *err = file + " holds a save the loader did not make: no restore points while it is there (move it away)";
+        return false;
+    }
+    return true;
 }
 
 bool Move(const std::string &from, const std::string &to) {
@@ -334,7 +388,7 @@ json ReadMeta(const std::string &name) {
 json RestoreSave(const json &p, std::string *err) {
     std::string name = p.value("name", "");
     if (!RestoreName(name)) { *err = "name: 1..48 letters, digits, '_', '-' or '.'"; return nullptr; }
-    if (!game::g_exe || !g_hooked) { *err = "not a known build of the game (or its saves are not hooked)"; return nullptr; }
+    if (!g_hooked) { *err = "not a known build of the game (or its saves are not hooked)"; return nullptr; }
     if (g_restoring.active) { *err = "a restore point is being loaded"; return nullptr; }
     std::string mission = MissionName();
     if (MissionState() != MML_MISSION_RUNNING || mission.empty() || mission == "00menu") {
@@ -384,7 +438,7 @@ json RestoreSave(const json &p, std::string *err) {
 json RestoreLoad(const json &p, std::string *err) {
     std::string name = p.value("name", "");
     if (!RestoreName(name)) { *err = "name: 1..48 letters, digits, '_', '-' or '.'"; return nullptr; }
-    if (!game::g_exe || !g_hooked) { *err = "not a known build of the game (or its saves are not hooked)"; return nullptr; }
+    if (!g_hooked) { *err = "not a known build of the game (or its saves are not hooked)"; return nullptr; }
     if (g_restoring.active) { *err = "a restore point is being loaded already: '" + g_restoring.name + "'"; return nullptr; }
     std::string base = RestoreDir() + name;
     json meta = ReadMeta(name);
@@ -392,19 +446,31 @@ json RestoreLoad(const json &p, std::string *err) {
         *err = "no restore point '" + name + "' (restore.list)"; return nullptr;
     }
     if (meta.value("build", "") != GameBuild()) { *err = "the point was made in the game " + meta.value("build", "?") + ", this is " + GameBuild(); return nullptr; }
+#ifdef MML_ENGINE_PORT
+    int state = bindings.load_state(0);
+    bool g = state >= 0;
+#else
     void *g = game::Game();
+#endif
     int profile = ProfileNow();
     if (!g || profile < 0 || MissionName() == std::string("00menu") || MissionState() == MML_MISSION_LOADING) {
         *err = "no game being played to load it into (a mission, not the main menu or a load)"; return nullptr;
     }
+#ifdef MML_ENGINE_PORT
+    if (state != 0) { *err = "the game is leaving or loading already"; return nullptr; }
+#else
     int state = -1;
     auto rs = [&] { state = game::at<int>(g, game::kGameState); };
     if (Guarded(rs) || state != 0) { *err = "the game is leaving or loading already (its state " + std::to_string(state) + ")"; return nullptr; }
+#endif
     if (!SlotFree(profile, err)) return nullptr;
     std::string sav = GameSaveFile(profile, kRestoreSlot), mml = SlotFile(profile, kRestoreSlot);
     if (!PathCopy(base + ".sav", sav, true)) { *err = "cannot copy the point into " + sav; return nullptr; }
-    PathDelete(mml);
-    if (PathExists(base + ".mml")) PathCopy(base + ".mml", mml, false);
+    if ((meta.value("mods_state", false) || PathExists(base + ".mml")) && !PathCopy(base + ".mml", mml, true)) {
+        PathDelete(sav);
+        *err = "cannot restore the mod state from " + base + ".mml";
+        return nullptr;
+    }
     g_restoring.active = true;
     g_restoring.name = name;
     g_restoring.mission = meta.value("mission", "");
@@ -415,8 +481,12 @@ json RestoreLoad(const json &p, std::string *err) {
     }
     g_restoring.started = GetTickCount();
     SetSlot(kRestoreSlot);
+#ifdef MML_ENGINE_PORT
+    if (bindings.load_state(1) != 0) {
+#else
     auto ws = [&] { game::at<int>(g, game::kGameState) = game::kGameStateLoad; };
     if (Guarded(ws)) {
+#endif
         g_restoring.active = false;
         SetSlot(g_restoring.prevSlot);
         PathDelete(sav);
@@ -445,6 +515,22 @@ bool SavesLoading() { return g_loadingDepth != 0; }
 
 int SaveProfileNumber() { return ProfileNow(); }
 
+int ProfileSaves(int *slots, int max) {
+    int profile = SaveProfileNumber();
+    if (profile < 0) return 0;
+    int n = 0;
+    for (int s = 0; s < 600; s++) {
+        char name[64];
+        snprintf(name, sizeof name, "savegame\\mafia%03d.%03d", profile, s);
+        if (!PathExists(GameDir() + name)) continue;
+        if (slots && n < max) slots[n] = s;
+        n++;
+    }
+    return n;
+}
+
+
+#ifndef MML_ENGINE_PORT
 void SavesInit() {
     if (!game::g_exe || !E().saveGameSave || !E().saveGameLoad || !E().saveGameNew || !E().profileDelete || !E().loadSave) return;
     std::string err;
@@ -454,6 +540,64 @@ void SavesInit() {
                HookAdd(nullptr, E().profileDelete, reinterpret_cast<void *>(&hkDelete), reinterpret_cast<void **>(&oDelete), &err);
     if (!g_hooked) HWARN("saves: the game's saves are not hooked (no mod state in them): %s", err.c_str());
 }
+
+#else
+bool EngineSavesBind(const MmlEngineSaves *s) {
+    if (g_hooked || !s || (s->size != offsetof(MmlEngineSaves, progress) && s->size < sizeof *s) ||
+        !s->profile || !s->slot || !s->select_slot ||
+        !s->write_full || !s->load_state || !s->resume_saving) return false;
+    std::memcpy(&bindings, s, std::min<size_t>(s->size, sizeof bindings));
+    g_hooked = true;
+    return true;
+}
+
+bool EngineSavesReady() { return g_hooked; }
+bool EngineProgressReady() { return g_hooked && bindings.progress; }
+bool EngineReadProgress(MmlEngineProgress *out) {
+    return EngineProgressReady() && out && bindings.progress(out);
+}
+
+bool EngineSaveEvent(int op, int profile, int slot, const char *alternate) {
+    if (!g_hooked) return false;
+    std::string path;
+    if (alternate) {
+        const std::string file = alternate;
+        if (file.empty() || file.size() > 80 || file.starts_with('.') || file.find("..") != std::string::npos ||
+            file.find_first_of("\\/:*?\"<>|") != std::string::npos || !file.ends_with(".sav")) return false;
+        path = GameDir() + "savegame\\" + file;
+    }
+    switch (op) {
+    case MML_SAVE_WRITING:
+        Tell(MML_EVENT_GAME_SAVING, slot, profile);
+        return true;
+    case MML_SAVE_WRITTEN:
+        Saved(profile, slot, alternate ? path : GameSaveFile(profile, slot));
+        return true;
+    case MML_SAVE_READING:
+        BeforeLoad(slot, alternate ? path + ".mml" : SlotFile(profile, slot));
+        ++g_loadingDepth;
+        return true;
+    case MML_SAVE_READ:
+        if (!g_loadingDepth) return false;
+        --g_loadingDepth;
+        AfterLoad(profile, slot);
+        return true;
+    case MML_SAVE_STARTING:
+        ++g_loadingDepth;
+        return true;
+    case MML_SAVE_STARTED:
+        if (!g_loadingDepth) return false;
+        --g_loadingDepth;
+        NewGame();
+        return true;
+    case MML_SAVE_DELETED:
+        Deleted(profile);
+        return true;
+    default:
+        return false;
+    }
+}
+#endif
 
 int SavePut(MmlMod *mod, int scope, const char *key, const void *data, size_t n, std::string *err) {
     return SavePutAs(Who(mod), scope, key, data, n, err);
@@ -492,6 +636,9 @@ size_t SaveGetAs(const std::string &who, int scope, const char *key, void *data,
 }
 
 bool SavesMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok) {
+#ifdef MML_ENGINE_PORT
+    if (!g_hooked) return false;
+#endif
     if (method.compare(0, 8, "restore.") == 0) {
         if (method != "restore.save" && method != "restore.load" && method != "restore.list" && method != "restore.delete") return false;
         *ok = false;

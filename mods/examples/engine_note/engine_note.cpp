@@ -11,13 +11,10 @@
 #include <cstring>
 #include <string>
 #include "mml/mml.h"
-#include "mml/game/game_build.h"
-#include "mml/game/game.h"
 
 namespace {
 const MmlHost *H;
 MmlMod *M;
-bool g_game;             // a build of the game whose addresses are known (mml/game/game_build.h)
 bool g_on = true;
 int g_voice;             // the sound's id (0: none)
 void *g_car;             // the car it rides on
@@ -47,19 +44,25 @@ void ReadSettings() {
 
 // Every tick of the mission: the voice follows the car's engine.
 void OnTick(const MmlEvent *, void *) {
-    if (!g_game || !g_on) return;
-    void *carActor = game::PlayerCar();
-    if (carActor != g_car) Silence();                    // (out of the car, or another car)
-    if (!carActor) return;
-    game::Car car(carActor);
+    if (!g_on) return;
+    MmlHumanMotionState motion{};
+    motion.size = sizeof motion;
+    MmlCarDriveState car{};
+    car.size = sizeof car;
+    void *player = H->human_player(M);
+    void *carActor = player && H->human_motion_state(M, player, 0, &motion) ? motion.vehicle : nullptr;
+    if (carActor != g_car) Silence();
+    if (!carActor || !H->car_drive_state(M, carActor, &car)) { Silence(); return; }
     if (!g_voice) {
-        g_voice = H->sound_play(M, g_sound.c_str(), car.Frame(), nullptr, 0, g_idle, 4, 60, MML_SOUND_LOOP);
+        void *frame = H->actor_frame(M, carActor);
+        if (!frame) return;
+        g_voice = H->sound_play(M, g_sound.c_str(), frame, nullptr, 0, g_idle, 4, 60, MML_SOUND_LOOP);
         g_car = carActor;
         if (!g_voice) { g_on = false; return; }           // (the log says why; F9 tries again)
     }
-    float top = car.v<float>(game::Exe().vehRpsMax) * 60.0f;
-    float share = top > 1 ? std::fmin(std::fmax(car.Rpm() / top, 0.0f), 1.0f) : 0.0f;
-    H->sound_set(M, g_voice, car.EngineOn() ? g_volume : 0.0f, g_idle + (g_top - g_idle) * share);
+    float top = car.rpm_max;
+    float share = top > 1 ? std::fmin(std::fmax(car.rpm / top, 0.0f), 1.0f) : 0.0f;
+    H->sound_set(M, g_voice, car.engine_on ? g_volume : 0.0f, g_idle + (g_top - g_idle) * share);
 }
 
 void OnEvent(const MmlEvent *ev, void *) {
@@ -104,8 +107,9 @@ MML_EXPORT uint32_t mml_mod_api(void) { return MML_API_VERSION; }
 MML_EXPORT int mml_mod_load(const MmlHost *host, MmlMod *mod) {
     H = host;
     M = mod;
-    if (!MML_HAS(host, music_game)) return 1;                          // a loader without sound
-    g_game = game::Detect(host->module_base("LS3DF.dll"));
+    if (!MML_HAS(host, car_drive_state) || !MML_HAS(host, human_motion_state) ||
+        !MML_HAS(host, human_player) || !MML_HAS(host, actor_frame) ||
+        !MML_HAS(host, music_game) || !MML_HAS(host, sound_play)) return 1;
     ReadSettings();
     host->subscribe(mod, MML_EVENT_MISSION_TICK, OnTick, nullptr);
     host->subscribe(mod, MML_EVENT_CONFIG_CHANGED, OnEvent, nullptr);

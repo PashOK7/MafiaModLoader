@@ -1,23 +1,49 @@
 #include "host.h"
+#ifdef MML_ENGINE_PORT
+#include "../ports/scene.h"
+#include "../ports/services.h"
+#include "../ports/transport.h"
+#include <algorithm>
+#else
 #include "mml/game/game.h"
+#endif
 #include <cmath>
 #include <cstring>
 
 namespace host {
 namespace {
 
+constexpr int kRailDying = 17, kRailPassengerDead = 18, kRailDriverDead = 20, kRailSuspended = 22;
+#ifdef MML_ENGINE_PORT
+thread_local MmlEngineShot *g_shot;
+#else
+thread_local MmlTransportShot *g_shot;
+#endif
+uint32_t g_shotSequence;
+
+void Notify(MmlEventType type, MmlTransportOccupant occupant) {
+    if (type == MML_EVENT_TRANSPORT_OCCUPANT_KILL && g_shot && g_shot->carrier == occupant.carrier) {
+        g_shot->occupant_model = occupant.model;
+        occupant.shot_id = g_shot->id;
+    }
+    if (!Subscribed(type)) return;
+    MmlEvent event{};
+    event.size = sizeof event;
+    event.type = type;
+    event.transport_occupant = &occupant;
+    Dispatch(event);
+}
+
+#ifndef MML_ENGINE_PORT
 constexpr int kTrafficActive = 0, kTrafficCar = 12, kTrafficDriver = 28, kTrafficPassenger = 32;
 constexpr int kRailRoster = 0x254, kRailDriver = 0x2B0;
 constexpr int kRailState = 0, kRailModel = 4, kRailCarriage = 0x18, kRailSavedState = 0x44;
-constexpr int kRailDying = 17, kRailPassengerDead = 18, kRailDriverDead = 20, kRailSuspended = 22;
 constexpr int kRailGrid = 0xFC, kRailGridStride = 16, kRailSpeed = 0xD4;
 constexpr int kRailTargetSpeed = 0xD0, kRailPhase = 0xDC;
 constexpr int kHumanPendingVehicle = 0x9C, kHumanCarriage = 0x584;
 bool g_killHooks, g_cloneHook, g_shotHooks;
 using HitFn = int(__fastcall *)(void *, void *, int, MmlVec3 *, MmlVec3 *, MmlVec3 *, float, void *, int, void *);
 HitFn oCarHit, oRailHit;
-thread_local MmlTransportShot *g_shot;
-uint32_t g_shotSequence;
 
 template <class Visit>
 void *FindInRoster(uintptr_t address, Visit visit) {
@@ -66,19 +92,6 @@ MmlTransportOccupant TrafficOccupant(void *car, void *model) {
             car, model, record, nullptr, 0};
 }
 
-void Notify(MmlEventType type, MmlTransportOccupant occupant) {
-    if (type == MML_EVENT_TRANSPORT_OCCUPANT_KILL && g_shot && g_shot->carrier == occupant.carrier) {
-        g_shot->occupant_model = occupant.model;
-        occupant.shot_id = g_shot->id;
-    }
-    if (!Subscribed(type)) return;
-    MmlEvent event{};
-    event.size = sizeof event;
-    event.type = type;
-    event.transport_occupant = &occupant;
-    Dispatch(event);
-}
-
 void TrafficKill(MmlMidContext *ctx, void *) {
     if (!ctx->ecx || !ctx->edx || (!g_shot && !Subscribed(MML_EVENT_TRANSPORT_OCCUPANT_KILL))) return;
     const auto occupant = TrafficOccupant(reinterpret_cast<void *>(ctx->ecx), reinterpret_cast<void *>(ctx->edx));
@@ -124,6 +137,44 @@ uint32_t CurrentFlags(const MmlTransportOccupant &o) {
     return RailFlags(o.carrier, record, game::at<int>(record, kRailState));
 }
 
+#endif
+#ifdef MML_ENGINE_PORT
+const MmlEngineRailway &Rail() { return *engine::world.railway; }
+bool RailwayBound() { return EngineRailwayReady() && engine::ready(); }
+bool IsRailway(void *a) { return a && engine::known(a, false) && engine::world.type(a) == MML_ACTOR_RAILWAY; }
+bool IsHuman(void *a) { return a && engine::known(a, true); }
+void *RailFrame(void *a) { return engine::world.frame(a); }
+void *GridCollision() { return engine::world.collision->self; }
+int Nearest(void *rail, const MmlVec3 *point) { return Rail().nearest(rail, &point->x); }
+bool GridRay(void *c, void *g, const MmlVec3 *p, const MmlVec3 &d, MmlVec3 &hit, MmlVec3 &n) {
+    return Rail().ray(c, g, &p->x, &d.x, &hit.x, &n.x, 2) != nullptr;
+}
+void PlatformTransition(void *h, bool enter) { Rail().platform(h, enter); }
+void RefreshRider(void *f) { engine::refreshFrame(f, true); }
+#else
+struct RailLayout {
+    unsigned count, frames, speed, target, phase, grids, stride, current, pending, carriage;
+};
+constexpr RailLayout Rail() {
+    return {game::kRailwayVagonCount, game::kRailwayVagons, kRailSpeed, kRailTargetSpeed, kRailPhase,
+            kRailGrid, kRailGridStride, game::kHumanVehicle, kHumanPendingVehicle, kHumanCarriage};
+}
+bool RailwayBound() { return game::g_exe != nullptr; }
+void *RailFrame(void *a) { return game::at<void *>(a, game::kActorFrame); }
+void *GridCollision() { return game::Collision(); }
+int Nearest(void *rail, const MmlVec3 *point) {
+    using FindFn = int(__thiscall *)(void *, const MmlVec3 *);
+    return reinterpret_cast<FindFn>(game::Exe().tramCarOf)(rail, point);
+}
+bool GridRay(void *c, void *g, const MmlVec3 *p, const MmlVec3 &d, MmlVec3 &hit, MmlVec3 &n) {
+    using Ray = void *(__thiscall *)(void *, void *, const MmlVec3 *, const MmlVec3 *, MmlVec3 *, MmlVec3 *, int);
+    return reinterpret_cast<Ray>(game::Exe().testLineInVehicle)(c, g, p, &d, &hit, &n, 2) != nullptr;
+}
+void PlatformTransition(void *h, bool enter) {
+    using Platform = void(__thiscall *)(void *, bool);
+    reinterpret_cast<Platform>(game::Exe().humanPlatform)(h, enter);
+}
+void RefreshRider(void *f) { FrameRefresh(f, true); }
 bool IsRailway(void *railway) {
     return railway && game::at<int>(railway, game::kActorType) == MML_ACTOR_RAILWAY;
 }
@@ -133,14 +184,18 @@ bool IsHuman(void *human) {
     const int kind = game::at<int>(human, game::kActorType);
     return kind == MML_ACTOR_PLAYER || kind == MML_ACTOR_HUMAN;
 }
+#endif
+template<class T> T &RailField(void *obj, unsigned offset) {
+    return *reinterpret_cast<T *>(static_cast<uint8_t *>(obj) + offset);
+}
 
 bool HasCarriage(void *railway, int carriage) {
-    return carriage >= 0 && IsRailway(railway) && carriage <= game::at<int>(railway, game::kRailwayVagonCount);
+    return carriage >= 0 && IsRailway(railway) && carriage <= RailField<int>(railway, Rail().count);
 }
 
 void *CarriageFrame(void *railway, int carriage) {
-    if (!carriage) return game::at<void *>(railway, game::kActorFrame);
-    const auto *frames = game::at<void **>(railway, game::kRailwayVagons);
+    if (!carriage) return RailFrame(railway);
+    const auto *frames = RailField<void **>(railway, Rail().frames);
     return frames ? frames[carriage - 1] : nullptr;
 }
 
@@ -148,6 +203,7 @@ bool Finite(const MmlVec3 &v) {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
 
+#ifndef MML_ENGINE_PORT
 int TransportHit(HitFn original, uint32_t kind, void *carrier, void *edx, int type, MmlVec3 *dir,
                  MmlVec3 *from, MmlVec3 *pos, float damage, void *attacker, int flags, void *frame) {
     auto *previous = g_shot;
@@ -252,54 +308,183 @@ void TransportObserveHumanHit() {
     if (g_shotHooks && g_shot) g_shot->human_hit = 1;
 }
 
+bool TrafficDriverAvailable(void *car) {
+    // The traffic manager uses a model instead of a human seat owner.
+    // If there are two models Corovacka would pick the passenger first.
+    return game::g_exe && car && FindInRoster(game::Exe().trafficElements, [car](void *record) {
+        return TrafficRecord(record, car) && !game::at<void *>(record, kTrafficPassenger) &&
+               FrameIsOn(game::at<void *>(record, kTrafficDriver)) == 1;
+    });
+}
 bool TrafficHasCar(void *car) {
     return game::g_exe && car && FindInRoster(game::Exe().trafficElements, [car](void *record) { return TrafficRecord(record, car); });
 }
+#else
+MmlEngineTransport transport{};
+
+MmlTransportOccupant TrafficOccupant(void *car, void *model) {
+    if (!car || !model) return {};
+    void *const *data = nullptr;
+    auto n = engine::world.objects(MML_ENGINE_TRAFFIC, &data);
+    if (!data || n > 65536) return {};
+    for (unsigned i = 0; i < n; ++i) {
+        auto *r = data[i];
+        if (!r || engine::world.traffic_car(r) != car) continue;
+        const bool driver = RailField<void *>(r, transport.driver_model) == model;
+        if (!driver && RailField<void *>(r, transport.passenger_model) != model) continue;
+        uint32_t flags = MML_TRANSPORT_OCCUPANT_PRESENT;
+        if (driver) {
+            flags |= MML_TRANSPORT_OCCUPANT_DRIVER;
+            if (RailField<unsigned char>(car, transport.killed)) flags |= MML_TRANSPORT_OCCUPANT_DEAD;
+        }
+        return {sizeof(MmlTransportOccupant), MML_TRANSPORT_ROAD, flags, car, model, r, nullptr, 0};
+    }
+    return {};
+}
+MmlTransportOccupant RailOccupant(void *car, void *record) {
+    if (!record || !IsRailway(car)) return {};
+    const bool driver = record == static_cast<unsigned char *>(car) + transport.rail_driver;
+    if (!driver) {
+        void *const *persons = nullptr;
+        auto n = transport.roster(car, &persons);
+        if (!persons || n > 65536 || std::find(persons, persons + n, record) == persons + n) return {};
+    }
+    void *model = RailField<void *>(record, transport.model);
+    if (!model) return {};
+    int state = RailField<int>(record, 0);
+    if (state == kRailSuspended) state = RailField<int>(record, transport.saved_state);
+    uint32_t flags = MML_TRANSPORT_OCCUPANT_PRESENT;
+    if (driver) flags |= MML_TRANSPORT_OCCUPANT_DRIVER;
+    if (state == kRailDying) flags |= MML_TRANSPORT_OCCUPANT_DYING;
+    if (state == kRailPassengerDead || (state == kRailDriverDead && driver)) flags |= MML_TRANSPORT_OCCUPANT_DEAD;
+    return {sizeof(MmlTransportOccupant), MML_TRANSPORT_RAIL, flags, car, model, record, nullptr,
+            RailField<int>(record, transport.wagon)};
+}
+
+} // namespace
+
+bool EngineTransportBind(const MmlEngineTransport *api) {
+    if (!api || api->size < sizeof *api || !api->driver_model || !api->passenger_model || !api->killed ||
+        !api->rail_driver || !api->model || !api->wagon || !api->saved_state || !api->roster) return false;
+    transport = *api;
+    return true;
+}
+bool TrafficDriverAvailable(void *car) {
+    if (!car || !EngineTransportReady()) return false;
+    void *const *data = nullptr;
+    auto n = engine::world.objects(MML_ENGINE_TRAFFIC, &data);
+    if (!data || n > 65536) return false;
+    for (unsigned i = 0; i < n; ++i) {
+        auto *r = data[i];
+        if (r && engine::world.traffic_car(r) == car)
+            return !RailField<void *>(r, transport.passenger_model) &&
+                   FrameIsOn(RailField<void *>(r, transport.driver_model)) == 1;
+    }
+    return false;
+}
+bool EngineTransportReady() {
+    return transport.size && engine::world.objects && engine::world.traffic_car &&
+           EngineRailwayReady() && engine::combatReady();
+}
+uint32_t TransportOccupantFlags(const MmlTransportOccupant *o) {
+    if (!o || !engine::ready() || !transport.size) return 0;
+    __try {
+        if (o->size < offsetof(MmlTransportOccupant, shot_id) || !o->carrier || !o->identity || !o->model) return 0;
+        MmlTransportOccupant now{};
+        if (o->kind == MML_TRANSPORT_ROAD) now = TrafficOccupant(o->carrier, o->model);
+        if (o->kind == MML_TRANSPORT_RAIL) now = RailOccupant(o->carrier, const_cast<void *>(o->identity));
+        return now.identity == o->identity && now.model == o->model ? now.flags : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+void TransportObserveHumanHit() { if (g_shot) g_shot->human_hit = 1; }
+
+void EngineOccupant(unsigned kind, void *carrier, void *subject, void *clone) {
+    const auto type = clone ? MML_EVENT_TRAFFIC_DRIVER_CLONE : MML_EVENT_TRANSPORT_OCCUPANT_KILL;
+    if (!transport.size || !engine::ready() || (!g_shot && !Subscribed(type))) return;
+    auto o = kind == MML_TRANSPORT_ROAD ? TrafficOccupant(carrier, subject) : RailOccupant(carrier, subject);
+    if (!o.identity || (clone && !(o.flags & MML_TRANSPORT_OCCUPANT_DRIVER))) return;
+    o.clone = clone;
+    Notify(type, o);
+}
+void EngineShotBegin(MmlEngineShot *s, unsigned kind, void *carrier, int type,
+                     const void *direction, const void *origin, float damage, void *attacker) {
+    *s = {};
+    s->previous = g_shot;
+    g_shot = nullptr;
+    if (!transport.size || type || !direction || !origin || !(damage > 0) || !std::isfinite(damage) ||
+        !engine::ready() || !Subscribed(MML_EVENT_TRANSPORT_SHOT)) return;
+    memcpy(s->origin, origin, sizeof s->origin);
+    memcpy(s->direction, direction, sizeof s->direction);
+    for (int i = 0; i < 3; ++i) if (!std::isfinite(s->origin[i]) || !std::isfinite(s->direction[i])) return;
+    if (++g_shotSequence == 0) ++g_shotSequence;
+    s->id = g_shotSequence;
+    s->kind = kind;
+    s->carrier = carrier;
+    s->attacker = attacker;
+    s->damage = damage;
+    g_shot = s;
+}
+void EngineShotEnd(MmlEngineShot *s) {
+    g_shot = s->previous;
+    if (!s->id) return;
+    MmlTransportShot shot{sizeof shot, s->id, s->kind, s->carrier, s->occupant_model, s->attacker,
+                          {s->origin[0], s->origin[1], s->origin[2]},
+                          {s->direction[0], s->direction[1], s->direction[2]}, s->damage, s->human_hit};
+    MmlEvent event{};
+    event.size = sizeof event;
+    event.type = MML_EVENT_TRANSPORT_SHOT;
+    event.transport_shot = &shot;
+    Dispatch(event);
+}
+
+bool EngineRailwayReady() {
+    const auto *r = engine::world.railway;
+    return r && r->size >= sizeof *r && r->nearest && r->platform && r->ray && r->stride &&
+           engine::world.frames && EngineCollisionReady();
+}
+#endif
 
 int RailwayMotionState(void *railway, MmlRailwayMotionState *state) {
-    if (!game::g_exe || !railway || !state) return 0;
+    if (!RailwayBound() || !railway || !state) return 0;
     __try {
         if (state->size < sizeof *state || !IsRailway(railway)) return 0;
-        *state = {sizeof *state, game::at<float>(railway, kRailSpeed), game::at<float>(railway, kRailTargetSpeed),
-                  game::at<int>(railway, kRailPhase)};
+        *state = {sizeof *state, RailField<float>(railway, Rail().speed), RailField<float>(railway, Rail().target),
+                  RailField<int>(railway, Rail().phase)};
         return 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
 int RailwayCarriageAt(void *railway, const MmlVec3 *world) {
-    if (!game::g_exe || !world) return -1;
+    if (!RailwayBound() || !world) return -1;
     __try {
         if (!IsRailway(railway) || !Finite(*world)) return -1;
-        using FindFn = int(__thiscall *)(void *, const MmlVec3 *);
-        const int carriage = reinterpret_cast<FindFn>(game::Exe().tramCarOf)(railway, world);
+        const int carriage = Nearest(railway, world);
         return HasCarriage(railway, carriage) ? carriage : -1;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 
 void *RailwayCarriageFrame(void *railway, int carriage, float *speed) {
-    if (!game::g_exe) return nullptr;
+    if (!RailwayBound()) return nullptr;
     __try {
         if (!HasCarriage(railway, carriage)) return nullptr;
         void *frame = CarriageFrame(railway, carriage);
-        if (frame && speed) *speed = game::at<float>(railway, kRailSpeed);
+        if (frame && speed) *speed = RailField<float>(railway, Rail().speed);
         return frame;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
 }
 
 int RailwayCabinRay(void *railway, int carriage, const MmlVec3 *from, const MmlVec3 *to,
                    MmlVec3 *point, MmlVec3 *normal) {
-    if (!game::g_exe || !from || !to || !point || !normal) return 0;
+    if (!RailwayBound() || !from || !to || !point || !normal) return 0;
     __try {
         if (!HasCarriage(railway, carriage) || !Finite(*from) || !Finite(*to)) return 0;
-        auto *grids = game::at<uint8_t *>(railway, kRailGrid);
-        void *collision = game::Collision();
+        auto *grids = RailField<uint8_t *>(railway, Rail().grids);
+        void *collision = GridCollision();
         if (!grids || !collision) return 0;
         const MmlVec3 delta{to->x - from->x, to->y - from->y, to->z - from->z};
         if (!Finite(delta) || (delta.x == 0 && delta.y == 0 && delta.z == 0)) return 0;
-        using Ray = void *(__thiscall *)(void *, void *, const MmlVec3 *, const MmlVec3 *, MmlVec3 *, MmlVec3 *, int);
-        auto ray = reinterpret_cast<Ray>(game::Exe().testLineInVehicle);
         MmlVec3 hit{}, direction{};
-        if (!ray(collision, grids + kRailGridStride * carriage, from, &delta, &hit, &direction, 2)) return 0;
+        if (!GridRay(collision, grids + Rail().stride * carriage, from, delta, hit, direction)) return 0;
         *point = hit;
         *normal = direction;
         return 1;
@@ -307,40 +492,53 @@ int RailwayCabinRay(void *railway, int carriage, const MmlVec3 *from, const MmlV
 }
 
 void *RailwayPassenger(void *human, int *carriage) {
-    if (!game::g_exe) return nullptr;
+    if (!RailwayBound()) return nullptr;
     __try {
         if (!IsHuman(human)) return nullptr;
-        void *railway = game::at<void *>(human, game::kHumanVehicle);
+        void *railway = RailField<void *>(human, Rail().current);
         if (!IsRailway(railway)) return nullptr;
-        if (carriage) *carriage = game::at<int>(human, kHumanCarriage);
+        if (carriage) *carriage = RailField<int>(human, Rail().carriage);
         return railway;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
 }
 
 int RailwaySetPassenger(void *human, void *railway, int carriage) {
-    if (!game::g_exe) return 0;
+    if (!RailwayBound()) return 0;
     __try {
         if (!IsHuman(human)) return 0;
-        auto &current = game::at<void *>(human, game::kHumanVehicle);
-        auto &pending = game::at<void *>(human, kHumanPendingVehicle);
+        auto &current = RailField<void *>(human, Rail().current);
+        auto &pending = RailField<void *>(human, Rail().pending);
         if (railway) {
             if (!HasCarriage(railway, carriage)) return 0;
-            if (current == railway) return game::at<int>(human, kHumanCarriage) == carriage;
+            if (current == railway) return RailField<int>(human, Rail().carriage) == carriage;
             if (current || (pending && pending != railway) ||
-                !CarriageFrame(railway, carriage) || !game::at<uint8_t *>(railway, kRailGrid)) return 0;
-            game::at<int>(human, kHumanCarriage) = carriage;
+                !CarriageFrame(railway, carriage) || !RailField<uint8_t *>(railway, Rail().grids)) return 0;
+            RailField<int>(human, Rail().carriage) = carriage;
             pending = railway;
         } else if (!IsRailway(current)) {
             return 0;
         }
-        using Platform = void(__thiscall *)(void *, bool);
-        reinterpret_cast<Platform>(game::Exe().humanPlatform)(human, railway != nullptr);
+        PlatformTransition(human, railway != nullptr);
         if (current != railway) return 0;
         // The native transition updates the model before relinking it. Invalidate the
         // descendant poses computed under that intermediate parent before SDK readers use them.
-        if (void *model = game::at<void *>(human, game::kActorFrame)) FrameRefresh(model, true);
+        if (void *model = RailFrame(human)) RefreshRider(model);
         return 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
 } // namespace host
+
+#ifdef MML_ENGINE_PORT
+int __cdecl mml_engine_bind_transport(const MmlEngineTransport *api) {
+    return !host::MainThread() && host::EngineTransportBind(api);
+}
+void __cdecl mml_engine_occupant(unsigned kind, void *carrier, void *subject, void *clone) {
+    host::EngineOccupant(kind, carrier, subject, clone);
+}
+void __cdecl mml_engine_shot_begin(MmlEngineShot *s, unsigned kind, void *carrier, int type,
+    const void *direction, const void *origin, float damage, void *attacker) {
+    host::EngineShotBegin(s, kind, carrier, type, direction, origin, damage, attacker);
+}
+void __cdecl mml_engine_shot_end(MmlEngineShot *shot) { host::EngineShotEnd(shot); }
+#endif

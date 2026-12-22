@@ -38,6 +38,13 @@ handles water's outgoing reflected ray and the bridge's incoming camera leg. See
 
 ## The host (`host/`)
 
+Reusable mechanisms have a shared, append-only SDK contract. The host checks ownership,
+arbitrates incompatible requests and restores defaults on unload or fault. Build adapters
+implement the contract where supported and keep native addresses, layouts and calls private.
+Mods select policies independently. Keep the existing fast path with no mods installed.
+Measure any extra work against the previous build on the same scenes. This applies equally
+to loading, frame pacing, rendering and future worker services.
+
 `MafiaModLoader.asi` is the one part that is never unloaded. Ultimate ASI Loader loads it early, on the game's main
 thread, under the loader lock: there it only sets up (paths, log, crash filter, MinHook writes, the bridge's thread).
 Mods load at the **first frame** (the game's frame limiter, LS3DF `0x72100` in 1.2: called once a frame in every state

@@ -32,6 +32,20 @@ def test_car_hits_person(g):
     g.tool('input', steps=[{'action': 'Brake', 'ms': 2500}])
 
 
+def test_actor_models(g):
+    """The game returns each temporary model even before mission close."""
+    for kind, name in (("car", "Bolt-Thrower"), ("human", "Paulie")) * 2:
+        who = g.tool("spawn", at="car", ahead=12, **{kind: name})["actor"]
+        g.made.append(who)
+        frame = g.call("model.file", actor=who)["frame"]
+        g.call("frame.watch", frame=frame)
+        start = g.latest()
+        g.call("world.remove", actor=who)
+        g.made.remove(who)
+        g.check(kind + " destroyed", g.wait("ACTOR_DESTROYED", {"actor": who}, since=start, timeout=4), who)
+        g.check(kind + " model released", g.wait("FRAME_RELEASED", {"frame": frame}, since=start, timeout=4), frame)
+
+
 def test_camera_turned(g):
     """The frame drawn from a camera of the agent's (camera.set), then given back."""
     me = g.pos('player')

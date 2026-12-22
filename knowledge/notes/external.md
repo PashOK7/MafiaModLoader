@@ -11,6 +11,10 @@ it learned from a project (an address first seen there) was checked in the game'
 
 ## The sources
 
+For Marvisak/mafia-re, the October entry below describes the older local clone.
+See the [December 20 review](../../docs/MAFIA_RE_X64.md) for the current 1.2 game
+and engine source coverage, the 1.0 twin comparison and Toiko's separate x64 build.
+
 | Source | Build | What it holds | Terms |
 |---|---|---|---|
 | [MafiaHub/MafiaOnline](https://github.com/MafiaHub/MafiaOnline) (multiplayer, active 2026) | **1.2**: the Steam `Game.exe` (SHA-256 `303eb95e...`, our `re/Game.exe`) | `docs/native_contract.md`: every hook and call with the original bytes, the convention, the callers and what it does, audited in IDA; `code/sdk/include/mafia1/sdk/`: address constants by area; `docs/*.md`: the scripting API, combat, pedestrians, vehicles, UI | MafiaHub OSS license (BSD-like, attribution) |

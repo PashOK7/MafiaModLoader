@@ -9,8 +9,10 @@
 mod bench;
 mod bridge;
 mod crash;
+mod engine;
 mod game;
 mod kb;
+mod mafia_re;
 mod script;
 mod shot;
 mod stacks;
@@ -311,6 +313,9 @@ struct KbSearchArgs {
     /// At most this many (default 40).
     #[serde(default)]
     limit: Option<usize>,
+    /// Also scan the local Mafia-RE C/C++ files for literal text (both modules and shared headers).
+    #[serde(default)]
+    source_text: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -454,12 +459,17 @@ struct GhidraWriteArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct KbFunctionArgs {
-    /// An address of the 1.2 image ("5409D0", "0x100AC2E", "game+0x1409D0", "ls3d+5AC2E": any address inside the
-    /// function) or a name ("C_mission::Open").
+    /// Address in the chosen build ("5409D0", "game+0x1409D0", "ls3d+5AC2E"), a name or an indexed SDK field.
     key: String,
-    /// Include the decompiled code (read from the reverse folder; default true).
+    /// "1.2" (default) or "1.0". Mafia-RE code for 1.0 is a mapped 1.2 reference only.
+    #[serde(default)]
+    build: Option<String>,
+    /// Include code (1.2 reverse folder and any local Mafia-RE definition, default true).
     #[serde(default)]
     code: Option<bool>,
+    /// Also decompile in the chosen build's Ghidra project. Starts its local server if needed.
+    #[serde(default)]
+    ghidra: bool,
     /// At most this many lines of code (default 400).
     #[serde(default)]
     max_lines: Option<usize>,
@@ -866,7 +876,11 @@ impl Server {
         match ping {
             Ok(p) => {
                 let mods = self.bridge.call("mods.list", json!({}), 3000).await.unwrap_or(Value::Null);
-                Ok(pretty(&json!({"running": true, "game_dir": dir, "ping": p, "mods": mods, "labs": labs})))
+                let mut state = json!({"running": true, "game_dir": dir, "ping": p, "mods": mods, "labs": labs});
+                if p["engine_port"] == true {
+                    state["engine"] = self.bridge.call("engine.state", json!({}), 3000).await.unwrap_or(Value::Null);
+                }
+                Ok(pretty(&state))
             }
             Err(e) => Ok(pretty(&json!({"running": false, "game_dir": dir, "why": e, "labs": labs,
                 "hint": "game_launch starts it; log_tail reads the last run's log from disk; `game` picks a lab"}))),
@@ -960,7 +974,7 @@ impl Server {
         let asked = a.go.is_some() || a.profile.is_some() || a.skip_logos == Some(true) || a.resolution.is_some()
             || a.fullscreen.is_some() || a.adapter.is_some();
         let background = a.background.unwrap_or(true);
-        if asked || background {
+        let request = if asked || background {
             // read (and deleted) by the loader at the game's start: host/start.cpp
             let skip = if asked { a.skip_logos.unwrap_or(true) } else { false };
             let mut req = json!({"skip_logos": skip, "go": a.go.clone().unwrap_or_default(), "background": background});
@@ -974,10 +988,19 @@ impl Server {
             for (name, v) in [("traffic", a.traffic), ("pedestrians", a.pedestrians), ("police", a.police)] {
                 if let Some(v) = v { req[name] = json!(v); }
             }
-            let path = game::game_dir()?.join("mml").join("start.json");
+            Some(req)
+        } else { None };
+        let dir = game::game_dir()?;
+        let native_start = request.as_ref().filter(|_| a.go.is_some() || a.profile.is_some());
+        let port = engine::prepare(&dir, a.fullscreen, background, native_start)?;
+        if port.is_some() && (a.resolution.is_some() || a.adapter.is_some()) {
+            return Err("this engine port uses its own resolution and adapter".into());
+        }
+        if let (None, Some(req)) = (&port, request) {
+            let path = dir.join("mml").join("start.json");
             std::fs::write(&path, req.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
         }
-        let pid = game::launch(background)?;
+        let (pid, window_start) = game::launch(background, port.as_ref())?;
         self.bridge.reset().await;
         let wait = a.wait_s.unwrap_or(60);
         let start = std::time::Instant::now();
@@ -992,9 +1015,18 @@ impl Server {
                                     running makes another quit at once: one game a folder, as the game allows)"));
             }
         }
+        drop(window_start);
         let Some(ping) = ping else {
+            if let Some(p) = &port {
+                return Err(format!("{} started (pid {pid}) but MmlEngine did not answer in {wait} s", p.build));
+            }
             return Err(format!("Game.exe started (pid {pid}) but the bridge did not answer in {wait} s: is MafiaModLoader.asi installed and Ultimate ASI Loader present?"));
         };
+        if let Some(p) = &port {
+            if ping["engine_port"] != true || ping["build"] != p.build {
+                return Err(format!("unexpected host for {} (pid {pid})", p.build));
+            }
+        }
         let front = move || game::foreground_pid() == pid;   // (the game's window the one in front)
         if !asked || a.go.as_deref().unwrap_or("").is_empty() {
             return Ok(pretty(&json!({"started": pid, "ping": ping, "in_front": front()})));
@@ -1454,11 +1486,11 @@ impl Server {
     /// Search the game's knowledge base (every function of Game.exe and LS3DF.dll 1.2 from the full decompiles:
     /// names, classes, signatures, topics, the strings each uses; our own names from knowledge/<module>/names.csv;
     /// 1.0's names, st0rm94's and ours, by their 1.0 addresses in `functions_10`; the matching lines of the notes in
-    /// knowledge/notes). Start here for any question about the game.
+    /// knowledge/notes). Includes Mafia-RE symbols and SDK fields if indexed locally.
     #[tool(annotations(read_only_hint = true))]
     async fn kb_search(&self, Parameters(a): Parameters<KbSearchArgs>) -> Out {
         let limit = a.limit.unwrap_or(40);
-        let mut v = kb::search(&a.query, a.module.as_deref(), limit)?;
+        let mut v = kb::search(&a.query, a.module.as_deref(), limit, a.source_text)?;
         v["structs"] = structs::search(&a.query.to_lowercase(), limit);
         Ok(pretty(&v))
     }
@@ -1564,14 +1596,31 @@ impl Server {
         ghidra::ask(a.build.as_deref().unwrap_or("1.2"), &a.op, args).await
     }
 
-    /// One function of the game: its facts, callers and callees (named where known), and its decompiled code.
+    /// One function of 1.2 or 1.0. Local Mafia-RE reference with reccmp score, build mapping,
+    /// 1.2 facts and call graph when available, optional native Ghidra decompilation.
     #[tool(annotations(read_only_hint = true))]
     async fn kb_function(&self, Parameters(a): Parameters<KbFunctionArgs>) -> Out {
-        let v = kb::function(&a.key, a.code.unwrap_or(true), a.max_lines.unwrap_or(400))?;
-        let code = v.get("code").and_then(|c| c.as_str()).map(String::from);
-        let mut head = v.clone();
-        if let Some(o) = head.as_object_mut() { o.remove("code"); }
-        Ok(match code { Some(c) => format!("{}\n\n{}", pretty(&head), c), None => pretty(&head) })
+        let build = a.build.as_deref().unwrap_or("1.2");
+        let limit = a.max_lines.unwrap_or(400);
+        let code = a.code.unwrap_or(true);
+        let mut head = kb::function(&a.key, build, code, limit)?;
+        let original = head.as_object_mut().and_then(|o| o.remove("code"));
+        let reference = head.get_mut("mafia_re").and_then(Value::as_object_mut).and_then(|o| o.remove("code"));
+        let mut text = pretty(&head);
+        if let Some(Value::String(s)) = reference {
+            text.push_str(&format!("\n\n--- Mafia-RE 1.2 (reference) ---\n{s}"));
+        }
+        if let Some(Value::String(s)) = original {
+            text.push_str(&format!("\n\n--- MafiaReverse 1.2 ---\n{s}"));
+        }
+        if code && a.ghidra && limit > 0 {
+            let args = json!({"at": head["address"], "max": limit});
+            match ghidra::ask(build, "decompile", args).await {
+                Ok(s) => text.push_str(&format!("\n\n--- Ghidra {build} ---\n{s}")),
+                Err(e) => text.push_str(&format!("\n\nGhidra {build} unavailable: {e}")),
+            }
+        }
+        Ok(text)
     }
 
     /// Copy the build (build/x86/out: the loader and the mods) into the game's folder, and reload the mods in the

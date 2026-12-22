@@ -5,7 +5,9 @@
   "type": "native",
   "entry": "bounce.dll",
   "enabled": false,
-  "builds": ["1.2", "1.0"],
+  "builds": ["1.2", "1.0", "mafia-re-x86", "mafia-re-x64"],
+  "requires_sdk": ["actor_scale", "scale_beat", "human_player", "actor_frame", "frame_world", "world_near", "pedestrians_list", "hotkey"],
+  "requires_events": ["CONFIG_CHANGED", "MISSION_TICK", "MISSION_CLOSE", "ACTOR_DESTROYED"],
   "load_order": 100,
   "depends": [],
   "settings": {

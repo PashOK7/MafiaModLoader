@@ -97,7 +97,8 @@ int WearCmd(const char *a, MmlReply *r, void *u) {
 MML_EXPORT int mml_mod_load(const MmlHost *host, MmlMod *mod) {
     H = host;
     M = mod;
-    if (!MML_HAS(H, frame_world)) return 1;   // a loader without props
+    if (!MML_HAS(H, frame_world) || !MML_HAS(H, prop_create) || !MML_HAS(H, prop_place) ||
+        !MML_HAS(H, prop_attach) || !MML_HAS(H, human_skeleton) || !MML_HAS(H, human_player)) return 1;
     g_count = static_cast<int>(H->config_number(M, "stones", 6));
     g_radius = static_cast<float>(H->config_number(M, "radius", 0.9));
     for (MmlEventType t : {MML_EVENT_MISSION_CLOSE, MML_EVENT_MISSION_LOADED, MML_EVENT_RENDER_BEGIN}) H->subscribe(M, t, OnEvent, nullptr);

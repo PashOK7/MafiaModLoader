@@ -5,7 +5,9 @@
   "type": "native",
   "entry": "exhaust_fx.dll",
   "enabled": false,
-  "builds": ["1.2", "1.0"],
+  "builds": ["1.2", "1.0", "mafia-re-x86", "mafia-re-x64"],
+  "requires_sdk": ["camera_project", "car_exhaust", "command", "config_number", "draw_rect", "exhaust_hook", "mission_state", "particle_def", "particle_def_set", "reply_append", "subscribe"],
+  "requires_events": ["CONFIG_CHANGED", "FRAME", "MISSION_CLOSE", "MISSION_OPEN"],
   "load_order": 100,
   "depends": []
 }

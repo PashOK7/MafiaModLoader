@@ -8,12 +8,7 @@ namespace host {
 namespace {
 using MoveFn = char(__fastcall *)(void *, void *, float, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 MoveFn originalMove;
-uint64_t sequence;
-
-struct NativeStep {
-    MmlVehicleTelemetry sample;
-    void *wheels[MML_TELEMETRY_WHEELS];
-};
+#include "vehicle_sample.inc"
 
 bool CaptureInputs(game::Car car, float dt, NativeStep &step) {
     const auto &e = game::Exe();
@@ -97,17 +92,7 @@ __declspec(noinline) char ObserveMove(game::Car car, void *vehicle, void *edx, f
     const bool captured = CaptureInputs(car, dt, step);
     const char result = originalMove(vehicle, edx, dt, a, b, c, d, f);
     if (captured && result && CaptureOutputs(car, step)) {
-        LARGE_INTEGER now;
-        QueryPerformanceCounter(&now);
-        step.sample.timestamp_qpc = now.QuadPart;
-        step.sample.sequence = ++sequence;
-        MmlEvent event{};
-        event.size = sizeof event;
-        event.type = MML_EVENT_VEHICLE_PHYSICS_STEP;
-        event.actor = car.car;
-        event.dt = dt;
-        event.telemetry = &step.sample;
-        DispatchVehicleSample(event);
+        PublishMove(car.car, step);
     }
     return result;
 }

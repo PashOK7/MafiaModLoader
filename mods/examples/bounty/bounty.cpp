@@ -88,10 +88,12 @@ int Status(const char *, MmlReply *r, void *) {
 MML_EXPORT int mml_mod_load(const MmlHost *host, MmlMod *mod) {
     H = host;
     M = mod;
-    if (!MML_HAS(H, human_take_item)) return 1;   // a loader without the game's state
+    if (!MML_HAS(H, human_player) || !MML_HAS(H, human_health) || !MML_HAS(H, human_health_set) ||
+        !MML_HAS(H, money) || !MML_HAS(H, money_set) || !MML_HAS(H, human_items) || !MML_HAS(H, item_ammo_set)) return 1;
     Settings();
     g_lastTick = g_lastHit = GetTickCount();
-    for (MmlEventType t : {MML_EVENT_FRAME, MML_EVENT_CONFIG_CHANGED, MML_EVENT_HUMAN_HIT, MML_EVENT_HUMAN_DIED}) H->subscribe(M, t, OnEvent, nullptr);
+    for (MmlEventType t : {MML_EVENT_FRAME, MML_EVENT_CONFIG_CHANGED, MML_EVENT_HUMAN_HIT, MML_EVENT_HUMAN_DIED})
+        if (!H->subscribe(M, t, OnEvent, nullptr)) return 1;
     H->command(M, "status", "the money, the kills paid, the player's health and inventory", Status, nullptr);
     return 0;
 }

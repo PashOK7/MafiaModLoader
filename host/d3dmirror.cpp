@@ -255,7 +255,9 @@ inline void BackFirst(IDirect3DDevice9 *d) {
 }
 HRESULT STDMETHODCALLTYPE hkDp(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, UINT a, UINT b) { BackFirst(d); return oDp(d, t, a, b); }
 HRESULT STDMETHODCALLTYPE hkDpUp(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, UINT a, const void *v, UINT s) {
-    VbRenameInvalidateSourceBindings(d);BackFirst(d);return oDpUp(d,t,a,v,s);
+    VbRenameInvalidateSourceBindings(d);
+    BackFirst(d);
+    return oDpUp(d,t,a,v,s);
 }
 HRESULT STDMETHODCALLTYPE hkDipUp(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, UINT a, UINT b, UINT c, const void *i, D3DFORMAT f, const void *v, UINT s) {
     VbRenameInvalidateSourceBindings(d);

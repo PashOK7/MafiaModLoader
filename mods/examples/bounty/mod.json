@@ -5,7 +5,9 @@
   "type": "native",
   "entry": "bounty.dll",
   "enabled": false,
-  "builds": ["1.2", "1.0"],
+  "builds": ["1.2", "1.0", "mafia-re-x86", "mafia-re-x64"],
+  "requires_sdk": ["human_player", "human_health", "human_health_set", "money", "money_set", "human_items", "item_ammo_set"],
+  "requires_events": ["HUMAN_HIT", "HUMAN_DIED", "FRAME", "CONFIG_CHANGED"],
   "load_order": 100,
   "depends": []
 }

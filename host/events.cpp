@@ -32,8 +32,13 @@ double Now() {
 }
 
 std::string Hex(const void *p) {
+#ifdef _WIN64
+    char b[20];
+    snprintf(b, sizeof b, "0x%016llX", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(p)));
+#else
     char b[16];
     snprintf(b, sizeof b, "0x%08X", static_cast<unsigned>(reinterpret_cast<uintptr_t>(p)));
+#endif
     return b;
 }
 

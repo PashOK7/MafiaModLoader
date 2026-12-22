@@ -28,8 +28,6 @@
 #include <cstring>
 #include <string>
 #include "mml/mml.h"
-#include "mml/game/game_build.h"
-#include "mml/game/game.h"
 #include "shaders/PsMirror.h"
 
 namespace {
@@ -102,15 +100,21 @@ int PlaceCheck(MmlViewCamera *c, void *) {
     return 1;
 }
 
+bool Anchor(MmlVec3 *position) {
+    void *player = H->human_player(M);
+    if (!player) return false;
+    void *car = H->player_car(M);
+    return H->actor_world_position(M, car ? car : player, position) != 0;
+}
+
 // The reflection: the eye, forward and up mirrored in the plane y = h (the host makes right from them again: a
 // proper rotation, so the picture is the mirror's flipped left to right; the pass flips it back). Only what is above
 // the plane is drawn. Not in a world with no player (a menu's).
 int PlaceReflect(MmlViewCamera *c, void *) {
     int state = H->mission_state();
     if ((state != MML_MISSION_RUNNING && state != MML_MISSION_PAUSED) || !strcmp(H->mission_name(), "00menu")) return 0;
-    void *p = game::Player();
-    if (!p) return 0;
-    V3 at = game::ActorWorldPos(game::PlayerCar() ? game::PlayerCar() : p);
+    MmlVec3 at{};
+    if (!Anchor(&at)) return 0;
     float h = at.y;
     g_plane[0] = h;
     g_plane[1] = at.x;
@@ -137,8 +141,8 @@ int PlaceSpin(MmlViewCamera *c, void *) {
         float l = std::sqrt(f[0] * f[0] + f[2] * f[2]);
         if (l < 1e-3f) { f[0] = 0; f[2] = 1; l = 1; }
         for (int i : {0, 2}) g_spin.at[i] = eye[i] + f[i] / l * 12.0f;
-        void *p = game::Player();   // its foot 20 cm above the ground the player (his car) stands on
-        float ground = p ? game::ActorWorldPos(game::PlayerCar() ? game::PlayerCar() : p).y : eye[1] - 1.6f;
+        MmlVec3 at{};
+        float ground = Anchor(&at) ? at.y : eye[1] - 1.6f;
         g_spin.at[1] = ground + 0.2f + S.spinHeight * 0.5f;
         g_spin.t0 = Seconds();
         g_spin.placed = true;
@@ -310,11 +314,8 @@ int SpinAt(const char *args, MmlReply *r, void *) {
 MML_EXPORT int mml_mod_load(const MmlHost *host, MmlMod *mod) {
     H = host;
     M = mod;
-    if (!MML_HAS(H, scene_view)) return 1;   // a loader without scene views
-    if (!game::Detect(H->module_base("LS3DF.dll"))) {   // (game.h's player, for "reflect")
-        H->log(M, MML_LOG_ERROR, "not a build of the game whose addresses are known");
-        return 2;
-    }
+    if (!MML_HAS(H, scene_view) || !MML_HAS(H, scene_view_remove) || !MML_HAS(H, gfx_pass) ||
+        !MML_HAS(H, human_player) || !MML_HAS(H, actor_world_position) || !MML_HAS(H, player_car)) return 1;
     ReadSettings();
     g_pass = H->gfx_pass(M, 150, Pass, nullptr);
     SetMode(H->config_string(M, "mode", "mirror"));

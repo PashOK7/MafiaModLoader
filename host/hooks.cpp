@@ -22,6 +22,9 @@
 #include <cstring>
 #include <mutex>
 #include "MinHook.h"
+#ifdef _WIN64
+#include <intrin.h>
+#endif
 
 namespace host {
 const char *ModIdOf(const MmlMod *mod);   // mods.cpp
@@ -33,15 +36,22 @@ struct MidEntry;
 struct Link { MmlMod *owner; void *detour; void **original; Place place = kMiddle; MidEntry *mid = nullptr; };
 struct Chain {
     uintptr_t target = 0;
-    uint8_t *thunk = nullptr;          // jmp dword ptr [&head]
-    void *volatile head = nullptr;
+    uint8_t *thunk = nullptr;
+#ifdef _WIN64
+    void *volatile &head() { return *reinterpret_cast<void *volatile *>(thunk + 8); }
+#else
+    void *volatile entry = nullptr;
+    void *volatile &head() { return entry; }
+#endif
     void *trampoline = nullptr;        // MinHook's: the game's code
     std::vector<Link> links;           // outermost first
 };
 std::recursive_mutex g_mx;
 std::vector<Chain *> g_chains;
 std::vector<uint8_t *> g_freeThunks;
+#ifndef MML_ENGINE_PORT
 bool g_mhReady;
+#endif
 // The chains' trampolines and the functions they begin, for the stack's readers (HookedByTrampoline): rows never
 // move, written under g_mx, read without it (a crash's filter on a thread that may hold it, the sampler)
 struct TrampolineRow { void *volatile trampoline; volatile uintptr_t target; };
@@ -86,14 +96,18 @@ void Relink(Chain *c) {
     // innermost first: every pointer a running detour may follow stays valid
     for (size_t i = c->links.size(); i-- > 0;)
         *c->links[i].original = i + 1 < c->links.size() ? c->links[i + 1].detour : c->trampoline;
-    c->head = c->links.empty() ? c->trampoline : c->links[0].detour;
+    c->head() = c->links.empty() ? c->trampoline : c->links[0].detour;
 }
 
 bool EnsureMinHook(std::string *err) {
+#ifndef MML_ENGINE_PORT
     if (g_mhReady) return true;
+#endif
     MH_STATUS s = MH_Initialize();
     if (s != MH_OK && s != MH_ERROR_ALREADY_INITIALIZED) { if (err) *err = MH_StatusToString(s); return false; }
+#ifndef MML_ENGINE_PORT
     g_mhReady = true;
+#endif
     return true;
 }
 
@@ -101,7 +115,7 @@ bool EnsureMinHook(std::string *err) {
 struct Patch { MmlMod *owner; uintptr_t at; std::vector<uint8_t> orig, mine; };
 std::vector<Patch> g_patches;
 constexpr size_t kHookBytes = 5;   // what MinHook writes at a target (a jmp rel32)
-bool Overlaps(uintptr_t a, size_t n, uintptr_t b, size_t m) { return a < b + m && b < a + n; }
+bool Overlaps(uintptr_t a, size_t n, uintptr_t b, size_t m) { return a < b ? b - a < n : a - b < m; }
 std::string Hex(const uint8_t *p, size_t n) {
     std::string s;
     char b[4];
@@ -118,6 +132,9 @@ struct MidEntry {
     void *volatile next = nullptr;   // the chain's next step (the link's *original)
     uint8_t *code = nullptr;         // the stub
     ULONGLONG freedAt = 0;
+#ifdef _WIN64
+    uintptr_t target = 0;
+#endif
 };
 std::vector<MidEntry *> g_freeMids;
 constexpr size_t kMidStub = 64;
@@ -127,6 +144,36 @@ void CallMid(void *p) {
     auto *m = static_cast<MidCall *>(p);
     m->e->fn(m->c, m->e->user);
 }
+#ifdef _WIN64
+static_assert(offsetof(MmlMidContext64, r15) == 40 && offsetof(MmlMidContext64, rsp) == 128 &&
+              offsetof(MmlMidContext64, rip) == 176 && sizeof(MmlMidContext64) == 184);
+extern "C" void mml_mid_entry_x64();
+void WriteMidStub(MidEntry *e, uintptr_t at) {
+    // Save RAX and enter the shared MASM routine without changing flags.
+    e->target = at;
+    uint8_t bytes[] = {0x50, 0x48, 0xb8, 0,0,0,0,0,0,0,0, 0xff,0x25,0,0,0,0, 0,0,0,0,0,0,0,0};
+    static_assert(sizeof bytes <= kMidStub);
+    auto entry = &mml_mid_entry_x64;
+    memcpy(bytes + 3, &e, sizeof e);
+    memcpy(bytes + 17, &entry, sizeof entry);
+    memcpy(e->code, bytes, sizeof bytes);
+    FlushInstructionCache(GetCurrentProcess(), e->code, sizeof bytes);
+}
+
+unsigned MidVectorMask() {
+    int a[4]{};
+    __cpuid(a, 1);
+    if (!(a[2] & (1 << 27))) return 0;  // no OSXSAVE, use FXSAVE64
+    const auto mask = static_cast<unsigned>(_xgetbv(0)) & 0xe7u;
+    if (!(mask & 4)) return 0;
+    for (int bit = 2; bit <= 7; ++bit) if (mask & (1u << bit)) {
+        __cpuidex(a, 0xd, bit);
+        if (!a[0] || a[1] < 576 || unsigned(a[0]) > 0xb00 || unsigned(a[1]) > 0xb00 - unsigned(a[0]))
+            return ~0u;
+    }
+    return mask;
+}
+#else
 // The stub's call: the registers as PUSHAD left them, the flags, and the slot the stub returns through (MmlMidContext's
 // eip: the hooked address going in; the next step of the chain, or where the mod sends the code, going out). PUSHAD's
 // ESP is the one after the slot and PUSHFD: the hooked code's is 8 above.
@@ -160,6 +207,8 @@ void WriteMidStub(MidEntry *e, uintptr_t at) {
     FlushInstructionCache(GetCurrentProcess(), p, i);
 }
 
+#endif
+
 MidEntry *NewMid() {
     const ULONGLONG now = GetTickCount64();
     for (size_t i = 0; i < g_freeMids.size(); i++)
@@ -181,6 +230,36 @@ MidEntry *NewMid() {
 }
 } // namespace
 
+#ifdef _WIN64
+extern "C" {
+unsigned mml_mid_vector_mask = MidVectorMask();
+void mml_mid_dispatch_x64(MidEntry *e, MmlMidContext64 *c) {
+    c->rsp = reinterpret_cast<uintptr_t>(c + 1);
+    c->rip = e->target;
+    c->low = {uint32_t(c->rdi), uint32_t(c->rsi), uint32_t(c->rbp), uint32_t(c->rsp),
+              uint32_t(c->rbx), uint32_t(c->rdx), uint32_t(c->rcx), uint32_t(c->rax),
+              uint32_t(c->rflags), uint32_t(c->rip)};
+    const MmlMidContext64 original = *c;
+    MidCall call{e, &c->low};
+    if (!e->mod) CallMid(&call);
+    else if (!ModCallAnyThread(e->mod, CallMid, &call, "its native mid hook")) *c = original;
+    auto merge = [](uint64_t &reg, uint64_t before, uint32_t lower) {
+        if (reg == before && uint32_t(before) != lower) reg = (reg & ~uint64_t(UINT32_MAX)) | lower;
+    };
+    merge(c->rdi, original.rdi, c->low.edi);
+    merge(c->rsi, original.rsi, c->low.esi);
+    merge(c->rbp, original.rbp, c->low.ebp);
+    merge(c->rbx, original.rbx, c->low.ebx);
+    merge(c->rdx, original.rdx, c->low.edx);
+    merge(c->rcx, original.rcx, c->low.ecx);
+    merge(c->rax, original.rax, c->low.eax);
+    merge(c->rflags, original.rflags, c->low.eflags);
+    merge(c->rip, original.rip, c->low.eip);
+    if (c->rip == e->target) c->rip = reinterpret_cast<uintptr_t>(e->next);
+}
+}
+#endif
+
 namespace {
 bool AddLink(MmlMod *owner, uintptr_t target, void *detour, void **original, Place place, std::string *err, MidEntry *mid = nullptr) {
     std::lock_guard<std::recursive_mutex> lk(g_mx);
@@ -197,15 +276,23 @@ bool AddLink(MmlMod *owner, uintptr_t target, void *detour, void **original, Pla
         c->target = target;
         c->thunk = NewThunk();
         if (!c->thunk) { delete c; if (err) *err = "no memory for the thunk"; return false; }
+#ifdef _WIN64
+        // RIP-relative indirection to an aligned native pointer in the same slot.
+        // Relinking updates the pointer only. No argument register is used.
+        constexpr uint8_t dispatch[] = {0xff, 0x25, 2, 0, 0, 0, 0, 0};
+        memcpy(c->thunk, dispatch, sizeof dispatch);
+        FlushInstructionCache(GetCurrentProcess(), c->thunk, sizeof dispatch);
+#else
         // Same x86 absolute indirect jump, with a no-base/no-index SIB. The recorded RTSS hook scanner treats
         // FF 25 abs32 as a 64-bit RIP-relative jump and dereferences thunk+6+abs32 when focus returns.
         // FF 24 25 abs32 retains the pointer-only relink and changes no register, flags or stack state.
         c->thunk[0] = 0xFF;
         c->thunk[1] = 0x24;
         c->thunk[2] = 0x25;
-        void *volatile *head = &c->head;
+        void *volatile *head = &c->head();
         memcpy(c->thunk + 3, &head, sizeof head);
         FlushInstructionCache(GetCurrentProcess(), c->thunk, 7);
+#endif
         MH_STATUS s = MH_CreateHook(reinterpret_cast<void *>(target), c->thunk, &c->trampoline);
         if (s != MH_OK) {
             g_freeThunks.push_back(c->thunk);
@@ -213,7 +300,7 @@ bool AddLink(MmlMod *owner, uintptr_t target, void *detour, void **original, Pla
             if (err) *err = std::string("MinHook: ") + MH_StatusToString(s);
             return false;
         }
-        c->head = c->trampoline;
+        c->head() = c->trampoline;
         s = MH_EnableHook(reinterpret_cast<void *>(target));
         if (s != MH_OK) {
             MH_RemoveHook(reinterpret_cast<void *>(target));
@@ -238,6 +325,9 @@ bool AddLink(MmlMod *owner, uintptr_t target, void *detour, void **original, Pla
 } // namespace
 
 bool HookMid(MmlMod *owner, uintptr_t target, MmlMidFn fn, void *user, std::string *err) {
+#ifdef _WIN64
+    if (mml_mid_vector_mask == ~0u) { if (err) *err = "unsupported vector state size"; return false; }
+#endif
     std::lock_guard<std::recursive_mutex> lk(g_mx);
     if (!fn) { if (err) *err = "no function"; return false; }
     MidEntry *e = NewMid();
@@ -252,6 +342,7 @@ bool HookMid(MmlMod *owner, uintptr_t target, MmlMidFn fn, void *user, std::stri
     return true;
 }
 
+#ifndef _WIN64
 bool HookTakenBranch(uintptr_t at, MmlMidFn fn, std::string *err) {
     std::lock_guard<std::recursive_mutex> lk(g_mx);
     uint8_t before[6];
@@ -277,6 +368,7 @@ bool HookTakenBranch(uintptr_t at, MmlMidFn fn, std::string *err) {
     return false;
 }
 
+#endif
 bool PatchAdd(MmlMod *owner, uintptr_t at, const void *expect, const void *bytes, size_t n, std::string *err) {
     std::lock_guard<std::recursive_mutex> lk(g_mx);
     if (!at || !bytes || !n || n > 4096) { *err = "no address, no bytes, or more than 4096"; return false; }

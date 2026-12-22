@@ -79,7 +79,7 @@ int Reset(const char *a, MmlReply *r, void *u) {
 MML_EXPORT int mml_mod_load(const MmlHost *host, MmlMod *mod) {
     H = host;
     M = mod;
-    if (!MML_HAS(H, human_player)) return 1;   // a loader without these events
+    if (!MML_HAS(H, human_player) || !MML_HAS(H, draw_rect) || !MML_HAS(H, draw_text)) return 1;
     H->state_get(M, "counts", &C, sizeof C);   // (kept across reloads)
     for (MmlEventType t : {MML_EVENT_SHOT, MML_EVENT_HUMAN_DIED, MML_EVENT_EXPLOSION, MML_EVENT_CAR_EXPLODED, MML_EVENT_VEHICLE_ENTERED,
                            MML_EVENT_FRAME})

@@ -36,31 +36,55 @@
 #include <set>
 #include "json.hpp"
 #include "menus_shared.h"
+#ifdef MML_ENGINE_PORT
+#include "mml/engine_menus.h"
+#include "../ports/services.h"
+#else
 #include "mml/game/game.h"
+#endif
 
 using json = nlohmann::json;
 
 namespace host {
+#ifdef MML_ENGINE_PORT
+extern MmlEngineMenus engineMenus;
+#endif
 namespace {
 
+// The value field follows the base component. Keep the 32-bit ids and
+// tags distinct from native pointers, including the parent and text.
+#ifdef _WIN64
+enum { kMenuUnder = 8, kMenuComps = 0x20, kMenuCompsEnd = 0x28, kCtlValue = 0x58 };
+enum { kCtlId = 8, kCtlFlags = 12, kCtlTextId = 0x10, kCtlText = 0x18, kCtlX = 0x20, kCtlY = 0x24,
+       kCtlW = 0x28, kCtlH = 0x2c, kCtlRelX = 0x30, kCtlRelY = 0x34, kCtlParent = 0x38 };
+#define MML_MENU_EDX
+#else
 enum { kMenuUnder = 0x04, kMenuComps = 0x14, kMenuCompsEnd = 0x18, kMenuSize = 0x30 };
 enum { kCtlId = 0x04, kCtlFlags = 0x08, kCtlTextId = 0x0C, kCtlText = 0x10, kCtlX = 0x14, kCtlY = 0x18, kCtlW = 0x1C,
        kCtlH = 0x20, kCtlRelX = 0x24, kCtlRelY = 0x28, kCtlParent = 0x2C };
+enum { kCtlValue = 0x40 };
+#define MML_MENU_EDX , void *
+#endif
 enum { kSlots = 12, kSlotName = 0, kSlotOnCreate = 1, kSlotCommand = 9 };   // GM_Menu's vtable
 enum { kCtlSlotTag = 2, kCtlSlotSetText = 16 };                            // a control's
 constexpr uint32_t kTagEnd = 0x75707570;       // "pupu": the container is complete
 constexpr uint32_t kVirtualFile = 0x4D4D4C01;  // the handle the page's definition is read through
 
-using This0Fn = uintptr_t(__fastcall *)(uintptr_t self, void *edx);
+using This0Fn = uintptr_t(__thiscall *)(uintptr_t self);
 using FindFn = uintptr_t(__fastcall *)(uintptr_t menu, void *edx, int id);
 using AddUnderFn = uintptr_t(__fastcall *)(uintptr_t menu, void *edx, int id, int newId, int grow, int m1, int m2, int m3);
 using CloseFn = int(__fastcall *)(uintptr_t menu, void *edx, int result);
-using CommandFn = int(__fastcall *)(uintptr_t menu, void *edx, int id);
-using SetTextFn = int(__fastcall *)(uintptr_t control, void *edx, const char *text);
+using CommandFn = int(__thiscall *)(uintptr_t menu, int id);
+using SetTextFn = int(__thiscall *)(uintptr_t control, const char *text);
 using PushFn = int(__stdcall *)(uintptr_t menu, int arg);
 using NewFn = void *(__cdecl *)(size_t size);
-using CreateFn = int(__fastcall *)(uintptr_t menu, void *edx);
-using DestroyFn = void(__fastcall *)(uintptr_t menu, void *edx);
+#ifdef MML_ENGINE_PORT
+using CreateFn = void(__thiscall *)(uintptr_t);
+CreateFn oMenuExchange;
+#else
+using CreateFn = int(__thiscall *)(uintptr_t);
+#endif
+using DestroyFn = void(__thiscall *)(uintptr_t);
 using DtaOpenFn = uint32_t(__stdcall *)(const char *path, int direct);
 using DtaReadFn = uint32_t(__stdcall *)(uint32_t handle, void *dst, uint32_t size);
 using DtaCloseFn = uint32_t(__stdcall *)(uint32_t handle);
@@ -98,7 +122,11 @@ struct Page {
     MmlMod *mod;         // null: the bridge's
     bool bridge;
     std::string def;     // the definition's name the game asks the file layer for
+#ifdef MML_ENGINE_PORT
+    std::vector<MmlEngineMenuRecord> records;
+#else
     std::vector<uint8_t> blob;          // the definition: a 16-byte header, then the records
+#endif
     std::vector<const char *> texts;    // by control, in the order they are made (interned; null: none)
     std::vector<int> ids;               // by control, the same order
     std::vector<uint32_t> tags;         // by control, the same order
@@ -132,8 +160,13 @@ std::vector<Orphan> g_orphans;
 struct Click { int id; std::string what; DWORD at; };
 std::vector<Click> g_clicks;            // the bridge's own items and pages: what was clicked last
 
-std::set<std::string> g_strings;        // texts the game's controls point at: never freed
-const char *Intern(const std::string &s) { return g_strings.insert(s).first->c_str(); }
+#ifdef MML_ENGINE_PORT
+constexpr uint32_t kTextBase = 0x4D4D0000;
+const char *Intern(const std::string &text) { return MenuIntern(text); }
+uint32_t TextIds(const std::vector<std::string> &strings) { return MenuTextIds(strings); }
+#else
+#include "text_ids.inc"
+#endif
 
 uintptr_t g_faultAt;   // where the last guarded call faulted
 int Note(EXCEPTION_POINTERS *e) {
@@ -148,6 +181,16 @@ uint32_t R32(uintptr_t a) { uint32_t v = 0; MemRead(a, &v, 4); return v; }
 float RF(uintptr_t a) { float v = 0; MemRead(a, &v, 4); return v; }
 void W32(uintptr_t a, uint32_t v) { MemWrite(a, &v, 4); }
 void WF(uintptr_t a, float v) { MemWrite(a, &v, 4); }
+uintptr_t Ptr(uintptr_t a) { uintptr_t v = 0; MemRead(a, &v, sizeof v); return v; }
+void PutPtr(uintptr_t a, uintptr_t v) { MemWrite(a, &v, sizeof v); }
+uintptr_t Method(uintptr_t obj, unsigned slot) { return Ptr(Ptr(obj) + sizeof(uintptr_t) * slot); }
+uintptr_t CurrentMenu() {
+#ifdef MML_ENGINE_PORT
+    return engineMenus.current ? reinterpret_cast<uintptr_t>(engineMenus.current()) : 0;
+#else
+    return Ptr(game::Exe().menuTop);
+#endif
+}
 
 std::string Lower(std::string s) {
     for (char &c : s) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
@@ -184,14 +227,14 @@ VTable *Ours(uintptr_t vptr) {
 
 std::vector<uintptr_t> Controls(uintptr_t menu, int begin = kMenuComps, int end = kMenuCompsEnd) {
     std::vector<uintptr_t> out;
-    uintptr_t b = R32(menu + begin), e = R32(menu + end);
-    if (!b || e < b || (e - b) / 4 > 4096) return out;
-    out.resize((e - b) / 4);
-    if (!out.empty() && !MemRead(b, out.data(), out.size() * 4)) out.clear();
+    uintptr_t b = Ptr(menu + begin), e = Ptr(menu + end);
+    if (!b || e < b || (e - b) / sizeof(uintptr_t) > 4096) return out;
+    out.resize((e - b) / sizeof(uintptr_t));
+    if (!out.empty() && !MemRead(b, out.data(), out.size() * sizeof(uintptr_t))) out.clear();
     return out;
 }
 
-using FocusFn = uintptr_t(__fastcall *)(uintptr_t menu, void *edx, uint32_t id);
+using FocusFn = uintptr_t(__thiscall *)(uintptr_t menu, uint32_t id);
 using Focus10Fn = uintptr_t(__fastcall *)(uintptr_t menu, void *edx, uint32_t id, uint32_t reserved);
 enum FocusDirection { Up, Down, Previous, Next };
 FocusFn oFocus[4];
@@ -200,8 +243,11 @@ Focus10Fn oFocus10[4];
 template <FocusDirection direction>
 std::optional<uintptr_t> PlacedFocus(uintptr_t menu, uint32_t id, bool old) {
     const std::vector<MenuPlacement> *placements = nullptr;
+#ifndef MML_ENGINE_PORT
     if (old) placements = m10::Placements(menu);
-    else if (auto live = g_live.find(menu); live != g_live.end()) placements = &live->second.placements;
+    else
+#endif
+    if (auto live = g_live.find(menu); live != g_live.end()) placements = &live->second.placements;
     if (!placements || placements->empty()) return std::nullopt;
 
     struct Row { uintptr_t control; uint32_t id; };
@@ -237,9 +283,9 @@ std::optional<uintptr_t> PlacedFocus(uintptr_t menu, uint32_t id, bool old) {
 }
 
 template <FocusDirection direction>
-uintptr_t __fastcall MenuFocus(uintptr_t menu, void *edx, uint32_t id) {
+uintptr_t __fastcall MenuFocus(uintptr_t menu MML_MENU_EDX, uint32_t id) {
     const auto target = PlacedFocus<direction>(menu, id, false);
-    return target ? *target : oFocus[direction](menu, edx, id);
+    return target ? *target : oFocus[direction](menu, id);
 }
 
 template <FocusDirection direction>
@@ -248,9 +294,10 @@ uintptr_t __fastcall MenuFocus10(uintptr_t menu, void *edx, uint32_t id, uint32_
     return target ? *target : oFocus10[direction](menu, edx, id, reserved);
 }
 
+#ifndef MML_ENGINE_PORT
 void HookMenuFocus(const game::ExeBuild &e) {
     const uintptr_t native[] = {e.menuFocusUp, e.menuFocusDown, e.menuFocusPrev, e.menuFocusNext};
-    const FocusFn hooks[] = {MenuFocus<Up>, MenuFocus<Down>, MenuFocus<Previous>, MenuFocus<Next>};
+    const decltype(&MenuFocus<Up>) hooks[] = {MenuFocus<Up>, MenuFocus<Down>, MenuFocus<Previous>, MenuFocus<Next>};
     const Focus10Fn hooks10[] = {MenuFocus10<Up>, MenuFocus10<Down>, MenuFocus10<Previous>, MenuFocus10<Next>};
     for (size_t i = 0; i < std::size(native); ++i) {
         std::string error;
@@ -261,24 +308,25 @@ void HookMenuFocus(const game::ExeBuild &e) {
             HWARN("menus: cannot hook keyboard traversal at %08X: %s", static_cast<unsigned>(native[i]), error.c_str());
     }
 }
+#endif
 
 std::string DefNameOf(uintptr_t menu) {
-    uintptr_t name = 0, fn = R32(R32(menu) + 4 * kSlotName);
-    auto call = [&] { name = reinterpret_cast<This0Fn>(fn)(menu, nullptr); };
+    uintptr_t name = 0, fn = Method(menu, kSlotName);
+    auto call = [&] { name = reinterpret_cast<This0Fn>(fn)(menu); };
     if (!fn || Guarded(call)) return "";
     return Lower(GameString(name));
 }
 
 bool SetText(uintptr_t control, const char *text) {
-    uintptr_t fn = R32(R32(control) + 4 * kCtlSlotSetText);
-    auto call = [&] { reinterpret_cast<SetTextFn>(fn)(control, nullptr, text); };
+    uintptr_t fn = Method(control, kCtlSlotSetText);
+    auto call = [&] { reinterpret_cast<SetTextFn>(fn)(control, text); };
     return fn && !Guarded(call);
 }
 
 uint32_t TagOf(uintptr_t control) {
     uint32_t tag = 0;
-    uintptr_t fn = R32(R32(control) + 4 * kCtlSlotTag);
-    auto call = [&] { tag = static_cast<uint32_t>(reinterpret_cast<This0Fn>(fn)(control, nullptr)); };
+    uintptr_t fn = Method(control, kCtlSlotTag);
+    auto call = [&] { tag = static_cast<uint32_t>(reinterpret_cast<This0Fn>(fn)(control)); };
     return fn && !Guarded(call) ? tag : 0;
 }
 
@@ -310,7 +358,7 @@ void Deliver(MmlMod *mod, MmlMenuFn fn, void *user, int id, const std::string &w
 }
 
 // The command slot of every vtable of ours: a mod's item, a page's control, or the class's own handler.
-int __fastcall MenuCommand(uintptr_t menu, void *edx, int id) {
+int __fastcall MenuCommand(uintptr_t menu MML_MENU_EDX, int id) {
     auto it = g_live.find(menu);
     if (it != g_live.end()) {
         for (const Shown &s : it->second.items) {
@@ -328,16 +376,16 @@ int __fastcall MenuCommand(uintptr_t menu, void *edx, int id) {
             return 0;
         }
     }
-    VTable *t = Ours(R32(menu));
+    VTable *t = Ours(Ptr(menu));
     if (!t || !t->command) return 0;
-    return reinterpret_cast<CommandFn>(t->command)(menu, edx, id);
+    return reinterpret_cast<CommandFn>(t->command)(menu, id);
 }
 
 VTable *TableFor(uintptr_t classVt) {
     for (VTable *t : g_tables)
         if (t->orig == classVt && t != g_pageTable) return t;
     VTable *t = new VTable{};
-    if (!MemRead(classVt - 4, &t->rtti, 4 + 4 * kSlots)) { delete t; return nullptr; }
+    if (!MemRead(classVt - sizeof(uintptr_t), &t->rtti, sizeof(t->rtti) + sizeof(t->slot))) { delete t; return nullptr; }
     t->orig = classVt;
     t->command = t->slot[kSlotCommand];
     t->slot[kSlotCommand] = reinterpret_cast<uintptr_t>(&MenuCommand);
@@ -347,7 +395,9 @@ VTable *TableFor(uintptr_t classVt) {
 
 // ---- items: added to a menu the game has just made
 void AddItems(uintptr_t menu, LiveMenu *live) {
+#ifndef MML_ENGINE_PORT
     const game::ExeBuild &e = game::Exe();
+#endif
     std::map<int, int> placed;   // the control an item was asked after -> the item put there last
     for (size_t k = 0; k < g_items.size(); k++) {
         ItemReg reg = g_items[k];
@@ -372,7 +422,7 @@ void AddItems(uintptr_t menu, LiveMenu *live) {
         // function puts the copy at the control's bottom and moves by its height; rows may be closer than their
         // height (the main menu's buttons: 30 high, 25 or 26 apart), so the copy goes one row's pitch down and
         // everything below it moves by that pitch (read below, set after the game's function).
-        uintptr_t parent = R32(src + kCtlParent);
+        uintptr_t parent = Ptr(src + kCtlParent);
         if (!parent) {
             HWARN("menu: control %u of '%s' has no window: the item '%s' is not added", srcId, reg.menu.c_str(), reg.text);
             continue;
@@ -380,7 +430,7 @@ void AddItems(uintptr_t menu, LiveMenu *live) {
         float top = RF(src + kCtlRelY), h = RF(src + kCtlH), pitch = h;
         std::vector<uintptr_t> below;
         for (uintptr_t c : controls)
-            if (c != src && R32(c + kCtlParent) == parent && RF(c + kCtlRelY) > top + 0.5f) {
+            if (c != src && Ptr(c + kCtlParent) == parent && RF(c + kCtlRelY) > top + 0.5f) {
                 below.push_back(c);
                 pitch = std::min(pitch, RF(c + kCtlRelY) - top);
             }
@@ -388,8 +438,13 @@ void AddItems(uintptr_t menu, LiveMenu *live) {
         int grow = static_cast<int>(R32(parent + kCtlId));
         uintptr_t added = 0;
         auto call = [&] {
+#ifdef MML_ENGINE_PORT
+            engineMenus.pages->insert(reinterpret_cast<void *>(menu), srcId, newId, grow);
+            for (uintptr_t c : Controls(menu)) if (R32(c + kCtlId) == newId) { added = c; break; }
+#else
             reinterpret_cast<AddUnderFn>(e.menuAddUnder)(menu, nullptr, static_cast<int>(srcId), static_cast<int>(newId), grow, 0, 0, 0);
             added = reinterpret_cast<FindFn>(e.menuFind)(menu, nullptr, static_cast<int>(newId));
+#endif
         };
         if (DWORD ex = Guarded(call)) {
             HWARN("menu: adding the item '%s' to '%s' faulted (%08X)", reg.text, reg.menu.c_str(), static_cast<unsigned>(ex));
@@ -408,29 +463,61 @@ void AddItems(uintptr_t menu, LiveMenu *live) {
         live->placements.push_back({newId, srcId});
         placed[reg.after] = static_cast<int>(newId);
     }
-    if (live->items.empty() || Ours(R32(menu))) return;
-    if (VTable *t = TableFor(R32(menu))) W32(menu, reinterpret_cast<uintptr_t>(&t->slot[0]));
+    if (live->items.empty() || Ours(Ptr(menu))) return;
+    if (VTable *t = TableFor(Ptr(menu))) PutPtr(menu, reinterpret_cast<uintptr_t>(&t->slot[0]));
 }
 
-int __fastcall hkMenuCreate(uintptr_t menu, void *edx) {
-    int r = oMenuCreate(menu, edx);
+#ifdef MML_ENGINE_PORT
+void __fastcall hkMenuCreate(uintptr_t menu MML_MENU_EDX) {
+    oMenuCreate(menu);
+#else
+int __fastcall hkMenuCreate(uintptr_t menu MML_MENU_EDX) {
+    int r = oMenuCreate(menu);
+#endif
     LiveMenu &live = g_live[menu];
     live.items.clear();
     live.placements.clear();
-    live.name = DefNameOf(menu);
-    if (!live.name.empty()) AddItems(menu, &live);
+    live.name = live.page ? live.page->def : DefNameOf(menu);
+    if (!live.page && !live.name.empty()) AddItems(menu, &live);
+#ifndef MML_ENGINE_PORT
     return r;
+#endif
 }
 
-void __fastcall hkMenuDestroy(uintptr_t menu, void *edx) {
+#ifdef MML_ENGINE_PORT
+bool GetValue(uintptr_t control, float *value);
+void __fastcall hkMenuExchange(uintptr_t menu MML_MENU_EDX) {
+    auto before = g_live.find(menu);
+    Page *page = before != g_live.end() ? before->second.page : nullptr;
+    if (page) for (uintptr_t control : Controls(menu)) {
+        float value = 0;
+        if (GetValue(control, &value)) page->values[int(R32(control + kCtlId))] = value;
+    }
+    Page *previous = g_creating;
+    g_creating = page;
+    oMenuExchange(menu);
+    g_creating = previous;
+    if (!page) {
+        auto it = g_live.find(menu);
+        if (it != g_live.end()) {
+            it->second.items.clear();
+            it->second.placements.clear();
+            AddItems(menu, &it->second);
+        }
+    }
+}
+#endif
+
+void __fastcall hkMenuDestroy(uintptr_t menu MML_MENU_EDX) {
     Page *page = nullptr;
     auto it = g_live.find(menu);
     if (it != g_live.end()) { page = it->second.page; g_live.erase(it); }
-    oMenuDestroy(menu, edx);
+    oMenuDestroy(menu);
     if (!page) return;
     for (size_t i = 0; i < g_pages.size(); i++)
         if (g_pages[i].get() == page) { g_pages.erase(g_pages.begin() + i); break; }
 }
+#ifndef MML_ENGINE_PORT
 
 // ---- pages: the game reads the definition through its file layer; the loader answers for that one name
 bool IsPageFile(const char *path) {
@@ -468,30 +555,30 @@ bool HookFiles(std::string *err) {
     HLOG("menus: the game's file layer answers for the pages' definitions (rw_data.dll hooked)");
     return g_dtaHooked = true;
 }
+#endif
 
-const char *__fastcall PageDefName(uintptr_t menu, void *) {
+const char *__fastcall PageDefName(uintptr_t menu MML_MENU_EDX) {
     auto it = g_live.find(menu);
+#ifdef MML_ENGINE_PORT
+    // A native page uses the game's own factories before its first focus
+    // search. A null name then tells CreateCompsByDef to skip the disk.
+    if (g_creating && g_creating->menu == menu) {
+        const auto &records = g_creating->records;
+        if (!engineMenus.pages->populate(reinterpret_cast<void *>(menu), records.data(), unsigned(records.size())))
+            HWARN("menu: cannot populate '%s'", g_creating->def.c_str());
+        return nullptr;
+    }
+#endif
     return it != g_live.end() && it->second.page ? it->second.page->def.c_str() : nullptr;
 }
 // ---- texts of the loader's own: ids the game's text database answers from the loader. A selector's options are
 // text ids (it walks a range of them, G_TextDatabase::GetText gives each one's string), so a mod's options get ids
+#ifndef MML_ENGINE_PORT
 // here. GetText and GetTextOrNULL (thiscall(db, id) ret 4) answer ids past kTextBase from this table.
-constexpr uint32_t kTextBase = 0x4D4D0000;
-std::vector<const char *> g_ourTexts;   // id - kTextBase - 1
+
 using GetTextFn = const char *(__fastcall *)(uintptr_t db, void *edx, uint32_t id);
 GetTextFn oGetText, oGetTextOrNull;
-bool g_textsOk;
-// The game's own ids answered by the loader (items.cpp: a mod's item's name at 3300 + its id...), interned strings.
-std::map<uint32_t, const char *> g_setTexts;
-const char *OurText(uint32_t id) {
-    uint32_t i = id - kTextBase - 1;
-    if (id > kTextBase && i < g_ourTexts.size()) return g_ourTexts[i];
-    if (!g_setTexts.empty()) {
-        auto it = g_setTexts.find(id);
-        if (it != g_setTexts.end()) return it->second;
-    }
-    return nullptr;
-}
+
 const char *__fastcall hkGetText(uintptr_t db, void *edx, uint32_t id) {
     const char *t = OurText(id);
     return t ? t : oGetText(db, edx, id);
@@ -500,19 +587,8 @@ const char *__fastcall hkGetTextOrNull(uintptr_t db, void *edx, uint32_t id) {
     const char *t = OurText(id);
     return t ? t : oGetTextOrNull(db, edx, id);
 }
-// Consecutive ids for these strings (0: the texts are not hooked); the same strings again: the same ids (a page
-// opened again takes no new ones).
-std::map<std::string, uint32_t> g_textBlocks;   // the strings joined by '\n' -> the first id
-uint32_t TextIds(const std::vector<std::string> &strings) {
-    if (!g_textsOk || strings.empty()) return 0;
-    std::string key;
-    for (const std::string &s : strings) key += s + '\n';
-    auto it = g_textBlocks.find(key);
-    if (it != g_textBlocks.end()) return it->second;
-    uint32_t first = kTextBase + 1 + static_cast<uint32_t>(g_ourTexts.size());
-    for (const std::string &s : strings) g_ourTexts.push_back(Intern(s));
-    return g_textBlocks[key] = first;
-}
+#endif
+
 
 // ---- the kinds' values, each by the control's own functions (read in their code, 2026-10-13):
 //   slid, pbar   slot 19 SetValue(float 0..1), kept at +0x40 (slid 0x5DBA50, pbar 0x5DF350)
@@ -534,14 +610,14 @@ constexpr uint32_t kTagSlider = 0x736C6964, kTagBar = 0x70626172, kTagScroll = 0
 // shows a save's shot this way (GM_Menu::SetString 0x5EB030 with "shot%03d.bmp"). Drawn as the game's filled
 // rectangle with that texture (0x5DAAA0).
 enum { kCtlSlotSetString = 17 };
-using StrFn = void(__fastcall *)(uintptr_t, void *, const char *);
+using StrFn = void(__thiscall *)(uintptr_t, const char *);
 bool SetPicture(uintptr_t control, const char *file) {
-    uintptr_t fn = R32(R32(control) + 4 * kCtlSlotSetString);
-    auto call = [&] { reinterpret_cast<StrFn>(fn)(control, nullptr, file); };
+    uintptr_t fn = Method(control, kCtlSlotSetString);
+    auto call = [&] { reinterpret_cast<StrFn>(fn)(control, file); };
     return fn && !Guarded(call);
 }
 enum { kCtlSlotSetTextId = 14, kCtlSlotGetText = 18, kCtlSlotSetValue = 19, kCtlSlotSetInt = 21, kCtlSlotGetInt = 22,
-       kCtlSlotSetCheck = 23, kCtlSlotSetRange = 27, kCtlSlotSetPair = 29, kCtlValue = 0x40 };
+       kCtlSlotSetCheck = 23, kCtlSlotSetRange = 27, kCtlSlotSetPair = 29 };
 bool HasValue(uint32_t tag) {
     return tag == kTagSlider || tag == kTagBar || tag == kTagScroll || tag == kTagCheck || tag == kTagSwitch || tag == kTagSelect ||
            tag == kTagNumber || tag == kTagNumEdit || tag == kTagSteps;
@@ -550,13 +626,13 @@ bool HasRange(uint32_t tag) { return tag == kTagNumber || tag == kTagNumEdit || 
 bool HasOptions(uint32_t tag) { return tag == kTagSwitch || tag == kTagSelect; }
 
 template <class Fn, class... A> bool Slot(uintptr_t control, int slot, A... a) {
-    uintptr_t fn = R32(R32(control) + 4 * slot);
-    auto call = [&] { reinterpret_cast<Fn>(fn)(control, nullptr, a...); };
+    uintptr_t fn = Method(control, slot);
+    auto call = [&] { reinterpret_cast<Fn>(fn)(control, a...); };
     return fn && !Guarded(call);
 }
-using FloatFn = void(__fastcall *)(uintptr_t, void *, float);
-using IntFn = void(__fastcall *)(uintptr_t, void *, int);
-using PairFn = void(__fastcall *)(uintptr_t, void *, int, int);
+using FloatFn = void(__thiscall *)(uintptr_t, float);
+using IntFn = void(__thiscall *)(uintptr_t, int);
+using PairFn = void(__thiscall *)(uintptr_t, int, int);
 
 bool SetValue(uintptr_t control, float value) {
     uint32_t tag = TagOf(control);
@@ -564,11 +640,11 @@ bool SetValue(uintptr_t control, float value) {
     int n = static_cast<int>(lroundf(value));
     switch (tag) {
     case kTagSlider: case kTagBar: return Slot<FloatFn>(control, kCtlSlotSetValue, unit);
-    case kTagScroll: return Slot<FloatFn>(control, kCtlSlotSetValue, unit * RF(control + 0x40));
+    case kTagScroll: return Slot<FloatFn>(control, kCtlSlotSetValue, unit * RF(control + kCtlValue));
     case kTagCheck: case kTagSwitch: return Slot<IntFn>(control, kCtlSlotSetCheck, value != 0 ? 1 : 0);
     case kTagNumber: case kTagNumEdit: case kTagSteps: return Slot<IntFn>(control, kCtlSlotSetInt, n);
     case kTagSelect: {
-        int first = static_cast<int>(R32(control + 0x40)), last = static_cast<int>(R32(control + 0x44));
+        int first = static_cast<int>(R32(control + kCtlValue)), last = static_cast<int>(R32(control + kCtlValue + 4));
         if (!first || last < first) return false;
         int id = first + n;
         return Slot<IntFn>(control, kCtlSlotSetTextId, id < first ? first : id > last ? last : id);
@@ -580,11 +656,11 @@ bool GetValue(uintptr_t control, float *value) {
     uint32_t tag = TagOf(control);
     switch (tag) {
     case kTagSlider: case kTagBar: *value = RF(control + kCtlValue); return true;
-    case kTagScroll: { float range = RF(control + 0x40); *value = range > 0 ? RF(control + 0x44) / range : 0; return true; }
-    case kTagCheck: { uint8_t b = 0; MemRead(control + 0x40, &b, 1); *value = b ? 1.0f : 0.0f; return true; }
-    case kTagSwitch: { uint8_t b = 0; MemRead(control + 0x48, &b, 1); *value = b ? 1.0f : 0.0f; return true; }
-    case kTagNumber: case kTagNumEdit: case kTagSteps: *value = static_cast<float>(static_cast<int32_t>(R32(control + 0x48))); return true;
-    case kTagSelect: *value = static_cast<float>(static_cast<int32_t>(R32(control + 0xC) - R32(control + 0x40))); return true;
+    case kTagScroll: { float range = RF(control + kCtlValue); *value = range > 0 ? RF(control + kCtlValue + 4) / range : 0; return true; }
+    case kTagCheck: { uint8_t b = 0; MemRead(control + kCtlValue, &b, 1); *value = b ? 1.0f : 0.0f; return true; }
+    case kTagSwitch: { uint8_t b = 0; MemRead(control + kCtlValue + 8, &b, 1); *value = b ? 1.0f : 0.0f; return true; }
+    case kTagNumber: case kTagNumEdit: case kTagSteps: *value = static_cast<float>(static_cast<int32_t>(R32(control + kCtlValue + 8))); return true;
+    case kTagSelect: *value = static_cast<float>(static_cast<int32_t>(R32(control + kCtlTextId) - R32(control + kCtlValue))); return true;
     default: return false;
     }
 }
@@ -604,11 +680,11 @@ bool SetOptions(uintptr_t control, const std::vector<std::string> &options) {
 }
 std::string ControlText(uintptr_t control) {
     if (TagOf(control) == kTagEdit) {
-        uintptr_t text = 0, fn = R32(R32(control) + 4 * kCtlSlotGetText);
-        auto call = [&] { text = reinterpret_cast<This0Fn>(fn)(control, nullptr); };
+        uintptr_t text = 0, fn = Method(control, kCtlSlotGetText);
+        auto call = [&] { text = reinterpret_cast<This0Fn>(fn)(control); };
         return fn && !Guarded(call) ? GameString(text) : std::string();
     }
-    return GameString(R32(control + kCtlText));
+    return GameString(Ptr(control + kCtlText));
 }
 std::vector<std::string> SplitOptions(const std::string &text) {
     std::vector<std::string> out;
@@ -624,21 +700,21 @@ std::vector<std::string> SplitOptions(const std::string &text) {
 
 // A scrolled window ("wins") scrolls as far as its children reach: what the load menu sets after filling its list
 // (0x5E2531: the last row's bottom - the window's height + 4, pixels, by the window's slot 27, thiscall(w, 0, range)).
-using SetRangeFn = void(__fastcall *)(uintptr_t control, void *edx, int zero, float range);
+using SetRangeFn = void(__thiscall *)(uintptr_t control, float zero, float range);
 void SetScrollRanges(const std::vector<uintptr_t> &controls) {
     for (uintptr_t w : controls) {
         if (TagOf(w) != kTagScroll) continue;
         float bottom = 0;
         for (uintptr_t c : controls)
-            if (R32(c + kCtlParent) == w) bottom = std::max(bottom, RF(c + kCtlRelY) + RF(c + kCtlH));
+            if (Ptr(c + kCtlParent) == w) bottom = std::max(bottom, RF(c + kCtlRelY) + RF(c + kCtlH));
         float range = std::max(0.0f, bottom - RF(w + kCtlH) + 4.0f);
-        uintptr_t fn = R32(R32(w) + 4 * kCtlSlotSetRange);
-        auto call = [&] { reinterpret_cast<SetRangeFn>(fn)(w, nullptr, 0, range); };
+        uintptr_t fn = Method(w, kCtlSlotSetRange);
+        auto call = [&] { reinterpret_cast<SetRangeFn>(fn)(w, 0.f, range); };
         if (fn) Guarded(call);
     }
 }
 
-int __fastcall PageOnCreate(uintptr_t menu, void *) {
+int __fastcall PageOnCreate(uintptr_t menu MML_MENU_EDX) {
     auto it = g_live.find(menu);
     if (it == g_live.end() || !it->second.page) return 0;
     Page *page = it->second.page;
@@ -671,33 +747,70 @@ std::string KindOfTag(uint32_t tag) {
     return k;
 }
 bool KindKnown(uint32_t tag) {   // the game has a factory for it
+#ifdef MML_ENGINE_PORT
+    return engineMenus.pages && engineMenus.pages->known(tag);
+#else
     int n = 0;
     for (uintptr_t node = R32(game::Exe().menuFactories); node && n < 256; node = R32(node + 0xC), n++)
         if (R32(node + 8) == tag) return true;
     return false;
+#endif
 }
 
 // The page put over the active menu: made as the game makes its submenus.
 bool PushNow(Page *page) {
+#ifdef MML_ENGINE_PORT
+    uintptr_t menu = 0;
+    auto make = [&] { menu = reinterpret_cast<uintptr_t>(engineMenus.pages->allocate()); };
+    if (Guarded(make) || !menu) return false;
+    if (!g_pageTable) {
+        const uintptr_t base = Ptr(menu);
+        VTable *t = new VTable{};
+        if (!MemRead(base - sizeof(uintptr_t), &t->rtti, sizeof(t->rtti) + sizeof(t->slot))) {
+            delete t;
+            return false;
+        }
+        t->orig = base;
+        t->slot[kSlotName] = t->slot[3] = reinterpret_cast<uintptr_t>(&PageDefName);
+        t->slot[kSlotOnCreate] = t->slot[4] = reinterpret_cast<uintptr_t>(&PageOnCreate);
+        t->slot[kSlotCommand] = reinterpret_cast<uintptr_t>(&MenuCommand);
+        g_tables.push_back(t);
+        g_pageTable = t;
+    }
+    PutPtr(menu, reinterpret_cast<uintptr_t>(g_pageTable->slot));
+#else
     const game::ExeBuild &e = game::Exe();
     uintptr_t menu = 0;
     auto make = [&] {
         menu = reinterpret_cast<uintptr_t>(reinterpret_cast<NewFn>(e.gameNew)(kMenuSize));
-        if (menu) reinterpret_cast<This0Fn>(e.menuCtor)(menu, nullptr);
+        if (menu) reinterpret_cast<This0Fn>(e.menuCtor)(menu);
     };
     if (Guarded(make) || !menu) { HWARN("menu: the page %s could not be made", page->def.c_str()); return false; }
-    W32(menu, reinterpret_cast<uintptr_t>(&g_pageTable->slot[0]));
+    PutPtr(menu, reinterpret_cast<uintptr_t>(&g_pageTable->slot[0]));
+#endif
     g_live[menu].page = page;
     page->menu = menu;
     page->waiting = false;
     g_creating = page;
+#ifdef MML_ENGINE_PORT
+    auto push = [&] { engineMenus.pages->open(reinterpret_cast<void *>(menu)); };
+#else
     auto push = [&] { reinterpret_cast<PushFn>(e.menuPush)(menu, 0); };
+#endif
     DWORD ex = Guarded(push);
     g_creating = nullptr;
     if (ex) {
         // The push made it the active menu before its controls were made: the menu under it is made the active one
         // again, so that the half-made page is never drawn or ticked (its object is left as it is: not freed).
+#ifdef MML_ENGINE_PORT
+        if (CurrentMenu() == menu) {
+            auto close = [&] { engineMenus.pages->close(reinterpret_cast<void *>(menu)); };
+            Guarded(close);
+            return false;
+        }
+#else
         if (R32(e.menuTop) == menu) W32(e.menuTop, R32(menu + kMenuUnder));
+#endif
         g_live.erase(menu);
         page->menu = 0;
         HWARN("menu: opening the page %s faulted (%08X at %s): the page is dropped", page->def.c_str(), static_cast<unsigned>(ex),
@@ -723,7 +836,11 @@ void ClosePage(Page *page) {
         return;
     }
     uintptr_t menu = page->menu;
+#ifdef MML_ENGINE_PORT
+    auto call = [&] { engineMenus.pages->close(reinterpret_cast<void *>(menu)); };
+#else
     auto call = [&] { reinterpret_cast<CloseFn>(game::Exe().menuClose)(menu, nullptr, -1); };
+#endif
     Guarded(call);
 }
 
@@ -736,7 +853,9 @@ int OpenPage(MmlMod *mod, bool bridge, const char *name, const MmlMenuControl *c
         return 0;
     }
     if (PageOf(mod, bridge)) { *err = "a page of this owner is open already (one at a time)"; return 0; }
+#ifndef MML_ENGINE_PORT
     if (!HookFiles(err)) return 0;
+#endif
     auto page = std::make_unique<Page>();
     page->mod = mod;
     page->bridge = bridge;
@@ -788,9 +907,11 @@ int OpenPage(MmlMod *mod, bool bridge, const char *name, const MmlMenuControl *c
         entries.push_back({rec, c.text && *c.text ? Intern(c.text) : nullptr, block});
         if (container) depth++;
     }
+#ifndef MML_ENGINE_PORT
     page->blob.assign(16, 0);
     const uint32_t magic[2] = {0x756E654D, 1};   // "Menu", version 1: the game's own files' header
     memcpy(page->blob.data(), magic, 8);
+#endif
     for (int pass = -1; pass < blocks; pass++)
         for (const Entry &en : entries) {
             if (en.block != pass) continue;
@@ -799,14 +920,21 @@ int OpenPage(MmlMod *mod, bool bridge, const char *name, const MmlMenuControl *c
                 page->ids.push_back(en.rec.id);
                 page->tags.push_back(en.rec.tag);
             }
+#ifdef MML_ENGINE_PORT
+            static_assert(sizeof(Record) == sizeof(MmlEngineMenuRecord));
+            memcpy(&page->records.emplace_back(), &en.rec, sizeof en.rec);
+#else
             const uint8_t *bytes = reinterpret_cast<const uint8_t *>(&en.rec);
             page->blob.insert(page->blob.end(), bytes, bytes + sizeof en.rec);
+#endif
         }
+#ifndef MML_ENGINE_PORT
     uint32_t records = static_cast<uint32_t>((page->blob.size() - 16) / 32);
     memcpy(page->blob.data() + 8, &records, 4);
+#endif
     Page *p = page.get();
     g_pages.push_back(std::move(page));
-    if (R32(game::Exe().menuTop)) {
+    if (CurrentMenu()) {
         if (!PushNow(p)) { *err = "the game could not make the page (the log tells)"; if (!p->menu) g_pages.pop_back(); return 0; }
         return 1;
     }
@@ -821,6 +949,23 @@ int OpenPage(MmlMod *mod, bool bridge, const char *name, const MmlMenuControl *c
 // A definition of the game's (tables\menu\<name>.mnu, the language's first) read through its file layer, as its
 // loader reads it: what the game's pages are made of, for agents to copy (menu.def).
 json Definition(const std::string &name, std::string *err) {
+#ifdef MML_ENGINE_PORT
+    std::string path = "tables\\menu\\" + name;
+    unsigned lang = EngineDrawLanguage();
+    std::string file = path + "_" + char(lang) + char(lang >> 8) + ".mnu";
+    std::vector<uint8_t> data(16 + 4096 * 32);
+    int64_t n = lang ? FilesRead(file.c_str(), data.data(), data.size(), 0) : -1;
+    if (n < 0) {
+        file = path + ".mnu";
+        n = FilesRead(file.c_str(), data.data(), data.size(), 0);
+    }
+    if (n < 16) { *err = "no menu definition for " + name; return json(); }
+    path = file;
+    uint32_t header[4];
+    memcpy(header, data.data(), sizeof header);
+    if (header[2] > 4096 || 16 + header[2] * 32 > n) { *err = "invalid menu size"; return json(); }
+    std::vector<uint8_t> recs(data.begin() + 16, data.begin() + 16 + header[2] * 32);
+#else
     HMODULE rw = GetModuleHandleA("rw_data.dll");
     auto open = rw ? reinterpret_cast<DtaOpenFn>(GetProcAddress(rw, "_dtaOpen@8")) : nullptr;
     auto read = rw ? reinterpret_cast<DtaReadFn>(GetProcAddress(rw, "_dtaRead@12")) : nullptr;
@@ -844,6 +989,7 @@ json Definition(const std::string &name, std::string *err) {
     std::vector<uint8_t> recs(header[2] <= 4096 ? header[2] * 32 : 0);
     if (!recs.empty()) read(static_cast<uint32_t>(h), recs.data(), static_cast<uint32_t>(recs.size()));
     close(static_cast<uint32_t>(h));
+#endif
     json out = {{"file", path}, {"header", {header[0], header[1], header[2], header[3]}}, {"controls", json::array()}};
     using GetFn = const char *(__fastcall *)(uintptr_t db, void *edx, unsigned id);
     int depth = 0;
@@ -858,6 +1004,12 @@ json Definition(const std::string &name, std::string *err) {
         char f[16];
         snprintf(f, sizeof f, "0x%08X", r.flags);
         json c = {{"id", r.id}, {"kind", kind}, {"x", r.x}, {"y", r.y}, {"w", r.w}, {"h", r.h}, {"flags", f}, {"depth", depth}};
+#ifdef MML_ENGINE_PORT
+        if (r.textId) {
+            c["text_id"] = r.textId;
+            if (const char *t = engineMenus.pages->lookup(r.textId)) c["text"] = Utf8(t);
+        }
+#else
         if (r.textId && game::g_exe) {
             c["text_id"] = r.textId;
             const char *t = nullptr;
@@ -865,6 +1017,7 @@ json Definition(const std::string &name, std::string *err) {
             auto get = [&] { t = reinterpret_cast<GetFn>(e.textGetOrNull)(e.textDb, nullptr, r.textId); };
             if (e.textGetOrNull && e.textDb && !Guarded(get) && t) c["text"] = Utf8(t);
         }
+#endif
         out["controls"].push_back(c);
         if (kind.compare(0, 3, "win") == 0) depth++;
     }
@@ -877,6 +1030,13 @@ json Described(uintptr_t menu) {
     out["name"] = it != g_live.end() && !it->second.name.empty() ? it->second.name : DefNameOf(menu);
     if (it != g_live.end() && it->second.page) out["page_of"] = it->second.page->bridge ? "bridge" : ModIdOf(it->second.page->mod);
     float sx = 1, sy = 1;   // the menus' own scale (set by their loop; the HUD's where it is not known)
+#ifdef MML_ENGINE_PORT
+    MmlEngineMenuWindow info{};
+    if (engineMenus.describe(reinterpret_cast<void *>(menu), &info)) {
+        sx = info.scale_x;
+        sy = info.scale_y;
+    }
+#else
     if (game::Exe().menuScale) {
         sx = RF(game::Exe().menuScale);
         sy = RF(game::Exe().menuScale + 4);
@@ -884,15 +1044,17 @@ json Described(uintptr_t menu) {
         sx = RF(game::Exe().hud + game::Exe().hudScale);
         sy = RF(game::Exe().hud + game::Exe().hudScale + 4);
     }
+#endif
     if (!(sx > 0.01f)) sx = 1;
     if (!(sy > 0.01f)) sy = 1;
     auto unit = [](float v) { return std::round(v * 10.0f) / 10.0f; };
     for (uintptr_t c : Controls(menu)) {
-        uint32_t flags = R32(c + kCtlFlags), parent = R32(c + kCtlParent);
+        uint32_t flags = R32(c + kCtlFlags);
+        uintptr_t parent = Ptr(c + kCtlParent);
         char f[16];
         snprintf(f, sizeof f, "0x%08X", flags);
         json j = {{"id", static_cast<int>(R32(c + kCtlId))}, {"kind", KindOfTag(TagOf(c))}, {"flags", f},
-                  {"text", Utf8(GameString(R32(c + kCtlText)).c_str())}, {"text_id", R32(c + kCtlTextId)},
+                  {"text", Utf8(GameString(Ptr(c + kCtlText)).c_str())}, {"text_id", R32(c + kCtlTextId)},
                   {"x", unit(RF(c + kCtlRelX) / sx)}, {"y", unit(RF(c + kCtlRelY) / sy)}, {"w", unit(RF(c + kCtlW) / sx)}, {"h", unit(RF(c + kCtlH) / sy)},
                   {"parent", parent ? json(static_cast<int>(R32(parent + kCtlId))) : json()}, {"focused", (flags & 0x80000000u) != 0},
                   {"screen", {unit(RF(c + kCtlX) / sx), unit(RF(c + kCtlY) / sy), unit(RF(c + kCtlW) / sx), unit(RF(c + kCtlH) / sy)}}};
@@ -911,6 +1073,33 @@ json Described(uintptr_t menu) {
 } // namespace
 
 // ---- what menus10.cpp shares (menus_shared.h)
+#ifdef MML_ENGINE_PORT
+bool EngineMenusReady() { return g_ok; }
+const char *GameTextOwn(uint32_t id) {
+    if (!g_ok || !engineMenus.pages) return nullptr;
+    __try { return engineMenus.pages->lookup(id); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
+bool NativePageValue(uintptr_t control, const float *set, float *value) {
+    if (!g_ok || (set && (!std::isfinite(*set) || std::abs(*set) > 1e9f || !SetValue(control, *set)))) return false;
+    return GetValue(control, value) && std::isfinite(*value);
+}
+const char *NativePageOwner(uintptr_t menu) {
+    auto it = g_live.find(menu);
+    if (it == g_live.end() || !it->second.page) return nullptr;
+    auto *page = it->second.page;
+    return page->bridge ? "bridge" : page->mod ? ModIdOf(page->mod) : nullptr;
+}
+const char *NativeItemOwner(uintptr_t menu, unsigned id) {
+    auto it = g_live.find(menu);
+    if (it != g_live.end()) for (const auto &s : it->second.items) {
+        if (unsigned(s.id) != id) continue;
+        for (const auto &r : g_items) if (r.handle == s.handle) return r.mod ? ModIdOf(r.mod) : "bridge";
+    }
+    return nullptr;
+}
+bool MenuTextsHook() { return GameTextsReady(); }
+#else
 const char *MenuIntern(const std::string &s) { return Intern(s); }
 uint32_t MenuTextIds(const std::vector<std::string> &strings) { return TextIds(strings); }
 bool MenuTextsHook() {
@@ -947,6 +1136,7 @@ bool GameTextSet(uint32_t id, const std::string &utf8) {
     return true;
 }
 std::string GameAnsi(const std::string &utf8) { return Ansi(utf8); }
+#endif
 std::string GameUtf8(const std::string &ansi) { return Utf8(ansi.c_str()); }
 std::string MenuUtf8(const char *ansi) { return Utf8(ansi); }
 std::string MenuAnsi(const std::string &utf8) { return Ansi(utf8); }
@@ -965,6 +1155,24 @@ bool MenuItemByHandle(int handle, MenuItemInfo *out) {
 }
 
 void MenusInit() {
+#ifdef MML_ENGINE_PORT
+    const auto *p = engineMenus.pages;
+    if (!p || !GameTextsReady()) return;
+    std::string err;
+    if (!HookAdd(nullptr, reinterpret_cast<uintptr_t>(p->create), reinterpret_cast<void *>(&hkMenuCreate), reinterpret_cast<void **>(&oMenuCreate), &err) ||
+        !HookAdd(nullptr, reinterpret_cast<uintptr_t>(p->destroy), reinterpret_cast<void *>(&hkMenuDestroy), reinterpret_cast<void **>(&oMenuDestroy), &err) ||
+        !HookAdd(nullptr, reinterpret_cast<uintptr_t>(p->exchange), reinterpret_cast<void *>(&hkMenuExchange), reinterpret_cast<void **>(&oMenuExchange), &err)) {
+        HWARN("menus: native GM_Menu lifecycle unavailable: %s", err.c_str());
+        return;
+    }
+    const decltype(&MenuFocus<Up>) hooks[] = {MenuFocus<Up>, MenuFocus<Down>, MenuFocus<Previous>, MenuFocus<Next>};
+    for (unsigned i = 0; i < 4; ++i)
+        if (!HookAdd(nullptr, reinterpret_cast<uintptr_t>(p->focus[i]), reinterpret_cast<void *>(hooks[i]),
+                     reinterpret_cast<void **>(&oFocus[i]), &err)) {
+            HWARN("menus: native keyboard traversal unavailable: %s", err.c_str());
+            return;
+        }
+#else
     if (game::g_exe) HookMenuFocus(game::Exe());
     if (game::g_exe && game::Exe().m10Tick) { m10::Init(); return; }   // 1.0's screens (menus10.cpp)
     if (!game::g_exe || !game::Exe().menuCreate) return;
@@ -983,6 +1191,7 @@ void MenusInit() {
     g_pageTable->slot[kSlotOnCreate] = reinterpret_cast<uintptr_t>(&PageOnCreate);
     g_pageTable->slot[kSlotCommand] = reinterpret_cast<uintptr_t>(&MenuCommand);
     g_tables.push_back(g_pageTable);
+#endif
     g_ok = true;
     MenuTextsHook();
 }
@@ -1001,7 +1210,7 @@ void MenusFrame() {
     for (size_t i = 0; i < g_pages.size(); i++) {
         Page *p = g_pages[i].get();
         if (!p->waiting || p->menu) continue;
-        if (R32(game::Exe().menuTop)) {
+        if (CurrentMenu()) {
             if (!PushNow(p) && !p->menu) g_pages.erase(g_pages.begin() + i);
             return;
         }
@@ -1175,6 +1384,7 @@ bool MenuControlValue(uintptr_t menu, int id, float *value) {
     return false;
 }
 
+#ifndef MML_ENGINE_PORT
 std::string MenuDefName(uintptr_t menu) { return m10::Known() ? m10::Name(menu) : DefNameOf(menu); }
 
 // The game's texts are bytes its fonts map through its language's table (tables\lang_<ll>.def, read into a record of
@@ -1182,9 +1392,10 @@ std::string MenuDefName(uintptr_t menu) { return m10::Known() ? m10::Name(menu) 
 // (tables\textdb_<ll>.def) is written in that language's Windows code page: Czech in 1250 (the game's own), the
 // western ones in 1252 (seen in the French 1.0 lab: 0xE8 is the "è" of "Piège", which 1250 read as "č").
 unsigned GameCodePage() { return game::TextCodePage(); }   // (the SDK's: mods read it the same way)
+#endif
 
 uintptr_t MenuClassOf(uintptr_t menu) {
-    uintptr_t vptr = R32(menu);
+    uintptr_t vptr = Ptr(menu);
     VTable *t = Ours(vptr);
     return t ? t->orig : vptr;
 }
@@ -1209,16 +1420,22 @@ bool MenusMethod(const std::string &method, const std::string &paramsJson, std::
             if (!g_ok) { *reply = "the menus are not known for this build"; return true; }
             // a control of an open menu (the active one unless `menu` names another) clicked in its middle by the
             // injected mouse: the game's own hit test, focus and click handling
-            uintptr_t found = 0, top = R32(game::Exe().menuTop);
+            uintptr_t found = 0, top = CurrentMenu();
             std::string want = Lower(p.value("menu", ""));
             int id = p.value("id", 0);
-            for (uintptr_t m = top; m && !found; m = R32(m + kMenuUnder)) {
+            for (uintptr_t m = top; m && !found; m = Ptr(m + kMenuUnder)) {
                 if (!want.empty() && DefNameOf(m) != want) continue;
                 for (uintptr_t c : Controls(m)) if (static_cast<int>(R32(c + kCtlId)) == id) { found = c; break; }
                 if (!want.empty() || found) break;
             }
             if (!found) { *reply = "id: a control of the open menu (menu.state lists them); menu: another open menu's name"; return true; }
+#ifdef MML_ENGINE_PORT
+            MmlEngineMenuWindow window{};
+            if (!engineMenus.describe(reinterpret_cast<void *>(top), &window)) { *reply = "no active menu"; return true; }
+            float sx = window.scale_x, sy = window.scale_y;
+#else
             float sx = game::Exe().menuScale ? RF(game::Exe().menuScale) : 1, sy = game::Exe().menuScale ? RF(game::Exe().menuScale + 4) : 1;
+#endif
             if (!(sx > 0.01f) || !(sy > 0.01f)) { *reply = "the menus' scale is not known"; return true; }
             float x = (RF(found + kCtlX) + RF(found + kCtlW) / 2) / sx, y = (RF(found + kCtlY) + RF(found + kCtlH) / 2) / sy;
             std::string err;
@@ -1328,9 +1545,10 @@ bool MenusMethod(const std::string &method, const std::string &paramsJson, std::
 
 void MenusResolutionChanged() {
     if (m10::Known()) { m10::ResolutionChanged(); return; }
+#ifndef MML_ENGINE_PORT
     if (!g_ok || !game::Exe().menuExchange) return;
     std::vector<uintptr_t> stack;
-    for (uintptr_t s = R32(game::Exe().menuTop); s && stack.size() < 32; s = R32(s + kMenuUnder)) stack.push_back(s);
+    for (uintptr_t s = CurrentMenu(); s && stack.size() < 32; s = R32(s + kMenuUnder)) stack.push_back(s);
     for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
         uintptr_t menu = *it;
         auto before = g_live.find(menu);
@@ -1342,7 +1560,7 @@ void MenusResolutionChanged() {
         // The virtual definition is answered only while this particular page is being built, as on first open.
         Page *previous = g_creating;
         g_creating = page;
-        auto exchange = [&] { reinterpret_cast<This0Fn>(game::Exe().menuExchange)(menu, nullptr); };
+        auto exchange = [&] { reinterpret_cast<This0Fn>(game::Exe().menuExchange)(menu); };
         DWORD ex = Guarded(exchange);
         g_creating = previous;
         if (ex) { HWARN("menu: resolution exchange faulted (%08X)", unsigned(ex)); break; }
@@ -1353,6 +1571,7 @@ void MenusResolutionChanged() {
             AddItems(menu, &live->second);
         }
     }
+#endif
 }
 
 } // namespace host

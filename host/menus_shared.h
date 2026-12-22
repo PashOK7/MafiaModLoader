@@ -31,10 +31,19 @@ std::vector<MenuItemInfo> MenuItemsFor(const std::string &menu);   // the items 
 bool MenuItemByHandle(int handle, MenuItemInfo *out);
 // Live placement history, kept with the controls through mod reloads.
 struct MenuPlacement { uint32_t id, after; };
+#ifdef MML_ENGINE_PORT
+bool NativePageValue(uintptr_t control, const float *set, float *value);
+const char *NativePageOwner(uintptr_t menu);
+const char *NativeItemOwner(uintptr_t menu, unsigned id);
+#endif
 
 // ---- from menus10.cpp: the same services on 1.0's screens (docs/VERSIONS.md). Game thread.
 namespace m10 {
+#ifdef MML_ENGINE_PORT
+constexpr bool Known() { return false; }
+#else
 bool Known();                                   // 1.0's screens are known (the build is 1.0 and the hooks are in)
+#endif
 const std::vector<MenuPlacement> *Placements(uintptr_t screen);
 void Init();
 void Frame();

@@ -3,7 +3,18 @@
 Options > Mods > Upscaler selects Off, AMD FSR or NVIDIA DLSS.
 The quality selection is shared. Native AA runs FSR at native size
 or selects DLAA on NVIDIA. F12 switches between FSR and DLSS.
+**DLSS Picture** exposes the Neural Rendering model A, B and C and the
+picture controls. **DLSS Compare** contains the split-screen controls.
+**DLSS Advanced** contains the NR preset, the Super Resolution preset
+(Default, J, K, L and M), and the diagnostic settings.
 The game draws its native HUD over the chosen provider's output.
+
+The optional Mafia-RE laboratory builds support FSR 3.1.6 and DLSS SR
+with their private DXVK renderer, including switching at runtime.
+Use F12 and the config service on those builds until mod menus are
+available. The local lab stage validates the vendor runtimes separately.
+FSR leaves the world at native resolution without jitter while the first
+GPU dispatch completes, discards that image and starts with fresh history.
 DLSS starts at the display resolution and lowers the render size
 after it produces a frame. If DLSS stops producing frames, the game
 returns to the display resolution and resumes upscaling when frames

@@ -108,12 +108,11 @@ bool EnsureKinematicHooks() {
     return false;
 }
 
-struct VHook { MmlMod *mod; MmlVehicleFn fn; void *user; };
-VHook g_vhook;
+#include "vehicle_step.inc"
 EngineFn oEngine;
 bool g_engineHooked;
 std::string g_engineWhy = "not asked for";
-unsigned g_steps, g_skipped, g_vfaults;
+
 
 using CarUsableFn = bool(__fastcall *)(void *car, void *edx, unsigned checks);
 CarUsableFn oCarUsable;
@@ -239,13 +238,7 @@ void WriteBody(void *car, const MmlVehicleBody *b) {
     V3 *ax = &game::at<V3>(v, x.vehAxes);
     for (int i = 0; i < 3; i++) ax[i] = {b->axes[i][0], b->axes[i][1], b->axes[i][2]};
 }
-bool Finite(const MmlVehicleBody &b) {
-    const float *f = b.pos;
-    for (int i = 0; i < 3; i++) if (!std::isfinite(b.pos[i]) || !std::isfinite(b.velocity[i]) || !std::isfinite(b.turn[i])) return false;
-    for (int i = 0; i < 3; i++) for (int k = 0; k < 3; k++) if (!std::isfinite(b.axes[i][k])) return false;
-    (void)f;
-    return true;
-}
+
 
 // The body's matrices (game_build.h vehMatrix: A, the body now, = the model frame's world matrix: rows right, up,
 // forward, the frame's place; +0x40 its inverse; vehMatrixPrev and +0x40 the step before's: Engine copies A into B
@@ -253,85 +246,24 @@ bool Finite(const MmlVehicleBody &b) {
 // model frame itself, which Move places (its local position and rotation, then its world matrix) each substep: a
 // step a mod made does the same. The frame's place is the body's position plus the frame's offset from it in the
 // body's axes, kept from before the step.
-constexpr int kMatInv = 0x40;   // (each matrix's inverse after it)
+
 using SetPosFn = void(__fastcall *)(void *frame, void *edx, const V3 *pos);
 using UpdateFn = int(__stdcall *)(void *frame);
 
-struct FrameOffset { V3 local; bool ok; };
 FrameOffset OffsetOf(void *car, const MmlVehicleBody &b) {
-    FrameOffset o{{0, 0, 0}, false};
     uint8_t *v = static_cast<uint8_t *>(car) + E().vehicle;
-    const float *a = &game::at<float>(v, E().vehMatrix);
-    V3 d{a[12] - b.pos[0], a[13] - b.pos[1], a[14] - b.pos[2]};
-    V3 fwd{b.axes[0][0], b.axes[0][1], b.axes[0][2]}, right{b.axes[1][0], b.axes[1][1], b.axes[1][2]}, up{b.axes[2][0], b.axes[2][1], b.axes[2][2]};
-    o.local = {Dot(d, right), Dot(d, up), Dot(d, fwd)};
-    o.ok = Len(o.local) < 10.0f;
-    return o;
+    return FrameShift(&game::at<float>(v, E().vehMatrix), b);
 }
 void PlaceFrame(void *car, const MmlVehicleBody &b, const FrameOffset &o) {
     uint8_t *v = static_cast<uint8_t *>(car) + E().vehicle;
-    V3 fwd = Norm({b.axes[0][0], b.axes[0][1], b.axes[0][2]}, {0, 0, 1}), right = Norm({b.axes[1][0], b.axes[1][1], b.axes[1][2]}, {1, 0, 0}),
-       up = Norm({b.axes[2][0], b.axes[2][1], b.axes[2][2]});
-    V3 p = V3{b.pos[0], b.pos[1], b.pos[2]} + (o.ok ? right * o.local.x + up * o.local.y + fwd * o.local.z : V3{0, 0, 0});
-    float *a = &game::at<float>(v, E().vehMatrix), *ai = &game::at<float>(v, E().vehMatrix + kMatInv);
-    memcpy(&game::at<float>(v, E().vehMatrixPrev), a, 64);
-    memcpy(&game::at<float>(v, E().vehMatrixPrev + kMatInv), ai, 64);
-    const V3 rows[3] = {right, up, fwd};
-    for (int i = 0; i < 3; i++) { a[i * 4] = rows[i].x; a[i * 4 + 1] = rows[i].y; a[i * 4 + 2] = rows[i].z; a[i * 4 + 3] = 0; }
-    a[12] = p.x; a[13] = p.y; a[14] = p.z; a[15] = 1;
-    const float r[3][3] = {{right.x, right.y, right.z}, {up.x, up.y, up.z}, {fwd.x, fwd.y, fwd.z}};
-    for (int i = 0; i < 3; i++) { ai[i * 4] = r[0][i]; ai[i * 4 + 1] = r[1][i]; ai[i * 4 + 2] = r[2][i]; ai[i * 4 + 3] = 0; }   // (the transpose)
-    ai[12] = -Dot(p, right); ai[13] = -Dot(p, up); ai[14] = -Dot(p, fwd); ai[15] = 1;
+    const auto pose = CarPose(b, o, &game::at<float>(v, E().vehMatrix), &game::at<float>(v, E().vehMatrixPrev));
     void *frame = game::at<void *>(car, game::kActorFrame);
     if (!frame) return;
-    game::SetLocalRotation(frame, QuatOf(M3{{right, up, fwd}}));
-    reinterpret_cast<SetPosFn>(E().frameSetPos)(frame, nullptr, &p);
+    game::SetLocalRotation(frame, pose.rotation);
+    reinterpret_cast<SetPosFn>(E().frameSetPos)(frame, nullptr, &pose.position);
     reinterpret_cast<UpdateFn>((*reinterpret_cast<void ***>(frame))[0x18 / 4])(frame);
 }
 
-struct StepCall { MmlVehicleStep *s; int r; };
-void CallStep(void *p) {
-    auto *c = static_cast<StepCall *>(p);
-    c->r = g_vhook.fn(c->s, g_vhook.user);
-}
-
-// The bridge's driver (vehicle.move): a constant velocity and turn until a time.
-struct Move { V3 velocity, turn; DWORD until; };
-std::unordered_map<void *, Move> g_moves;
-unsigned g_kinds = MML_VEHICLES_CARS;   // which vehicles the hook's mod is told of (vehicle_kinds)
-
-// A step of `dt` made by the bridge's driver: the place moved, the axes turned (Rodrigues' rotation), kept square.
-void MoveStep(const Move &m, float dt, MmlVehicleBody *b) {
-    const float *vel = &m.velocity.x, *w = &m.turn.x;
-    for (int i = 0; i < 3; i++) { b->pos[i] += vel[i] * dt; b->velocity[i] = vel[i]; b->turn[i] = w[i]; }
-    float a = Len(m.turn) * dt;
-    V3 ax[3] = {{b->axes[0][0], b->axes[0][1], b->axes[0][2]}, {b->axes[1][0], b->axes[1][1], b->axes[1][2]}, {b->axes[2][0], b->axes[2][1], b->axes[2][2]}};
-    if (a > 1e-7f) {
-        V3 k = m.turn * (1.0f / Len(m.turn));
-        float c = std::cos(a), sn = std::sin(a);
-        for (V3 &v : ax) v = v * c + Cross(k, v) * sn + k * (Dot(k, v) * (1 - c));
-    }
-    V3 fwd = Norm(ax[0], {0, 0, 1}), right = Norm(Cross(ax[2], fwd), {1, 0, 0}), up = Cross(fwd, right);
-    const V3 rows[3] = {fwd, right, up};
-    for (int i = 0; i < 3; i++) { b->axes[i][0] = rows[i].x; b->axes[i][1] = rows[i].y; b->axes[i][2] = rows[i].z; }
-}
-
-// One vehicle's step offered: the mod's hook (when it is told of this kind), then the bridge's driver. True: taken,
-// s->body is where the vehicle is after it.
-unsigned KindBit(int kind) { return kind == MML_VEHICLE_AIRPLANE ? MML_VEHICLES_AIRPLANES : MML_VEHICLES_CARS; }
-bool StepTaken(MmlVehicleStep *s) {
-    if (g_vhook.fn && (g_kinds & KindBit(s->kind)) && ModAlive(g_vhook.mod)) {
-        StepCall c{s, 0};
-        if (!ModCall(g_vhook.mod, CallStep, &c, "its vehicle hook")) g_vfaults++;
-        else if (c.r && Finite(s->body)) return true;
-    }
-    auto it = g_moves.find(s->car);
-    if (it == g_moves.end()) return false;
-    if (static_cast<int>(GetTickCount() - it->second.until) >= 0) { g_moves.erase(it); return false; }
-    MoveStep(it->second, s->dt, &s->body);
-    return true;
-}
-bool StepWanted(int kind) { return (g_vhook.fn && (g_kinds & KindBit(kind))) || !g_moves.empty(); }
 
 // A car woken as Tick wakes one (C_Vehicle::Tick when +0xC60 is set): awake, not calm, its rest counters (both
 // builds: +4 the ms within 0.15 m of the place at +8, flags +4 the ms calm; 4000 and 1000 ms put it to sleep) started
@@ -470,15 +402,9 @@ int PlayerLock(MmlMod *mod, int on) {
 }
 
 int VehicleHook(MmlMod *mod, MmlVehicleFn fn, void *user) {
-    if (!fn) { if (g_vhook.mod == mod) { g_vhook = VHook{}; g_kinds = MML_VEHICLES_CARS; } return 1; }
     std::string err;
-    if (!EnsureEngineHook(&err)) { Log(MML_LOG_WARN, ModIdOf(mod), "vehicle_hook: %s", err.c_str()); return 0; }
-    if (g_vhook.fn && g_vhook.mod != mod) {
-        Log(MML_LOG_WARN, ModIdOf(mod), "vehicle_hook: replaces %s's", ModIdOf(g_vhook.mod));
-        g_kinds = MML_VEHICLES_CARS;
-    }
-    g_vhook = VHook{mod, fn, user};
-    return 1;
+    if (fn && !EnsureEngineHook(&err)) { Log(MML_LOG_WARN, ModIdOf(mod), "vehicle_hook: %s", err.c_str()); return 0; }
+    return RegisterVehicleHook(mod, fn, user);
 }
 
 int VehicleKinds(MmlMod *mod, unsigned kinds) {
@@ -487,6 +413,13 @@ int VehicleKinds(MmlMod *mod, unsigned kinds) {
     if ((kinds & MML_VEHICLES_AIRPLANES) && !EnsurePlaneHooks(&err)) { Log(MML_LOG_WARN, ModIdOf(mod), "vehicle_kinds: %s", err.c_str()); return 0; }
     g_kinds = kinds & (MML_VEHICLES_CARS | MML_VEHICLES_AIRPLANES);
     return 1;
+}
+
+int VehicleWake(void *car) {
+    if (GetCurrentThreadId() != MainThread() || !game::g_exe || !car ||
+        KindOf(car) != MML_VEHICLE_CAR || !BodyKnown()) return 0;
+    auto f = [&] { WakeVehicle(static_cast<uint8_t *>(car) + E().vehicle); };
+    return Guarded(f) ? 0 : 1;
 }
 
 int VehicleBody(void *car, MmlVehicleBody *read, const MmlVehicleBody *write) {
@@ -498,6 +431,17 @@ int VehicleBody(void *car, MmlVehicleBody *read, const MmlVehicleBody *write) {
         if (read) ReadBody(car, read);
     };
     return Guarded(f) ? 0 : 1;
+}
+
+#include "car_state.inc"
+
+int CarDriveState(void *car, MmlCarDriveState *state) {
+    if (GetCurrentThreadId() != MainThread() || !game::g_exe || !car || !state) return 0;
+    __try {
+        if (state->size < sizeof *state || KindOf(car) != MML_VEHICLE_CAR || !BodyKnown()) return 0;
+        *state = ReadDriveState(car, E(), E().vehGear - 4, E().vehGear + 0x7c);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
 int CarDynamics(void *car, MmlCarDynamics *state) {
@@ -611,7 +555,7 @@ int VehicleSupportHook(MmlMod *mod, MmlVehicleSupportFn fn, void *user) {
 void ControlModGone(MmlMod *mod) {
     ControlKinematicModGone(mod);
     if (g_support.mod == mod) g_support = {};
-    if (g_vhook.mod == mod) { g_vhook = VHook{}; g_kinds = MML_VEHICLES_CARS; }
+    DropVehicleHook(mod);
     if (mod && g_lockedBy == mod && g_locked) { SetLock(false); g_lockedBy = nullptr; }
 }
 void ControlMissionClose() {   // (the player goes with the mission: the next one's starts free)
@@ -624,28 +568,11 @@ void ControlMissionClose() {   // (the player goes with the mission: the next on
     g_lockedPlayer = nullptr;
 }
 
-int HumanKinematic(MmlMod *mod, void *human, bool enabled) {
-    if (GetCurrentThreadId() != MainThread() || !mod || !human) return 0;
-    auto found = g_kinematic.find(human);
-    if (found != g_kinematic.end() && found->second.owner != mod) return 0;
-    if (!enabled) { g_kinematic.erase(human); return 1; }
-    if (!KinematicOnFoot(human) || !EnsureKinematicHooks()) return 0;
-    g_kinematic.try_emplace(human, KinematicControl{mod});
-    return 1;
-}
-
-int HumanKinematicMove(MmlMod *mod, void *human, const MmlVec3 *world) {
-    if (GetCurrentThreadId() != MainThread() || !world || !std::isfinite(world->x) ||
-        !std::isfinite(world->y) || !std::isfinite(world->z)) return 0;
-    auto found = g_kinematic.find(human);
-    if (found == g_kinematic.end() || found->second.owner != mod || !KinematicOnFoot(human)) return 0;
+static int PlaceKinematic(void *human, const MmlVec3 *world, bool updateSector) {
     using ActorPosition = void(__fastcall *)(void *, void *, float, float, float);
     using FramePosition = void(__fastcall *)(void *, void *, const V3 *);
     using SceneMoved = void(__fastcall *)(void *, void *, void *);
     const auto &e = E();
-    const ULONGLONG now = GetTickCount64();
-    const bool updateSector = now - found->second.sectorUpdate >= 500;
-    if (updateSector) found->second.sectorUpdate = now;
     bool moved = false;
     auto place = [&] {
         void *frame = game::at<void *>(human, game::kActorFrame);
@@ -661,14 +588,10 @@ int HumanKinematicMove(MmlMod *mod, void *human, const MmlVec3 *world) {
     return !Guarded(place) && moved;
 }
 
+#include "kinematic.inc"
+
 void ControlActorGone(void *actor) { g_kinematic.erase(actor); }
 
-void ControlKinematicModGone(MmlMod *mod) {
-    for (auto it = g_kinematic.begin(); it != g_kinematic.end();) {
-        if (it->second.owner == mod) it = g_kinematic.erase(it);
-        else ++it;
-    }
-}
 
 bool ControlMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok) {
     if (method == "vehicle.trace") return CarTraceMethod(paramsJson, reply, ok);

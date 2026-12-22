@@ -1,25 +1,35 @@
-// Automatic, bounded pedestrian incident capture at native D3D8 indexed draws.
+// Automatic, bounded pedestrian incident capture at indexed scene draws.
 // Diagnostic only: no ragdoll/animation/vertex/audio writes and no desktop input.
 #include <windows.h>
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <cerrno>
+#include <cstdlib>
 #include <deque>
 #include <string>
 #include <unordered_map>
 #include <vector>
 #include "json.hpp"
+#include "mml/mml.h"
+#include "mml/draw_sample.h"
+#ifndef MML_ENGINE_PORT
 #include "mml/game/draw_probe.h"
+#endif
 #include "mml/path.h"
 
 using json=nlohmann::json;
 namespace {
 const MmlHost *H;MmlMod *M;
+#ifndef MML_ENGINE_PORT
 mml_draw_probe::Probe probe;
+#endif
 using Sample=mml_draw_probe::Sample;
 std::unordered_map<const void *,void *> targets;
 std::vector<MmlPedestrian> pedestrians;
-std::deque<Sample> recent;
+// Keep the identity seen at draw time. A despawn can free the visual before a hit or status call.
+struct Seen : Sample { void *model; };
+std::deque<Seen> recent;
 void *manual=nullptr;
 bool hooked=false;
 bool wrapped=false;
@@ -54,9 +64,7 @@ bool Select(const void *visual,void *){
     lastSelectedModel=nullptr;
     for(int n=0;visual&&n<24;n++){
         if(targets.count(visual)){lastSelectedModel=const_cast<void *>(visual);return true;}
-        const void *parent=nullptr;
-        if(!H->mem_read(reinterpret_cast<uintptr_t>(visual)+game::kFrameParent,&parent,sizeof parent))break;
-        visual=parent;
+        visual=H->frame_parent(M,const_cast<void *>(visual));
     }
     return false;
 }
@@ -68,7 +76,7 @@ void Receive(const Sample &s,void *){
     // Keep distinct ranges; repeated material passes of the same range add no position evidence.
     if(std::any_of(recent.rbegin(),recent.rend(),[&](const Sample &p){return p.frame==s.frame&&p.visual==s.visual&&
         p.first==s.first&&p.range_vertices==s.range_vertices;}))return;
-    recent.push_back(s);while(recent.size()>512||(!recent.empty()&&s.ms-recent.front().ms>1000))recent.pop_front();
+    recent.push_back({s,model});while(recent.size()>512||(!recent.empty()&&s.ms-recent.front().ms>1000))recent.pop_front();
     for(auto &i:incidents)if(i.serial&&!i.saved&&i.model==model&&s.ms>=i.start&&s.ms-i.start<=i.duration){
         const auto previous=std::find_if(i.after.rbegin(),i.after.rend(),[&](const Sample &p){
             return p.visual==s.visual&&p.first==s.first&&p.range_vertices==s.range_vertices;});
@@ -117,19 +125,23 @@ void Hit(void *actor,void *model,uint64_t duration=1600){
     if(!actor||!model)return;
     auto &i=incidents[serial%incidents.size()];if(i.serial&&!i.saved)Save(i);
     i={};i.serial=++serial;i.actor=actor;i.model=model;i.start=GetTickCount64();i.duration=duration;
-    for(const auto &s:recent)if(Select(s.visual,nullptr)&&lastSelectedModel==model&&i.start-s.ms<500)i.before.push_back(s);
+    for(const auto &s:recent)if(s.model==model&&i.start-s.ms<500)i.before.push_back(s);
     targets[model]=actor;
 }
-void Refresh(){
-    targets.clear();
+int ReadPedestrians(){
     const int n=H->pedestrians_list(M,nullptr,0);pedestrians.resize(std::min(512,std::max(n,0)));
     for(auto &p:pedestrians)p.size=sizeof p;
     const int got=H->pedestrians_list(M,pedestrians.data(),static_cast<int>(pedestrians.size()));
-    for(int n=0;n<std::min(got,static_cast<int>(pedestrians.size()));n++)
+    return std::min(got,static_cast<int>(pedestrians.size()));
+}
+void Refresh(){
+    targets.clear();
+    const int count=ReadPedestrians();
+    for(int n=0;n<count;n++)
         if(pedestrians[n].spawned&&pedestrians[n].model)targets[pedestrians[n].model]=pedestrians[n].element;
     std::array<void *,256> humans{};const int hn=H->humans_list(M,humans.data(),static_cast<int>(humans.size()));
     for(int n=0;n<std::min(hn,static_cast<int>(humans.size()));n++){
-        void *model=nullptr;H->mem_read(reinterpret_cast<uintptr_t>(humans[n])+game::kActorFrame,&model,sizeof model);
+        void *model=H->actor_frame(M,humans[n]);
         if(model)targets[model]=humans[n];
     }
     if(manual)targets[manual]=manual;
@@ -138,18 +150,28 @@ void Refresh(){
 }
 int Reply(MmlReply *r,const json &j){const auto text=j.dump();H->reply_append(r,text.c_str(),text.size());return 0;}
 int Status(const char *,MmlReply *r,void *){
-    json out={{"hooked",hooked},{"wrapped",wrapped},{"faults",probe.faults},{"draws",draws},{"matched",matched},{"copies_kept",probe.copiesKept},
+    json out={{"hooked",hooked},{"wrapped",wrapped},{"draws",draws},{"matched",matched},
         {"targets",targets.size()},{"incidents",serial},{"written",written},{"dropped",dropped},
-        {"last_file",lastFile},{"last_error",lastError},{"recent",json::array()}};
-    for(auto it=recent.rbegin();it!=recent.rend()&&out["recent"].size()<8;++it){
-        if(manual&&(!Select(it->visual,nullptr)||lastSelectedModel!=manual))continue;
+        {"faults",0},{"copies_kept",0},{"last_file",lastFile},{"last_error",lastError},{"recent",json::array()}};
+#ifndef MML_ENGINE_PORT
+    if(!wrapped){out["faults"]=probe.faults;out["copies_kept"]=probe.copiesKept;}
+#endif
+        for(auto it=recent.rbegin();it!=recent.rend()&&out["recent"].size()<8;++it){
+        if(manual&&it->model!=manual)continue;
         out["recent"].push_back(Row(*it,it->ms));
     }
     return Reply(r,out);
 }
 int Target(const char *params,MmlReply *r,void *){
     const auto j=json::parse(params?params:"{}",nullptr,false);if(j.is_discarded())return 1;
-    if(j.contains("model")){const auto s=j["model"].get<std::string>();manual=reinterpret_cast<void *>(strtoul(s.c_str(),nullptr,0));}
+    if(j.contains("model")){
+        if(!j["model"].is_string())return 1;
+        const auto s=j["model"].get<std::string>();
+        char *end=nullptr;errno=0;
+        const auto addr=std::strtoull(s.c_str(),&end,0);
+        if(errno||!addr||addr>UINTPTR_MAX||end!=s.c_str()+s.size()||s.find_first_of("-+ \t\r\n")!=std::string::npos)return 1;
+        manual=reinterpret_cast<void *>(static_cast<uintptr_t>(addr));
+    }
     else manual=nullptr;
     Refresh();recent.clear();return Reply(r,{{"model",Hex(manual)}});
 }
@@ -158,31 +180,58 @@ int Mark(const char *,MmlReply *r,void *){if(!manual)return Reply(r,{{"error","s
 int IncidentRead(const char *,MmlReply *r,void *){if(!serial)return Reply(r,{{"error","no incident"}});
     return Reply(r,Dump(incidents[(serial-1)%incidents.size()]));}
 void Reset(){for(auto &i:incidents)if(i.serial&&!i.saved)Save(i);
-    targets.clear();recent.clear();manual=nullptr;probe.Clear();}
+    targets.clear();recent.clear();manual=nullptr;
+#ifndef MML_ENGINE_PORT
+    if(!wrapped)probe.Clear();
+#endif
+}
 }
 MML_EXPORT uint32_t mml_mod_api(void){return MML_API_VERSION;}
 MML_EXPORT int mml_mod_load(const MmlHost *h,MmlMod *m){
-    H=h;M=m;if(!MML_HAS(H,pedestrians_list)||!game::Detect(H->module_base("LS3DF.dll")))return 1;
+    H=h;M=m;
+    if(!MML_HAS(H,pedestrians_list)||!MML_HAS(H,humans_list)||!MML_HAS(H,frame_parent)||
+       !MML_HAS(H,actor_frame)||!MML_HAS(H,render_device))return 1;
     wrapped=H->render_device(9)!=nullptr;
-    hooked=wrapped?MML_HAS(H,scene_draw_geometry)&&H->scene_draw_observe(M,WrappedDraw,nullptr):probe.Begin(H,M,Select,Receive,nullptr);
+    hooked=wrapped&&MML_HAS(H,scene_draw_geometry)&&MML_HAS(H,scene_draw_observe)&&H->scene_draw_observe(M,WrappedDraw,nullptr);
+#ifndef MML_ENGINE_PORT
+    if(!wrapped&&game::Detect(H->module_base("LS3DF.dll")))hooked=probe.Begin(H,M,Select,Receive,nullptr);
+#endif
     if(!hooked)return 1;
     H->subscribe(M,MML_EVENT_FRAME,[](const MmlEvent *,void *){Refresh();},nullptr);
-    H->subscribe(M,MML_EVENT_RENDER_BEGIN,[](const MmlEvent *e,void *){inWorld=e->world!=0;if(inWorld&&!wrapped)probe.Frame(e->device);},nullptr);
-    H->subscribe(M,MML_EVENT_RENDER_WORLD,[](const MmlEvent *e,void *){if(e->world){inWorld=false;if(!wrapped)probe.AfterWorld();}},nullptr);
+    H->subscribe(M,MML_EVENT_RENDER_BEGIN,[](const MmlEvent *e,void *){
+        inWorld=e->world!=0;
+#ifndef MML_ENGINE_PORT
+        if(inWorld&&!wrapped)probe.Frame(e->device);
+#endif
+    },nullptr);
+    H->subscribe(M,MML_EVENT_RENDER_WORLD,[](const MmlEvent *e,void *){
+        if(!e->world)return;
+        inWorld=false;
+#ifndef MML_ENGINE_PORT
+        if(!wrapped)probe.AfterWorld();
+#endif
+    },nullptr);
     H->subscribe(M,MML_EVENT_PEDESTRIAN_HIT,[](const MmlEvent *e,void *){
         if(!e->actor||!e->hit||e->hit->taken)return;
-        void *model=nullptr;H->mem_read(reinterpret_cast<uintptr_t>(e->actor)+0x40,&model,sizeof model);Hit(e->actor,model);
+        const int count=ReadPedestrians();
+        for(int i=0;i<count;i++)if(pedestrians[i].element==e->actor){Hit(e->actor,pedestrians[i].model);break;}
     },nullptr);
     H->subscribe(M,MML_EVENT_HUMAN_HIT,[](const MmlEvent *e,void *){
         if(!e->actor||!e->hit||e->hit->taken||!e->hit->was_alive||e->hit->alive)return;
-        void *model=nullptr;H->mem_read(reinterpret_cast<uintptr_t>(e->actor)+game::kActorFrame,&model,sizeof model);Hit(e->actor,model,4000);
+        Hit(e->actor,H->actor_frame(M,e->actor),4000);
     },nullptr);
     for(auto event:{MML_EVENT_MISSION_CLOSE,MML_EVENT_GAME_LOADED})
         H->subscribe(M,event,[](const MmlEvent *,void *){Reset();},nullptr);
-    H->command(M,"status","Native D3D8 CPU-skin draw matches and immutable incident files",Status,nullptr);
+    H->command(M,"status","Scene draw matches and immutable incident files",Status,nullptr);
     H->command(M,"target","Optional test/inspection model frame: {model: 0x...}; {} clears",Target,nullptr);
     H->command(M,"mark","Capture a manual model transition for diagnostic validation",Mark,nullptr);
     H->command(M,"incident","Most recent captured transition, before and after native draw samples",IncidentRead,nullptr);
     Refresh();return 0;
 }
-MML_EXPORT void mml_mod_unload(MmlMod *){Reset();if(wrapped)H->scene_draw_observe(M,nullptr,nullptr);else probe.End();}
+MML_EXPORT void mml_mod_unload(MmlMod *){
+    Reset();
+    if(wrapped)H->scene_draw_observe(M,nullptr,nullptr);
+#ifndef MML_ENGINE_PORT
+    else probe.End();
+#endif
+}

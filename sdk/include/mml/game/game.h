@@ -61,6 +61,7 @@ constexpr int kHumanHealthMax = 0x604;   // (the properties' maxima: +0x600..; t
 // G_Inventory, embedded at C_human +0x480 (both builds): +0x08 the extra items' count, +0x20 the item in the hand,
 // +0x30 five belt slots, +0x80 the coat's (a big weapon), +0x90 four extra items, +0xD0 the one put away in a car;
 // each an S_GameItem of 0x10 bytes: u16 id (0: empty), u16, u32 rounds in it, u32 in reserve, u32.
+// The console message flag at +0xE0 and three padding bytes complete the 0xE4-byte inventory.
 constexpr int kHumanInventory = 0x480;
 // The fall (C_human::MovementIntern, both builds): the state +0x40C (game_build.h humanState) is 3 while he is in the
 // air; each frame the fall's speed +0x418 (m/s, down) grows by 9.81 t; on landing the state turns 1 and a speed of 8

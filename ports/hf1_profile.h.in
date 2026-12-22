@@ -1,0 +1,5 @@
+// Private constants for a single verified release. Do not select by version string.
+#pragma once
+namespace hf1 {
+inline constexpr char profileJson[] = R"hf1(@HF1_PROFILE@)hf1";
+}

@@ -18,8 +18,6 @@
 #include <cstdio>
 #include <cstring>
 #include "mml/mml.h"
-#include "mml/game/game_build.h"
-#include "mml/game/game.h"
 #include "shaders/PsPulse.h"
 
 namespace {
@@ -61,10 +59,10 @@ double Now() { return GetTickCount64() / 1000.0; }
 bool PlayerPos(float out[3]) {
     int state = H->mission_state();
     if ((state != MML_MISSION_RUNNING && state != MML_MISSION_PAUSED) || !strcmp(H->mission_name(), "00menu")) return false;
-    void *p = game::Player();
-    if (!p) return false;
-    void *at = game::PlayerCar() ? game::PlayerCar() : p;
-    V3 pos = game::ActorWorldPos(at);
+    void *at = H->player_car(M);
+    if (!at) at = H->human_player(M);
+    MmlVec3 pos{};
+    if (!at || !H->actor_world_position(M, at, &pos)) return false;
     out[0] = pos.x; out[1] = pos.y; out[2] = pos.z;
     return true;
 }
@@ -132,10 +130,7 @@ MML_EXPORT int mml_mod_load(const MmlHost *host, MmlMod *mod) {
     H = host;
     M = mod;
     if (!MML_HAS(H, gfx_pass)) return 1;   // a loader without the graphics bridge
-    if (!game::Detect(H->module_base("LS3DF.dll"))) {
-        H->log(M, MML_LOG_ERROR, "not a build of the game whose addresses are known");
-        return 2;
-    }
+    if (!MML_HAS(H, player_car) || !MML_HAS(H, human_player) || !MML_HAS(H, actor_world_position)) return 2;
     ReadSettings();
     g_pass = H->gfx_pass(M, 100, Pass, nullptr);
     if (g_pass && MML_HAS(H, gfx_pass_views)) H->gfx_pass_views(M, g_pass, 1);   // the wave in mirrors and reflections too

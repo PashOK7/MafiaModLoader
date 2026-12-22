@@ -81,6 +81,7 @@ const Range *Hit(const std::vector<Range> &ranges, uintptr_t a) {
     return nullptr;
 }
 
+#ifndef _WIN64
 // A return address into the ranges among the frames the thread will return through: the chain of saved EBPs, from
 // its EBP up to the top of its stack. Not every word of the stack: a frame's uninitialised locals hold stale return
 // addresses (DLL_THREAD_ATTACH runs every DLL's CRT on each new thread's stack), and one of those kept a test's DLL
@@ -102,6 +103,8 @@ uintptr_t WalkFrames(const std::vector<Range> &ranges, uintptr_t esp, uintptr_t 
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
     return 0;
 }
+
+#endif
 
 uintptr_t StartAddress(HANDLE thread) {   // where the thread began (ThreadQuerySetWin32StartAddress)
     using QueryFn = LONG(NTAPI *)(HANDLE, ULONG, void *, ULONG, ULONG *);
@@ -201,6 +204,20 @@ std::vector<BusyThread> ThreadsInDir(const std::string &liveDir) {
         uintptr_t start = StartAddress(t);
         if (SuspendThread(t) != static_cast<DWORD>(-1)) {
             CONTEXT c{};
+#ifdef _WIN64
+            // Optimized Win64 code has unwind records and usually no linked list of frames.
+            c.ContextFlags = CONTEXT_FULL;
+            if (GetThreadContext(t, &c)) {
+                uintptr_t pcs[512];
+                int count = StackOf(&c, pcs, 512);
+                for (int j = 0; j < count; ++j) {
+                    if (!Hit(ranges, pcs[j])) continue;
+                    seen[i] = Seen{tids[i], c.Rip, pcs[j], j ? "returns to" : "at"};
+                    break;
+                }
+                if (!seen[i].hit && Hit(ranges, start)) seen[i] = Seen{tids[i], c.Rip, start, "began at"};
+            }
+#else
             c.ContextFlags = CONTEXT_CONTROL;   // (Eip, Esp, Ebp)
             if (GetThreadContext(t, &c)) {
                 uintptr_t ret = 0;
@@ -208,6 +225,7 @@ std::vector<BusyThread> ThreadsInDir(const std::string &liveDir) {
                 else if ((ret = WalkFrames(ranges, c.Esp, c.Ebp)) != 0) seen[i] = Seen{tids[i], c.Eip, ret, "returns to"};
                 else if (Hit(ranges, start)) seen[i] = Seen{tids[i], c.Eip, start, "began at"};
             }
+#endif
             ResumeThread(t);
         }
         CloseHandle(t);

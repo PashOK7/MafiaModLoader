@@ -5,7 +5,9 @@
   "type": "native",
   "entry": "hover.dll",
   "enabled": false,
-  "builds": ["1.2", "1.0"],
+  "builds": ["1.2", "1.0", "mafia-re-x86", "mafia-re-x64"],
+  "requires_sdk": ["vehicle_hook", "vehicle_wake", "human_motion_state", "human_player", "action_capture", "action_held", "action_slot", "world_ray", "command", "config_number", "config_string", "hotkey", "log", "reply_append", "subscribe"],
+  "requires_events": ["CONFIG_CHANGED", "MISSION_CLOSE"],
   "load_order": 100,
   "depends": []
 }

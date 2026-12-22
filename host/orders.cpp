@@ -42,17 +42,25 @@
 #include <cmath>
 #include <cstdio>
 #include "json.hpp"
+#include "mml/engine_orders.h"
+#ifdef MML_ENGINE_PORT
+#include "../ports/scene.h"
+#include "../ports/services.h"
+#else
 #include "mml/game/game.h"
 #include "mml/game/game_build.h"
+#endif
 
 using json = nlohmann::json;
 
 namespace host {
 namespace {
 
+#ifndef MML_ENGINE_PORT
 constexpr int kProgram = 0xA9C;            // C_entity: its C_program
 constexpr int kFlags = 0xF08;              // its script / AI flags
 constexpr int kAiState = 0xF40;
+#endif
 constexpr uint32_t kScriptDrives = 0x200, kActionRuns = 0x800;
 constexpr const char *kStartEvent = "event 60003";   // what ForceScript's SetEvent(0xEA63) jumps to
 // the order's end: he waits there in his script, ticked (the label is the loader's: an order's code keeps off 60003)
@@ -60,6 +68,7 @@ constexpr const char *kIdleTail = "label 60003\nwait 1000\ngoto 60003";
 constexpr unsigned kIdleTailLines = 3;
 constexpr const char *kToIdle = "goto 60003";   // what the code's own `end` becomes
 
+#ifndef MML_ENGINE_PORT
 using ForceFn = char(__fastcall *)(void *self, void *edx, char keep);
 
 // The chase manager (C_sledovacka, the same in both builds: knowledge/notes/game.md "Drives and the road network"):
@@ -67,7 +76,9 @@ using ForceFn = char(__fastcall *)(void *self, void *edx, char keep);
 // +0x1C flags (0x100000 unsticking), +0x28 the unsticking's time (ms; also how long the car has stood before it).
 constexpr int kGameChase = 0x2B18, kChaseRecords = 0x14, kChaseRecordsEnd = 0x18, kChaseRecordSize = 0x44;
 constexpr int kChaseCar = 0x00, kChaseDriver = 0x04, kChaseFlags = 0x1C, kChaseUnstickMs = 0x28;
+#endif
 constexpr uint32_t kChaseUnstick = 0x100000;
+#ifndef MML_ENGINE_PORT
 // C_driver (both builds): its way a vector at +0x164 (end +0x168) of 0x70-byte nodes, the position first and the
 // speed at +0x48 (m/s); the node it drives to +0x170, the one an unsticking goes back to +0x78 (Tick puts the cursor
 // there when it finds the car stuck; the unsticking's Tick sets the cursor back to it, and the manager takes a
@@ -76,6 +87,7 @@ constexpr uint32_t kChaseUnstick = 0x100000;
 constexpr int kDriverPath = 0x164, kDriverPathEnd = 0x168, kDriverNodeSize = 0x70, kDriverNodeSpeed = 0x48;
 constexpr int kDriverCursor = 0x170, kDriverResume = 0x78;
 constexpr int kDriverFlags = 0x19C, kDriverRoadSpeeds = 0x298;
+#endif
 constexpr uint32_t kDriverReverse = 1;
 constexpr float kTurnAbove = 1.5707964f;   // the way's first leg further than this from the car's forward: turned first
 constexpr float kCalmMetres = 6.0f;         // the game's own unsticking ended once the car is this far from where it stood
@@ -100,7 +112,7 @@ struct Goal {
 
 struct Order {
     int id = 0;
-    MmlMod *mod = nullptr;      // null: the bridge's
+    std::string owner;          // completion may outlive the issuing mod
     void *human = nullptr;
     std::string code;           // as asked (a drive's is made anew each time it is given: kGoalDrive)
     std::vector<void *> acts;   // act[]
@@ -115,7 +127,7 @@ struct Order {
     bool ended = false;
     // a drive's start, each time it is given: its record looked for until the game has planned the way
     bool planned = false, turning = false;
-    uintptr_t driver = 0;       // the C_driver it was planned with
+    void *driver = nullptr;     // identity only, reacquire the drive view each tick
     int turnMs = 0;
     std::string started;        // what was done at the start ("turned", "placed", "on its way"...)
     float startAngle = -1;      // degrees between the car's forward and its way's first leg
@@ -127,9 +139,10 @@ std::vector<Order> g_orders;   // one a person: his last
 int g_nextId = 1;
 
 uint32_t R32(uintptr_t a) { uint32_t v = 0; MemRead(a, &v, 4); return v; }
+unsigned ReadWord(unsigned *p) { return R32(reinterpret_cast<uintptr_t>(p)); }
 std::string Hex(uintptr_t v) {
-    char b[16];
-    snprintf(b, sizeof b, "0x%08X", static_cast<unsigned>(v));
+    char b[24];
+    snprintf(b, sizeof b, "0x%0*llX", static_cast<int>(2 * sizeof v), static_cast<unsigned long long>(v));
     return b;
 }
 template <class F> DWORD Guarded(F &f) {
@@ -145,10 +158,33 @@ void ReleaseFrames(Order &o) {
     o.frames.clear();
 }
 
+#ifdef MML_ENGINE_PORT
+MmlEngineOrders source{};
+V3 Position(void *actor) {
+    MmlVec3 p{};
+    ActorWorldPosition(actor, &p);
+    return {p.x, p.y, p.z};
+}
+bool IsEntity(void *actor) {
+    return EngineOrdersReady() && engine::known(actor, true) && engine::world.type(actor) == MML_ACTOR_HUMAN;
+}
+void *Seat(void *actor) { return engine::world.vehicle(actor); }
+uintptr_t Program(void *a) { return reinterpret_cast<uintptr_t>(source.program(a)); }
+unsigned Flags(void *a) { return source.flags(a); }
+unsigned AiState(void *a) { return source.aiState(a); }
+bool IsCar(void *a) { return engine::known(a, false) && engine::world.type(a) == MML_ACTOR_CAR; }
+#else
+V3 Position(void *actor) { return game::ActorWorldPos(actor); }
+void *Seat(void *actor) { return reinterpret_cast<void *>(R32(reinterpret_cast<uintptr_t>(actor) + game::kHumanVehicle)); }
+uintptr_t Program(void *a) { return reinterpret_cast<uintptr_t>(a) + kProgram; }
+unsigned Flags(void *a) { return R32(reinterpret_cast<uintptr_t>(a) + kFlags); }
+unsigned AiState(void *a) { return R32(reinterpret_cast<uintptr_t>(a) + kAiState); }
+bool IsCar(void *a) { return R32(reinterpret_cast<uintptr_t>(a) + game::kActorType) == MML_ACTOR_CAR; }
 bool IsEntity(void *human) {
     if (!human || !game::g_exe) return false;
     return R32(reinterpret_cast<uintptr_t>(human) + game::kActorType) == game::kActorTypeEntity;
 }
+#endif
 
 // The code's own `end` lines (the command alone, a comment after it allowed) made a jump to the loader's wait: the
 // program never reaches END (see the top), and the line numbers stay the code's.
@@ -184,7 +220,7 @@ json Outcome(const Order &o) {
     const Goal &g = o.goal;
     if (g.kind == kGoalPlace || g.kind == kGoalDrive) {
         void *who = g.kind == kGoalDrive && g.car ? g.car : o.human;
-        V3 at = game::ActorWorldPos(who);
+        V3 at = Position(who);
         float d = Len(at - V(g.to));
         float dEnd = g.hasRoadEnd ? Len(at - V(g.roadEnd)) : d;
         j["arrived"] = d <= g.radius || dEnd <= g.radius;
@@ -194,7 +230,7 @@ json Outcome(const Order &o) {
             j["road_end_distance"] = std::round(dEnd * 100) / 100;
         }
     } else if (g.kind == kGoalSeat) {
-        j["seated"] = R32(reinterpret_cast<uintptr_t>(o.human) + game::kHumanVehicle) == reinterpret_cast<uintptr_t>(g.car);
+        j["seated"] = Seat(o.human) == g.car;
     }
     if (g.kind == kGoalDrive && !o.started.empty()) {
         j["start"] = o.started;
@@ -225,36 +261,58 @@ json StateJson(const MmlOrderState &s, const Order *o) {
 // A drive's code, made anew each time it is given: into the car first unless he sits in it already (MOVE_TO_CAR to
 // the driver's door, USECAR in), then CAR_MOVETO, which takes only someone sitting in that car (C_entity +0x98).
 std::string DriveCode(const Order &o) {
-    bool in = R32(reinterpret_cast<uintptr_t>(o.human) + game::kHumanVehicle) == reinterpret_cast<uintptr_t>(o.goal.car);
+    bool in = Seat(o.human) == o.goal.car;
     std::string code = in ? "" : "enemy_move_to_car 0, 0\nenemy_usecar 0, 0\n";
     return code + "enemy_car_moveto 0, 0" + (o.goal.stop ? ", stop" : "");
 }
 
-void W32(uintptr_t a, uint32_t v) { MemWrite(a, &v, 4); }
-float F32(uintptr_t a) { float v = 0; MemRead(a, &v, 4); return v; }
-
-// The chase manager's record of a car (ENEMY_CAR_MOVETO's), or 0: looked up anew each time (its vector moves).
-uintptr_t ChaseRecord(void *car) {
+// Reacquire the pointers even when the previous tick had a valid driver.
+// Both the chase list and the path are movable vectors.
+bool CurrentDrive(void *car, MmlEngineDrive &v) {
+#ifdef MML_ENGINE_PORT
+    int found = 0;
+    if (!car || !engine::attempt([&] { found = source.drive(car, &v); }) || !found) return false;
+#else
     void *g = game::Game();
-    if (!g || !car) return 0;
+    if (!g || !car) return false;
     uintptr_t m = reinterpret_cast<uintptr_t>(g) + kGameChase;
-    uint32_t b = R32(m + kChaseRecords), e = R32(m + kChaseRecordsEnd);
-    if (!b || e <= b || (e - b) % kChaseRecordSize || (e - b) / kChaseRecordSize > 256) return 0;
-    for (uint32_t r = b; r < e; r += kChaseRecordSize)
-        if (R32(r + kChaseCar) == reinterpret_cast<uintptr_t>(car)) return r;
-    return 0;
+    uintptr_t b = R32(m + kChaseRecords), e = R32(m + kChaseRecordsEnd);
+    if (!b || e <= b || (e - b) % kChaseRecordSize || (e - b) / kChaseRecordSize > 256) return false;
+    uintptr_t r = b;
+    while (r < e && R32(r + kChaseCar) != reinterpret_cast<uintptr_t>(car)) r += kChaseRecordSize;
+    if (r >= e) return false;
+    uintptr_t d = R32(r + kChaseDriver);
+    if (!d) return false;
+    const auto start = R32(d + kDriverPath), end = R32(d + kDriverPathEnd);
+    if (end < start || (end - start) % kDriverNodeSize) return false;
+    auto word = [](uintptr_t p) { return reinterpret_cast<unsigned *>(p); };
+    v = {reinterpret_cast<void *>(d), word(r + kChaseFlags), word(r + kChaseUnstickMs), word(d + kDriverCursor),
+         word(d + kDriverResume), word(d + kDriverFlags), reinterpret_cast<unsigned char *>(d + kDriverRoadSpeeds),
+         reinterpret_cast<void *>(start), (end - start) / kDriverNodeSize, kDriverNodeSize, kDriverNodeSpeed};
+#endif
+    return v.driver && v.flags && v.timer && v.cursor && v.resume && v.state && v.roadSpeeds &&
+           v.count <= 0xffff && (!v.count || (v.nodes && v.stride >= 12 && v.stride <= 4096 && v.speed <= v.stride - 4));
 }
 
-// An unsticking ended as the game ends its own (Tick: the flag, +0x298, the time), and the reverse with it; not
-// when the record is another drive's now.
+bool ChangeTurn(const MmlEngineDrive &v, bool begin) {
+    auto apply = [&] {
+        if (begin) {
+            *v.resume = *v.cursor;
+            *v.state |= kDriverReverse;
+            *v.flags |= kChaseUnstick;
+        } else {
+            *v.flags &= ~kChaseUnstick;
+            *v.state &= ~kDriverReverse;
+        }
+        *v.timer = 0;
+        *v.roadSpeeds = begin ? 1 : 0;
+    };
+    return Guarded(apply) == 0;
+}
+
 void EndUnstick(Order &o) {
-    uintptr_t rec = ChaseRecord(o.goal.car);
-    if (!rec || R32(rec + kChaseDriver) != o.driver) return;
-    W32(rec + kChaseFlags, R32(rec + kChaseFlags) & ~kChaseUnstick);
-    uint8_t zero = 0;
-    MemWrite(o.driver + kDriverRoadSpeeds, &zero, 1);
-    W32(rec + kChaseUnstickMs, 0);
-    W32(o.driver + kDriverFlags, R32(o.driver + kDriverFlags) & ~kDriverReverse);
+    MmlEngineDrive v{};
+    if (CurrentDrive(o.goal.car, v) && v.driver == o.driver) ChangeTurn(v, false);
 }
 void EndTurn(Order &o, const char *how) {
     if (!o.turning) return;
@@ -271,10 +329,10 @@ void DriveTick(Order &o, int ms) {
     if (g.kind != kGoalDrive || o.ended || o.retryIn >= 0 || !g.car) return;
     if (o.turning) {
         o.turnMs += std::max(ms, 0);
-        uintptr_t rec = ChaseRecord(g.car);
-        if (!rec || R32(rec + kChaseDriver) != o.driver) { o.turning = false; o.started = "turning (the drive ended)"; return; }
-        bool backing = (R32(o.driver + kDriverFlags) & kDriverReverse) != 0;
-        bool unsticking = (R32(rec + kChaseFlags) & kChaseUnstick) != 0;
+        MmlEngineDrive v{};
+        if (!CurrentDrive(g.car, v) || v.driver != o.driver) { o.turning = false; o.started = "turning (the drive ended)"; return; }
+        bool backing = (ReadWord(v.state) & kDriverReverse) != 0;
+        bool unsticking = (ReadWord(v.flags) & kChaseUnstick) != 0;
         if (!backing) EndTurn(o, "it faces its way");
         else if (!unsticking) EndTurn(o, "the game's 15 s of unsticking over");
         return;
@@ -282,11 +340,11 @@ void DriveTick(Order &o, int ms) {
     if (o.planned) {
         // the game's own unsticking (the car stood 2 s): 15 s with no limit of its own unless ended; ended here once
         // the car has got away (kCalmMetres from where it stood) or after kCalmMs, the reverse it may be in let end
-        uintptr_t rec = g.calm ? ChaseRecord(g.car) : 0;
-        if (!rec || R32(rec + kChaseDriver) != o.driver) return;
-        bool unsticking = (R32(rec + kChaseFlags) & kChaseUnstick) != 0;
+        MmlEngineDrive v{};
+        if (!g.calm || !CurrentDrive(g.car, v) || v.driver != o.driver) return;
+        bool unsticking = (ReadWord(v.flags) & kChaseUnstick) != 0;
         if (!unsticking) { o.calming = false; return; }
-        V3 at = game::ActorWorldPos(g.car);
+        V3 at = Position(g.car);
         if (!o.calming) {
             o.calming = true;
             o.calmFrom = at;
@@ -296,7 +354,7 @@ void DriveTick(Order &o, int ms) {
             return;
         }
         o.calmMs += std::max(ms, 0);
-        bool backing = (R32(o.driver + kDriverFlags) & kDriverReverse) != 0;
+        bool backing = (ReadWord(v.state) & kDriverReverse) != 0;
         if (!backing && (Len(at - o.calmFrom) >= kCalmMetres || o.calmMs >= kCalmMs)) {
             EndUnstick(o);
             o.calming = false;
@@ -304,29 +362,35 @@ void DriveTick(Order &o, int ms) {
         }
         return;
     }
-    if (o.planned) return;
-    uintptr_t rec = ChaseRecord(g.car);
-    if (!rec) return;   // not driving yet (walking to the car, getting in)
-    uintptr_t drv = R32(rec + kChaseDriver);
-    uint32_t pb = drv ? R32(drv + kDriverPath) : 0, pe = drv ? R32(drv + kDriverPathEnd) : 0;
-    if (!pb || pe <= pb || (pe - pb) % kDriverNodeSize) return;
-    unsigned n = (pe - pb) / kDriverNodeSize;
+    MmlEngineDrive v{};
+    if (!CurrentDrive(g.car, v) || !v.count) return;
+    const auto pb = reinterpret_cast<uintptr_t>(v.nodes);
+    const auto n = v.count;
     o.planned = true;
-    o.driver = drv;
+    o.driver = v.driver;
     o.started = "on its way";
     o.startAngle = -1;
-    if (g.speed > 0)
-        for (unsigned i = 0; i < n; i++) {
-            uintptr_t s = pb + i * kDriverNodeSize + kDriverNodeSpeed;
-            if (F32(s) > g.speed) MemWrite(s, &g.speed, 4);
-        }
+    if (g.speed > 0) {
+        auto limit = [&] {
+            for (unsigned i = 0; i < n; i++) {
+                auto *speed = reinterpret_cast<float *>(pb + i * v.stride + v.speed);
+                if (*speed > g.speed) *speed = g.speed;
+            }
+        };
+        if (Guarded(limit)) { HWARN("order %d: unreadable drive path", o.id); return; }
+    }
     if (n < 2) return;
     // the way's first leg: from the car (the way's node 0) to its first road node, against the car's forward
-    V3 at = game::ActorWorldPos(g.car), first{}, second{};
-    MemRead(pb + kDriverNodeSize, &first, 12);
-    if (n > 2) MemRead(pb + 2 * kDriverNodeSize, &second, 12);
+    V3 at = Position(g.car), first{}, second{};
+    if (!MemRead(pb + v.stride, &first, 12)) return;
+    if (n > 2 && !MemRead(pb + 2 * v.stride, &second, 12)) return;
+#ifdef MML_ENGINE_PORT
+    void *frame = engine::world.frame(g.car);
+    const float *w = frame ? engine::world.matrix(frame) : nullptr;
+#else
     void *frame = game::at<void *>(g.car, game::kActorFrame);
     const float *w = frame ? game::WorldMatrix(frame) : nullptr;
+#endif
     if (!w) return;
     V3 fwd{w[8], 0, w[10]}, leg{first.x - at.x, 0, first.z - at.z};
     float lf = Len(fwd), ll = Len(leg);
@@ -338,9 +402,16 @@ void DriveTick(Order &o, int ms) {
     if (g.start == kStartPlace) {
         // on its first road node (the ground under it), facing the next (or along the leg)
         V3 face = n > 2 ? V3{second.x - first.x, 0, second.z - first.z} : leg;
+#ifdef MML_ENGINE_PORT
+        const float top[] = {first.x, first.y + 3, first.z}, bottom[] = {first.x, first.y - 30, first.z};
+        MmlHit hit{};
+        if (WorldRay(top, bottom, MML_WORLD_STATIC, nullptr, &hit) && (hit.flags >> 24) != 31 && (hit.flags >> 24) != 44)
+            first.y = hit.pos[1] + .5f;
+#else
         V3 hit{}, nrm{};
         uint32_t prim = 0;
         if (game::TestLine(first + V3{0, 3, 0}, first - V3{0, 30, 0}, &hit, &nrm, &prim) && !game::IsWaterSurface(prim)) first.y = hit.y + 0.5f;
+#endif
         MmlVec3 p{first.x, first.y, first.z}, d{face.x, 0, face.z};
         std::string err;
         if (WorldTeleport(g.car, p, &d, false, &err)) o.started = "placed on its way";
@@ -349,12 +420,7 @@ void DriveTick(Order &o, int ms) {
         return;
     }
     // the game's unsticking with its reverse, now (what Tick does after the car has stood 2 s)
-    W32(drv + kDriverResume, R32(drv + kDriverCursor));
-    W32(drv + kDriverFlags, R32(drv + kDriverFlags) | kDriverReverse);
-    W32(rec + kChaseFlags, R32(rec + kChaseFlags) | kChaseUnstick);
-    W32(rec + kChaseUnstickMs, 0);
-    uint8_t one = 1;
-    MemWrite(drv + kDriverRoadSpeeds, &one, 1);
+    if (!ChangeTurn(v, true)) return;
     o.turning = true;
     o.turnMs = 0;
     o.started = "turning";
@@ -370,16 +436,16 @@ int HumanOrderState(void *human, MmlOrderState *out) {
     s.size = std::min<uint32_t>(out->size, sizeof s);
     Order *o = Find(human);
     if (!o || !IsEntity(human)) { memcpy(out, &s, s.size); return 0; }
-    uintptr_t e = reinterpret_cast<uintptr_t>(human);
+    uintptr_t program = Program(human);
     unsigned pc = 0, count = 0;
     bool atEnd = false;
-    ScriptWhere(e + kProgram, &pc, &count, &atEnd);
-    uint32_t flags = R32(e + kFlags);
+    ScriptWhere(program, &pc, &count, &atEnd);
+    uint32_t flags = Flags(human);
     s.id = o->id;
     s.running = !(atEnd || pc >= count || pc >= o->tail);
     s.line = s.running && pc < o->lines.size() ? o->lines[pc] : 0;
     s.script_drives = (flags & kScriptDrives) != 0;
-    s.ai_state = static_cast<int>(R32(e + kAiState));
+    s.ai_state = static_cast<int>(AiState(human));
     s.action = (flags & kActionRuns) != 0;
     memcpy(out, &s, s.size);
     return 1;
@@ -391,7 +457,7 @@ namespace {
 bool Issue(Order &o, std::string *err) {
     uintptr_t e = reinterpret_cast<uintptr_t>(o.human);
     if (o.goal.kind == kGoalDrive) {
-        uintptr_t v = R32(e + game::kHumanVehicle);
+        uintptr_t v = reinterpret_cast<uintptr_t>(Seat(o.human));
         if (v && v != reinterpret_cast<uintptr_t>(o.goal.car)) {
             *err = "he sits in another car (" + Hex(v) + "): out first (human.order {code: \"enemy_usecar\"})";
             return false;
@@ -402,21 +468,25 @@ bool Issue(Order &o, std::string *err) {
     o.driver = 0;
     std::string text = EndsToIdle(o.code.c_str()) + "\n" + kIdleTail;
     o.lines.clear();   // (ScriptCompileInto adds to it: a retry's would follow the first's)
-    if (!ScriptCompileInto(e + kProgram, kStartEvent, text.c_str(), o.acts.data(), static_cast<int>(o.acts.size()), o.flts.data(),
+    if (!ScriptCompileInto(Program(o.human), kStartEvent, text.c_str(), o.acts.data(), static_cast<int>(o.acts.size()), o.flts.data(),
                            static_cast<int>(o.flts.size()), o.frames.data(), static_cast<int>(o.frames.size()), &o.lines, err))
         return false;
     o.tail = static_cast<unsigned>(o.lines.size()) - kIdleTailLines;
     for (unsigned i = o.tail; i < o.lines.size(); i++) o.lines[i] = 0;   // the loader's lines, not the code's
     unsigned pc0 = 0, count = 0;
     bool atEnd0 = false;
-    ScriptWhere(e + kProgram, &pc0, &count, &atEnd0);
+    ScriptWhere(Program(o.human), &pc0, &count, &atEnd0);
     if (count != o.lines.size()) HWARN("order: %u instructions compiled for %u lines", count, static_cast<unsigned>(o.lines.size()));
     char forced = 0;
+#ifdef MML_ENGINE_PORT
+    auto force = [&] { forced = source.force(o.human) != 0; };
+#else
     auto force = [&] { forced = reinterpret_cast<ForceFn>(game::Exe().entityForceScript)(o.human, nullptr, 0); };
+#endif
     if (DWORD ex = Guarded(force)) HWARN("order: ForceScript faulted (%08X)", static_cast<unsigned>(ex));
-    bool drives = (R32(e + kFlags) & kScriptDrives) != 0;
+    bool drives = (Flags(o.human) & kScriptDrives) != 0;
     std::string again = o.retried ? " (again: " + std::to_string(o.retried) + " of " + std::to_string(o.retries) + ")" : "";
-    HLOG("order %d of %s for %s%s: %u instructions, %s", o.id, ModIdOf(o.mod), Hex(e).c_str(), again.c_str(),
+    HLOG("order %d of %s for %s%s: %u instructions, %s", o.id, o.owner.c_str(), Hex(e).c_str(), again.c_str(),
          static_cast<unsigned>(o.lines.size()),
          drives ? "his script drives him" : forced ? "handed to his script" : "his AI kept him (ForceScript refused: a civilian in panic?)");
     o.ended = false;
@@ -437,27 +507,39 @@ int HumanOrder(MmlMod *mod, void *human, const char *code, void *const *acts, in
 namespace {
 static int HumanOrderGoal(MmlMod *mod, void *human, const char *code, void *const *acts, int nacts, const float *flts, int nflts,
                           const float *points, int npoints, const Goal *goal, int retries, int retryMs, std::string *err) {
+    if (nacts < 0 || nacts > 4096 || nflts < 0 || nflts > 4096) { *err = "acts, flts: at most 4096"; return 0; }
+#ifdef MML_ENGINE_PORT
+    if (!EngineOrdersReady() || !engine::ready()) { *err = "orders are unavailable outside a live mission"; return 0; }
+    for (int i = 0; acts && i < nacts; i++)
+        if (acts[i] && !engine::known(acts[i], false)) { *err = "unknown order target"; return 0; }
+#else
     if (!game::g_exe || !game::Exe().entityForceScript) { *err = "orders are not known for this build"; return 0; }
     if (MissionState() == MML_MISSION_NONE || !game::Mission()) { *err = "no mission"; return 0; }
+#endif
     if (!IsEntity(human)) {
         *err = Hex(reinterpret_cast<uintptr_t>(human)) + " is not a person with a script of his own (a C_entity, actor type 0x1B: "
                "actor_spawn's people, the missions' NPCs; not the player, not the traffic's pedestrians)";
         return 0;
     }
+#ifdef MML_ENGINE_PORT
+    if (!engine::world.alive(human)) { *err = "he is dead"; return 0; }
+    if (source.ended(human)) {
+#else
     uintptr_t e = reinterpret_cast<uintptr_t>(human);
     uint8_t alive = 0;
     MemRead(e + game::kActorAlive, &alive, 1);
     if (!alive) { *err = "he is dead"; return 0; }
     if (R32(e + game::kActorActState) == game::kActStateEnded) {
+#endif
         *err = "his own script has ended (act state 2): the game ticks him no more, so no order can move him";
         return 0;
     }
+    if (npoints && !points) { *err = "missing points"; return 0; }
     if (npoints < 0 || npoints > 64) { *err = "points: at most 64"; return 0; }
-    if (nacts < 0 || nflts < 0) { *err = "acts, flts: counts"; return 0; }
     if ((!code || !*code) && !(goal && goal->kind == kGoalDrive)) { *err = "code: the order's text"; return 0; }
     Order o;
     o.id = g_nextId;
-    o.mod = mod;
+    o.owner = ModIdOf(mod);
     o.human = human;
     o.code = code ? code : "";
     if (acts) o.acts.assign(acts, acts + nacts);
@@ -513,7 +595,7 @@ void OrdersTick(int ms) {
             HLOG("order %d: ended short of its goal (%s); given again in %d ms", o.id, Outcome(o).dump(-1, ' ', false, json::error_handler_t::replace).c_str(), o.retryMs);
             continue;
         }
-        json j = {{"id", o.id}, {"actor", Hex(reinterpret_cast<uintptr_t>(o.human))}, {"owner", ModIdOf(o.mod)}};
+        json j = {{"id", o.id}, {"actor", Hex(reinterpret_cast<uintptr_t>(o.human))}, {"owner", o.owner.c_str()}};
         json out = Outcome(o);
         for (auto &kv : out.items()) j[kv.key()] = kv.value();
         std::string data = j.dump(-1, ' ', false, json::error_handler_t::replace);
@@ -525,11 +607,13 @@ void OrdersTick(int ms) {
 void OrdersActorGone(void *actor) {
     // a car an order is for: forgotten (the outcome measured at him, no more retries: nothing to drive)
     for (Order &o : g_orders) {
+        for (void *&a : o.acts) if (a == actor) a = nullptr;
         if (o.goal.car != actor) continue;
         o.goal.car = nullptr;
         o.turning = false;
         o.retries = o.retried;
-        for (void *&a : o.acts) if (a == actor) a = nullptr;
+        if (o.retryIn >= 0) o.ended = false;  // still owed its one completion event
+        o.retryIn = -1;
     }
     for (size_t i = 0; i < g_orders.size(); i++)
         if (g_orders[i].human == actor) {
@@ -602,7 +686,7 @@ bool OrdersMethod(const std::string &method, const std::string &paramsJson, std:
             err = std::string(key) + ": [x, y, z] or an actor";
             return false;
         }
-        V3 w = game::ActorWorldPos(a);
+        V3 w = Position(a);
         out[0] = w.x, out[1] = w.y, out[2] = w.z;
         return true;
     };
@@ -671,10 +755,10 @@ bool OrdersMethod(const std::string &method, const std::string &paramsJson, std:
         if (p.contains("car")) {
             if (!ActorParam(p, "car", &car, &err)) { *reply = method + ": " + err; return true; }
         } else {
-            car = reinterpret_cast<void *>(R32(reinterpret_cast<uintptr_t>(human) + game::kHumanVehicle));
+            car = Seat(human);
             if (!car) { *reply = "human.drive: car: he sits in none (car: the car he is to drive)"; return true; }
         }
-        if (R32(reinterpret_cast<uintptr_t>(car) + game::kActorType) != MML_ACTOR_CAR) { *reply = "human.drive: car: not a car"; return true; }
+        if (!IsCar(car)) { *reply = "human.drive: car: not a car"; return true; }
         float to[3];
         if (!place("to", to)) { *reply = "human.drive: " + err; return true; }
         acts.push_back(car);
@@ -709,4 +793,19 @@ bool OrdersMethod(const std::string &method, const std::string &paramsJson, std:
     return true;
 }
 
+#ifdef MML_ENGINE_PORT
+bool EngineOrdersReady() { return source.force && EngineHudReady() && EngineActorFactoryReady() && EngineNavigationReady(); }
+bool EngineOrdersBind(const MmlEngineOrders *p) {
+    if (!p || p->size < sizeof source || !p->flags || !p->aiState || !p->ended ||
+        !p->program || !p->force || !p->drive) return false;
+    source = *p;
+    return true;
+}
+#endif
 } // namespace host
+
+#ifdef MML_ENGINE_PORT
+int __cdecl mml_engine_bind_orders(const MmlEngineOrders *p) {
+    return !host::MainThread() && host::EngineOrdersBind(p);
+}
+#endif

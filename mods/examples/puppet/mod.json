@@ -1,11 +1,13 @@
 {
   "id": "puppet",
   "name": "Puppet: a person's bones posed by a mod over his animation",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "native",
   "entry": "puppet.dll",
   "enabled": false,
-  "builds": ["1.2", "1.0"],
+  "builds": ["1.2", "1.0", "mafia-re-x86", "mafia-re-x64"],
+  "requires_sdk": ["human_player", "human_skeleton", "bone_set"],
+  "requires_events": ["RENDER_BEGIN"],
   "load_order": 100,
   "depends": []
 }

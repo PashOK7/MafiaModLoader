@@ -1,5 +1,7 @@
 #include "host.h"
+#ifndef MML_ENGINE_PORT
 #include "mml/game/game.h"
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -11,6 +13,7 @@
 namespace host {
 namespace {
 
+#ifndef MML_ENGINE_PORT
 constexpr int kVtUpdate = 0x18 / sizeof(void *), kVtSetOn = 0x24 / sizeof(void *);
 constexpr uint32_t kVisible = 1;
 bool Finite(const MmlVec3 &v) {
@@ -25,6 +28,7 @@ template <class F> bool Guarded(F &f) {
     __try { f(); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
+#endif
 struct Lifetime { void *frame; bool alive = true; };
 struct VisibilityRule { MmlMod *owner; std::shared_ptr<Lifetime> frame; int view, state; };
 struct PriorState { std::shared_ptr<Lifetime> frame; int state; };
@@ -89,6 +93,7 @@ int DrawScoped(RenderFn draw, void *driver, void *scene, std::vector<PriorState>
 
 } // namespace
 
+#ifndef MML_ENGINE_PORT
 void *FrameParent(void *frame) {
     if (!frame) return nullptr;
     __try { return game::at<void *>(frame, game::kFrameParent); }
@@ -234,6 +239,18 @@ int FrameSetOn(void *frame, bool on) {
         return 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
+
+#else
+// Source ports call us on both sides of their outer render. The frame
+// lifetime watch remains active during nested draws and owners' callbacks.
+static std::vector<PriorState> mainVisibility;
+void EngineVisibilityBegin() {
+    if (g_hasRules) ApplyRules(0, mainVisibility);
+}
+void EngineVisibilityEnd() {
+    if (!mainVisibility.empty()) RestoreRules(mainVisibility);
+}
+#endif
 
 int FrameViewOn(MmlMod *mod, void *frame, int view, int state, std::string *error) {
     if (!frame || view < 0 || state < -1 || state > 1 || (view > 0 && !ViewOwns(mod, view))) {

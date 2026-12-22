@@ -1,0 +1,49 @@
+// Generated into the local VC6 build alongside the scene accessors.
+#include "mml/engine_draw.h"
+#include "mml/engine_hud.h"
+namespace {
+int __cdecl mmlSurface(void **ig, void **drv, float *width, float *sx, float *sy, float *offset)
+{
+    *ig = igraph;
+    *drv = driver;
+    *width = mafiaIndicators.screen_size.x;
+    *sx = mafiaIndicators.screen_scale.x;
+    *sy = mafiaIndicators.screen_scale.y;
+    *offset = levyOkraj.x;
+    return igraph && driver;
+}
+void *__cdecl mmlGraph() { return igraph; }
+void __cdecl mmlDimensions(void *texture, int *w, int *h)
+{
+    *w = ((ITexture *)texture)->GetWidth();
+    *h = ((ITexture *)texture)->GetHeight();
+}
+void __cdecl mmlConsole(const char *text, unsigned rgb) { mafiaIndicators.ConsoleAddText(text, rgb); }
+unsigned __cdecl mmlHelp(unsigned id) { return mafiaIndicators.MissionHelpAdd(id); }
+unsigned __cdecl mmlIndicators() { return mafiaIndicators.GetShowFlags(); }
+void *__cdecl mmlDestination() { return mafiaIndicators.compass_destination; }
+void __cdecl mmlCompass(void *frame, int show)
+{
+    mafiaIndicators.CompassSetDestination((I3D_frame *)frame);
+    if (show) mafiaIndicators.AddFlags(INDF_COMPASS);
+    else mafiaIndicators.RemoveFlags(INDF_COMPASS);
+}
+void __cdecl mmlRadarAdd(void *p, unsigned color) { mafiaIndicators.RadarAddObject((tDynamicCollObject *)p, color); }
+void __cdecl mmlRadarRemove(void *p) { mafiaIndicators.RadarRemoveObject((tDynamicCollObject *)p); }
+unsigned __cdecl mmlLanguage() { return mafiaIndicators.GetLanguage(); }
+float __cdecl mmlWidth(const char *text, float size, unsigned font)
+{
+    return mafiaIndicators.TextSize(text, size * mafiaIndicators.fonts[font].height, font, NULL);
+}
+void __cdecl mmlText(const char *text, float x, float y, float height, unsigned color, unsigned align, unsigned font)
+{
+    mafiaIndicators.OutText(text, x, y, 0.0f, height, color, align, font, NULL);
+}
+}
+void mmlBindDraw()
+{
+    const MmlEngineDraw api = { sizeof(MmlEngineDraw), mmlSurface, mmlLanguage, mmlWidth, mmlText };
+    const MmlEngineHud hud = { sizeof(MmlEngineHud), mmlGraph, mmlDimensions, mmlConsole, mmlHelp,
+        mmlIndicators, mmlDestination, mmlCompass, mmlRadarAdd, mmlRadarRemove };
+    if (mml_engine_bind_draw(&api)) mml_engine_bind_hud(&hud);
+}

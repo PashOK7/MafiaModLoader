@@ -1,5 +1,10 @@
 #include "host.h"
+#ifdef MML_ENGINE_PORT
+#include "../ports/animals.h"
+#include "../ports/scene.h"
+#else
 #include "mml/game/effects.h"
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -9,6 +14,12 @@
 namespace host {
 namespace {
 
+#ifdef MML_ENGINE_PORT
+MmlEngineAnimals dogs{};
+template<class T> T &DogField(void *actor, unsigned offset) {
+    return *reinterpret_cast<T *>(static_cast<char *>(actor) + offset);
+}
+#else
 constexpr int kDogHealth = 0xD0, kDogState = 0xB4, kDogDeath = 0x0F, kRequestedFacing = 0xB8;
 constexpr int kDogVolumeA = 0x234, kDogVolumeB = 0x238;
 using AiFn = void(__fastcall *)(void *, void *, unsigned);
@@ -16,6 +27,7 @@ using HitFn = char(__fastcall *)(void *, void *, int, MmlVec3 *, MmlVec3 *, MmlV
 AiFn oAi;
 HitFn oHit;
 bool g_hooked;
+#endif
 
 struct Filter { MmlMod *owner; MmlDogAiFn fn; void *user; uint64_t revision; };
 using Filters = std::vector<Filter>;
@@ -23,7 +35,11 @@ std::shared_ptr<const Filters> g_filters;
 uint64_t g_revision;
 
 bool IsDog(void *actor) {
+#ifdef MML_ENGINE_PORT
+    return actor && dogs.size && engine::known(actor, false) && engine::world.type(actor) == MML_ACTOR_DOG;
+#else
     return actor && game::at<int>(actor, game::kActorType) == MML_ACTOR_DOG;
+#endif
 }
 
 V3 Vec(MmlVec3 v) { return {v.x, v.y, v.z}; }
@@ -35,7 +51,7 @@ void InvokeAi(void *data) {
     call.skip = call.filter.fn(&call.dog, call.elapsed, call.filter.user);
 }
 
-void __fastcall DogAi(void *actor, void *edx, unsigned elapsed) {
+bool SkipDogAi(void *actor, unsigned elapsed) {
     const auto snapshot = g_filters;
     if (snapshot) {
         MmlDogState dog{sizeof(MmlDogState)};
@@ -44,11 +60,16 @@ void __fastcall DogAi(void *actor, void *edx, unsigned elapsed) {
                 if (snapshot != g_filters && (!g_filters || std::none_of(g_filters->begin(), g_filters->end(),
                     [&](const Filter &live) { return live.revision == f.revision; }))) continue;
                 AiCall call{f, dog, elapsed};
-                if (ModCall(f.owner, InvokeAi, &call, "its dog AI filter") && call.skip) return;
+                if (ModCall(f.owner, InvokeAi, &call, "its dog AI filter") && call.skip) return true;
             }
         }
     }
-    oAi(actor, edx, elapsed);
+    return false;
+}
+
+#ifndef MML_ENGINE_PORT
+void __fastcall DogAi(void *actor, void *edx, unsigned elapsed) {
+    if (!SkipDogAi(actor, elapsed)) oAi(actor, edx, elapsed);
 }
 
 char __fastcall DogHit(void *actor, void *edx, int type, MmlVec3 *dir, MmlVec3 *origin, MmlVec3 *point,
@@ -74,9 +95,16 @@ bool Matches(uintptr_t site, const uint8_t (&expected)[6]) {
     return site && MemRead(site, actual, sizeof actual) && memcmp(expected, actual, sizeof actual) == 0;
 }
 
+#endif
+
 } // namespace
 
 bool EnsureDogHooks(std::string *error) {
+#ifdef MML_ENGINE_PORT
+    if (EngineAnimalsReady()) return true;
+    *error = "dog bindings unavailable";
+    return false;
+#else
     if (g_hooked) return true;
     if (!game::g_exe) { *error = "game build unavailable"; return false; }
     const auto &exe = game::Exe();
@@ -93,6 +121,7 @@ bool EnsureDogHooks(std::string *error) {
         return false;
     }
     return g_hooked = true;
+#endif
 }
 
 int DogAiFilter(MmlMod *mod, MmlDogAiFn filter, void *user, std::string *error) {
@@ -116,6 +145,7 @@ void DogModGone(MmlMod *mod) {
     else g_filters = std::move(next);
 }
 
+#ifndef MML_ENGINE_PORT
 int DogState(void *actor, MmlDogState *state) {
     if (!game::g_exe || !state) return 0;
     __try {
@@ -176,4 +206,95 @@ int BloodImpact(const MmlVec3 *position, const MmlVec3 *velocity, float amount) 
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
+#else
+bool EngineAnimalsBind(const MmlEngineAnimals *api) {
+    if (!api || api->size < sizeof *api || !api->position || !api->facing || !api->move ||
+        !api->state || !api->health || !api->volumes || !api->resume || !api->hit || !api->blood)
+        return false;
+    dogs = *api;
+    return true;
+}
+bool EngineAnimalsReady() {
+    return dogs.size && engine::world.frames && engine::world.frame && engine::world.type;
+}
+int DogState(void *actor, MmlDogState *state) {
+    if (!state || !engine::ready()) return 0;
+    __try {
+        if (state->size < sizeof *state || !IsDog(actor)) return 0;
+        auto *model = engine::world.frame(actor);
+        uint32_t flags = DogField<int>(actor, dogs.state) == 15 ? MML_DOG_DEATH_ANIMATION : 0;
+        if (model && FrameIsOn(model) == 1) flags |= MML_DOG_MODEL_VISIBLE;
+        *state = {sizeof *state, flags, actor, model,
+                  {DogField<void *>(actor, dogs.volumes), DogField<void *>(actor, dogs.volumes + sizeof(void *))},
+                  DogField<float>(actor, dogs.health), DogField<MmlVec3>(actor, dogs.position),
+                  DogField<MmlVec3>(actor, dogs.facing)};
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int DogPlace(void *actor, const MmlVec3 *position, const MmlVec3 *facing) {
+    if (!position || !facing || !engine::ready()) return 0;
+    __try {
+        if (!IsDog(actor)) return 0;
+        auto *model = engine::world.frame(actor);
+        const V3 at = Vec(*position), heading = Vec(*facing);
+        if (!model || !Finite(at) || !Finite(heading)) return 0;
+        const V3 up{0, 1, 0}, forward = Norm({heading.x, 0, heading.z}, {0, 0, 1});
+        const Q q = QuatOf(M3{{Cross(up, forward), up, forward}});
+        if (!engine::placeFrame(model, &at, &q, nullptr)) return 0;
+        DogField<V3>(actor, dogs.position) = at;
+        DogField<V3>(actor, dogs.facing) = forward;
+        DogField<V3>(actor, dogs.move) = forward;
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int DogResume(void *actor) {
+    if (!engine::ready()) return 0;
+    __try {
+        if (!IsDog(actor) || !(DogField<float>(actor, dogs.health) > 0)) return 0;
+        dogs.resume(actor);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int DogBulletHit(void *actor, const MmlVec3 *origin, const MmlVec3 *direction, float damage, void *attacker) {
+    if (!engine::ready() || !origin || !direction || !std::isfinite(damage) || damage < 0) return 0;
+    __try {
+        if (!IsDog(actor) || (attacker && !engine::known(attacker, false)) ||
+            !Finite(Vec(*origin)) || !Finite(Vec(*direction))) return 0;
+        dogs.hit(actor, &origin->x, &direction->x, damage, attacker);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int BloodImpact(const MmlVec3 *position, const MmlVec3 *velocity, float amount) {
+    if (!engine::ready() || !dogs.blood || !position || !velocity || !std::isfinite(amount) || !(amount > 0)) return 0;
+    __try {
+        return Finite(Vec(*position)) && Finite(Vec(*velocity)) && dogs.blood(&position->x, &velocity->x, amount);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+void EngineDogHit(void *actor, int type, float before, float damage, void *attacker, const void *origin, const void *dir) {
+    if (!dogs.size || !actor || !Subscribed(MML_EVENT_DOG_HIT)) return;
+    MmlDogHit hit{sizeof hit, type, before, DogField<float>(actor, dogs.health), damage, attacker,
+                  engine::world.frame(actor), {}, {}, origin && dir};
+    if (origin) memcpy(&hit.origin, origin, sizeof hit.origin);
+    if (dir) memcpy(&hit.direction, dir, sizeof hit.direction);
+    MmlEvent event{};
+    event.size = sizeof event;
+    event.type = MML_EVENT_DOG_HIT;
+    event.actor = actor;
+    event.dog_hit = &hit;
+    Dispatch(event);
+}
+#endif
 } // namespace host
+
+#ifdef MML_ENGINE_PORT
+int __cdecl mml_engine_bind_animals(const MmlEngineAnimals *api) {
+    return !host::MainThread() && host::EngineAnimalsBind(api);
+}
+int __cdecl mml_engine_dog_ai(void *actor, unsigned elapsed) {
+    return host::SkipDogAi(actor, elapsed);
+}
+void __cdecl mml_engine_dog_hit(void *actor, int type, float before, float damage,
+                                 void *attacker, const void *origin, const void *dir) {
+    host::EngineDogHit(actor, type, before, damage, attacker, origin, dir);
+}
+#endif

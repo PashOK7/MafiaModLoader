@@ -6,7 +6,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HWND, LPARAM, STILL_ACTIVE};
 use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, CreateProcessW, DETACHED_PROCESS, GetExitCodeProcess, OpenProcess, PROCESS_INFORMATION,
+    CREATE_NEW_PROCESS_GROUP, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS, GetExitCodeProcess, OpenProcess, PROCESS_INFORMATION,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, STARTF_USESHOWWINDOW, STARTUPINFOW, TerminateProcess,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -39,6 +39,8 @@ pub fn with_build<R>(build: Option<&str>, f: impl FnOnce() -> R) -> R {
     match build {
         Some("1.0") => BUILD.sync_scope("1.0", f),
         Some("1.2") => BUILD.sync_scope("1.2", f),
+        Some("mafia-re-x64") => BUILD.sync_scope("mafia-re-x64", f),
+        Some("mafia-re-x86") => BUILD.sync_scope("mafia-re-x86", f),
         _ => f(),
     }
 }
@@ -121,28 +123,41 @@ pub fn alive(pid: u32) -> bool {
 /// Starts Game.exe in its folder, detached. `background`: its window shown without being activated (the startup
 /// information's SW_SHOWNOACTIVATE, which the game's first ShowWindow takes; the loader keeps the game from
 /// activating it afterwards: start.json's "background").
-pub fn launch(background: bool) -> Result<u32, String> {
+pub fn launch(background: bool, port: Option<&crate::engine::Launch>) -> Result<(u32, Option<crate::engine::WindowStart>), String> {
     let dir = game_dir()?;
     let exe = dir.join("Game.exe");
     if !exe.exists() { return Err(format!("no {}", exe.display())); }
     let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
     let app = wide(exe.as_os_str());
-    let mut line = wide(std::ffi::OsStr::new(&format!("\"{}\"", exe.display())));
+    let suffix = port.map_or("", |p| p.args);
+    let mut line = wide(std::ffi::OsStr::new(&format!("\"{}\"{suffix}", exe.display())));
+    let env = port.and_then(|p| p.environment.as_ref());
+    let deferred = background && port.is_some_and(|p| p.defer_window);
+    let mut guard = if deferred { Some(crate::engine::window_start(&dir)?) } else { None };
+    let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP |
+        if env.is_some() { CREATE_UNICODE_ENVIRONMENT } else { 0 };
     let cwd = wide(dir.as_os_str());
     unsafe {
         let mut si: STARTUPINFOW = std::mem::zeroed();
         si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
         if background {
             si.dwFlags = STARTF_USESHOWWINDOW;
-            si.wShowWindow = SW_SHOWNOACTIVATE as u16;
+            // LS3D creates its popup before loading a D3D8 provider. Hide
+            // this first show, then let that provider place it at the bottom.
+            si.wShowWindow = if deferred { 0 } else { SW_SHOWNOACTIVATE as u16 };
         }
         let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
         let ok = CreateProcessW(app.as_ptr(), line.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 0,
-                                DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, std::ptr::null(), cwd.as_ptr(), &si, &mut pi);
+                                flags, env.map_or(std::ptr::null(), |v| v.as_ptr().cast()), cwd.as_ptr(), &si, &mut pi);
         if ok == 0 { return Err(format!("cannot start {}: error {}", exe.display(), GetLastError())); }
+        if let Some(window) = guard.as_mut() {
+            if let Err(e) = window.bind(pi.dwThreadId) {
+                eprintln!("{e} (the game may activate its window)");
+            }
+        }
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
-        Ok(pi.dwProcessId)
+        Ok((pi.dwProcessId, guard))
     }
 }
 
@@ -189,11 +204,17 @@ pub async fn close(pid: u32, force: bool) -> Result<String, String> {
 /// base names addresses for 1.2 only, so 1.0's are named through their twins.
 pub fn current_build() -> String {
     if let Ok(build) = BUILD.try_with(|b| *b) { return build.into(); }
+    if let Some(info) = bridge_info().filter(|v| v["engine_port"] == true) {
+        return info["build"].as_str().unwrap_or("mafia-re-unknown").to_owned();
+    }
     for prev in [false, true] {
         let Ok(dir) = game_dir() else { break };
         let p = dir.join("mml").join("logs").join(if prev { "mml.prev.log" } else { "mml.log" });
         if let Ok(text) = std::fs::read_to_string(&p) {
-            if let Some(line) = text.lines().rev().find(|l| l.contains("game: Mafia ")) {
+            if let Some(line) = text.lines().rev().find(|l| l.contains("game: Mafia ") || l.contains("MML engine ABI ")) {
+                if line.contains("MML engine ABI ") {
+                    return line.split(", ").nth(1).unwrap_or("mafia-re-unknown").to_owned();
+                }
                 return line.rsplit("game: Mafia ").next().unwrap_or("1.2").trim().to_string();
             }
         }
@@ -343,6 +364,9 @@ pub fn deploy(only: Option<&[String]>, running: bool) -> Result<Deployed, String
     let out = root.join("build").join("x86").join("out");
     let out64 = root.join("build").join("x64").join("out");   // the sidecar and the mods' 64-bit halves (x64 preset)
     let game = game_dir()?;
+    if crate::engine::separate(&game)? || bridge_info().is_some_and(|v| v["engine_port"] == true) {
+        return Err("retail deploy refused for an engine port or AMD64 executable. Use tools/engine_lab.py".into());
+    }
     let mut d = Deployed { copied: vec![], skipped: vec![], mods: vec![], kept: vec![], others: vec![] };
     let asi = out.join("MafiaModLoader.asi");
     if asi.exists() {

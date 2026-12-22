@@ -1,11 +1,13 @@
 {
   "id": "world_marker",
   "name": "World marker: drawing in the 3D world with the game's device (the render events' example)",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "native",
   "entry": "world_marker.dll",
   "enabled": false,
-  "builds": ["1.2", "1.0"],
+  "builds": ["1.2", "1.0", "mafia-re-x86", "mafia-re-x64"],
+  "requires_sdk": ["render_device", "render_camera", "human_player", "human_motion_state", "actor_state", "actor_world_position"],
+  "requires_events": ["RENDER_WORLD"],
   "load_order": 100,
   "depends": []
 }

@@ -11,6 +11,8 @@ working on this project are in [AGENTS.md](../AGENTS.md); `CLAUDE.md` imports th
 4. [Agent setup](AGENT_SETUP.md): MCP connection, restart and terminal fallback.
 5. [Modding guide](MODDING.md) and [protocol](PROTOCOL.md): supported contracts and exact command parameters.
 6. [Roadmap](ROADMAP.md): remaining work. [Journal](JOURNAL.md): dated experiments and receipts, newest last.
+7. [Build and install Mafia-RE x64](HF1_QUICKSTART.md). [Hf1 evidence](MAFIA_RE_X64.md) covers the exact package, startup and loading. [Frame pacing](FRAME_PACING.md) covers the clock, native updates and regression tests.
+8. [Win32 mod support in Hf1](COMPAT32.md) covers automatic routing, SDK calls and process boundaries.
 
 The C ABI is [mml.h](../sdk/include/mml/mml.h). Check structure sizes and optional suffixes against the
 running host. A newer checkout, an older installed ASI and an already-running MCP server can coexist.

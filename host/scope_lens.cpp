@@ -1,5 +1,9 @@
 #include "host.h"
+#ifndef MML_ENGINE_PORT
 #include "mml/game/game_build.h"
+#else
+#include "../ports/optics.h"
+#endif
 #include "scope_lens_d3d8.h"
 #include "scope_lens_glass.h"
 #include "scope_lens_shaders.h"
@@ -80,6 +84,9 @@ float g_bevelShiftX, g_bevelShiftY;
 float g_sightShiftX, g_sightShiftY;
 float g_radius, g_sampleX = 1.0f;
 uintptr_t g_reticle;
+#ifdef MML_ENGINE_PORT
+uintptr_t g_textureSite, g_reticleSite, g_vertexOffset;
+#endif
 void *g_device;
 DWORD g_reflectionShader, g_blurShader, g_glassShader;
 DWORD g_ghostShader, g_fringeShader;
@@ -736,17 +743,28 @@ void SkipBakedTexture(MmlMidContext *ctx, void *) {
     g_maskReady = false;
     g_reticleReady = true;
     ++g_suppressed;
+#ifdef _WIN64
+    reinterpret_cast<MmlMidContext64 *>(ctx)->rip = g_reticle;
+#else
     ctx->eip = uint32_t(g_reticle);
+#endif
 }
 
 void PositionReticle(MmlMidContext *ctx, void *) {
     if (!g_owner || !g_reticleReady) return;
     g_reticleReady = false;
+#ifdef _WIN64
+    const auto &native = *reinterpret_cast<MmlMidContext64 *>(ctx);
+    if (native.r9 != native.rbp + g_vertexOffset) return;
+    auto *vertices = reinterpret_cast<unsigned char *>(native.r9);
+#else
     if (ctx->edx != ctx->esp + game::Exe().hudScopeVertexStack) return;
+    auto *vertices = reinterpret_cast<unsigned char *>(ctx->edx);
+#endif
     const float width = float(g_desc.width), height = float(g_desc.height);
     const float center = width * 0.5f;
     const float scale = std::min(width, height) * (4.0f / 3.0f) / width;
-    unsigned char *vertices = reinterpret_cast<unsigned char *>(ctx->edx);
+
     for (unsigned i = 0; i < 18; ++i) {
         unsigned char *vertex = vertices + i * 32;
         float xy[2];
@@ -766,6 +784,14 @@ bool Matches(uintptr_t at, const unsigned char (&expected)[N]) {
 
 bool InstallHooks(std::string *error) {
     if (g_hooked) return true;
+#ifdef MML_ENGINE_PORT
+    if (!g_textureSite || !g_reticleSite || !g_reticle) { *error = "unbound sight"; return false; }
+    if (!HookMid(nullptr, g_textureSite, SkipBakedTexture, nullptr, error)) return false;
+    if (!HookMid(nullptr, g_reticleSite, PositionReticle, nullptr, error)) {
+        HookRemove(nullptr, g_textureSite);
+        return false;
+    }
+#else
     if (!game::g_exe) { *error = "unsupported game build"; return false; }
     const auto &exe = game::Exe();
     const bool is10 = &exe == &game::kExe10;
@@ -780,11 +806,24 @@ bool InstallHooks(std::string *error) {
         HookRemove(nullptr, exe.hudScopeTexture);
         return false;
     }
+#endif
     BuildIndices();
     g_hooked = true;
     return true;
 }
 } // namespace
+
+#ifdef MML_ENGINE_PORT
+bool ScopeLensBind(void *texture, void *next, void *reticle, size_t vertices) {
+    if (!texture || !next || !reticle || !vertices || vertices > 0x1000 || g_hooked) return false;
+    g_textureSite = reinterpret_cast<uintptr_t>(texture);
+    g_reticle = reinterpret_cast<uintptr_t>(next);
+    g_reticleSite = reinterpret_cast<uintptr_t>(reticle);
+    g_vertexOffset = vertices;
+    return true;
+}
+bool ScopeLensReady() { return g_textureSite && g_reticle && g_reticleSite; }
+#endif
 
 MmlMod *ScopeLensOwner() { return g_owner; }
 

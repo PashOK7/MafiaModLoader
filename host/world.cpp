@@ -26,14 +26,42 @@
 #include <cstdio>
 #include <cstring>
 #include "json.hpp"
+#include "mml/engine_navigation.h"
+#ifdef MML_ENGINE_PORT
+#include "../ports/scene.h"
+#include "../ports/services.h"
+#else
 #include "mml/game/game.h"
 #include "mml/game/game_build.h"
+#endif
 
 using json = nlohmann::json;
 
 namespace host {
 namespace {
 
+#ifdef MML_ENGINE_PORT
+using engine::world;
+constexpr int kFrameModel = 9;
+bool SpawnKnown() { return EngineActorFactoryReady(); }
+bool Active() { return engine::ready() && world.game(); }
+int Kind(void *actor) { return actor ? world.type(actor) : 0; }
+void *Occupied(void *actor) { return world.vehicle(actor); }
+V3 WorldPosition(void *a) {
+    MmlVec3 p{};
+    ActorWorldPosition(a, &p);
+    return {p.x, p.y, p.z};
+}
+bool Surface(V3 p, float up, float down, float *height) {
+    float a[] = {p.x, p.y + up, p.z}, b[] = {p.x, p.y - down, p.z};
+    MmlHit h{};
+    if (!WorldRay(a, b, MML_WORLD_STATIC, nullptr, &h)) return false;
+    const unsigned material = h.flags >> 24;
+    if (material == 31 || material == 44) return false;
+    if (height) *height = h.pos[1];
+    return true;
+}
+#else
 enum { kItemSize = 188, kActorOwnsFrame = 0x6C, kActorNotSaved = 0x65, kFrameModel = 9 };
 enum { kVtSetDir = 0x0C, kVtUpdate = 0x18, kVtSetName = 0x28, kVtLinkTo = 0x2C, kVtActorRelease = 0x44, kVtActorInit = 0x48 };
 
@@ -56,12 +84,27 @@ const game::ExeBuild &E() { return game::Exe(); }
 bool SpawnKnown() { return game::g_exe && E().modelCache && E().missionCreateActor && E().gameAddTemp && E().i3dDriver; }
 
 uint32_t R32(uintptr_t a) { uint32_t v = 0; MemRead(a, &v, 4); return v; }
+bool Active() { return game::g_exe && game::Mission() && game::Game(); }
+int Kind(void *actor) { return actor ? game::at<int>(actor, game::kActorType) : 0; }
+void *Occupied(void *actor) { return game::at<void *>(actor, game::kHumanVehicle); }
+V3 WorldPosition(void *a) { return game::ActorWorldPos(a); }
+bool Surface(V3 p, float up, float down, float *height) {
+    V3 hit{}, n{};
+    uint32_t prim = 0;
+    if (!game::TestLine(p + V3{0, up, 0}, p - V3{0, down, 0}, &hit, &n, &prim) ||
+        game::IsWaterSurface(prim)) return false;
+    if (height) *height = hit.y;
+    return true;
+}
+#endif
 std::string Hex(uintptr_t v) {
-    char b[16];
-    snprintf(b, sizeof b, "0x%08X", static_cast<unsigned>(v));
+    char b[24];
+    snprintf(b, sizeof b, "0x%0*llX", static_cast<int>(2 * sizeof v), static_cast<unsigned long long>(v));
     return b;
 }
+#ifndef MML_ENGINE_PORT
 void *Vt(void *obj, int off) { return reinterpret_cast<void *>(R32(R32(reinterpret_cast<uintptr_t>(obj)) + off)); }
+#endif
 
 uintptr_t g_faultAt;
 int Note(EXCEPTION_POINTERS *e) {
@@ -81,41 +124,34 @@ std::vector<Spawned> g_spawned;
 std::vector<void *> g_removing;   // taken out by actor_remove, destroyed at the game's next tick
 int g_spawnCount;
 
-// A bounded name of the game's as UTF-8, read only through its terminator.
-std::string Str(uintptr_t at, size_t n) {
-    if (!at) return "";
-    std::string s(n, '\0');
-    for (size_t i = 0; i < n; ++i) {
-        if (!MemRead(at + i, &s[i], 1)) return "";
-        if (!s[i]) break;
-    }
-    s.resize(strnlen(s.c_str(), n));
-    wchar_t w[128];
-    char out[384];
-    if (s.empty() || MultiByteToWideChar(GameCodePage(), 0, s.c_str(), -1, w, 128) <= 0) return s;
-    return WideCharToMultiByte(CP_UTF8, 0, w, -1, out, sizeof out, nullptr, nullptr) > 0 ? std::string(out) : s;
-}
-std::string Lower(std::string s) {
-    for (char &c : s) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-    return s;
-}
+#include "item_catalog.inc"
 
 // ---- the game's tables
 struct CarRec { int id; std::string name, prefix; };
 std::vector<CarRec> Cars() {
     std::vector<CarRec> out;
+#ifdef MML_ENGINE_PORT
+    if (!SpawnKnown()) return out;
+    for (unsigned i = 1; i < 1000; ++i) {
+        const char *id = nullptr, *label = nullptr;
+        unsigned n = 0;
+        if (!engine::attempt([&] { n = world.factory->cars(i, &id, &label); }) || n > 1000 || i >= n) break;
+        if (!id || !label) continue;
+        std::string prefix = Str(reinterpret_cast<uintptr_t>(id), 32), name = Str(reinterpret_cast<uintptr_t>(label), 32);
+#else
     if (!game::g_exe || !E().carDb) return out;
     uint32_t n = R32(E().carDb), recs = R32(E().carDb + 4);
     if (!recs || n > 1000) return out;
     for (uint32_t i = 0; i < n; i++) {
         uintptr_t r = recs + i * static_cast<uint32_t>(E().carDbStride);
         std::string prefix = Str(r, 32), name = Str(r + 0x60, 32);
+#endif
         if (prefix.empty() || prefix == "-") continue;   // (record 0 is a placeholder)
         out.push_back({static_cast<int>(i), name, prefix});
     }
     return out;
 }
-struct ItemRec { int id; std::string name, model; uint32_t flags; int magazine, reserve; };
+#ifndef MML_ENGINE_PORT
 std::vector<ItemRec> Items() {
     std::vector<ItemRec> out;
     if (!game::g_exe || !E().items) return out;
@@ -128,32 +164,7 @@ std::vector<ItemRec> Items() {
     }
     return out;
 }
-const char *ItemKind(uint32_t f) { return f & 0x80 ? "throwable" : f & 0x20 ? "firearm" : f & 0x04 ? "melee" : "item"; }
-
-// One of a list by its number, its exact name (any case), or a part of its name found in it alone.
-template <class T, class Names> int Pick(const std::vector<T> &list, const std::string &want, const char *what, Names names, std::string *err) {
-    if (want.empty()) { *err = std::string(what) + ": a name or a number"; return -1; }
-    if (std::all_of(want.begin(), want.end(), [](char c) { return isdigit(static_cast<unsigned char>(c)) != 0; })) {
-        int id = std::atoi(want.c_str());
-        for (const T &t : list) if (t.id == id) return id;
-        *err = std::string("no ") + what + " number " + want;
-        return -1;
-    }
-    std::string w = Lower(want);
-    std::vector<const T *> part;
-    for (const T &t : list)
-        for (const std::string &n : names(t)) {
-            std::string l = Lower(n);
-            if (l == w) return t.id;
-            if (l.find(w) != std::string::npos) { part.push_back(&t); break; }
-        }
-    if (part.size() == 1) return part[0]->id;
-    if (part.empty()) { *err = std::string("no ") + what + " named \"" + want + "\""; return -1; }
-    *err = std::string("\"") + want + "\" names several " + what + "s:";
-    for (size_t i = 0; i < part.size() && i < 12; i++) *err += (i ? ", \"" : " \"") + names(*part[i])[0] + "\"";
-    return -1;
-}
-
+#endif
 // The frames C_ShotSkeleton::TestCollision reads without checking (a person's bones; MafiaOnline's list, each name
 // seen in the game's own human models): a model without one of them would fault the first shot at it.
 const char *const kHumanFrames[] = {"r_hand", "r_elbow", "r_arm", "r_foot", "r_shin", "r_thigh", "l_hand", "l_elbow", "l_arm",
@@ -167,23 +178,44 @@ V3 Flat(V3 d) {
 
 // An actor's place and its forward (horizontal, its model's z axis): the car for a player who sits in one.
 void *Reference(void *actor) {
+#ifdef MML_ENGINE_PORT
+    if (actor && actor == engine::player())
+        if (void *car = world.vehicle(actor)) return car;
+#else
     if (actor && actor == game::Player())
         if (void *car = game::PlayerCar()) return car;
+#endif
     return actor;
 }
 V3 Forward(void *actor) {
+#ifdef MML_ENGINE_PORT
+    void *f = world.frame(actor);
+    if (const float *w = f ? world.matrix(f) : nullptr) return Flat({w[8], w[9], w[10]});
+    float pos[3]{}, dir[3]{};
+    world.pose(actor, pos, dir);
+    return Flat(engine::vector3(dir));
+#else
     void *f = game::at<void *>(actor, game::kActorFrame);
     const float *w = f ? game::WorldMatrix(f) : nullptr;
     return Flat(w ? V3{w[8], w[9], w[10]} : game::at<V3>(actor, game::kActorFacing));
+#endif
 }
 
 } // namespace
 
+#ifdef MML_ENGINE_PORT
+bool EngineActorFactoryReady() {
+    const auto *a = world.factory;
+    return EngineScriptsReady() && EnginePropsReady() && EngineCollisionReady() &&
+           world.pose && world.objects && a && a->size >= sizeof *a && a->cars && a->release &&
+           a->unlink && a->orient && a->create && a->init && a->remove;
+}
+#endif
+
 void *WorldSpawn(MmlMod *mod, int kind, const char *model, const MmlVec3 *pos, const MmlVec3 *dir, std::string *err) {
     if (!SpawnKnown()) { *err = "making actors is not known for this build"; return nullptr; }
     int state = MissionState();
-    void *mission = game::Mission();
-    if ((state != MML_MISSION_RUNNING && state != MML_MISSION_PAUSED) || !mission || !game::Game()) { *err = "no mission loaded"; return nullptr; }
+    if ((state != MML_MISSION_RUNNING && state != MML_MISSION_PAUSED) || !Active()) { *err = "no mission loaded"; return nullptr; }
     if (kind != MML_ACTOR_CAR && kind != MML_ACTOR_HUMAN) { *err = "kind: MML_ACTOR_CAR (4) or MML_ACTOR_HUMAN (27)"; return nullptr; }
     if (!model || !*model || !pos) { *err = "model, pos: needed"; return nullptr; }
     std::string file = model;
@@ -201,6 +233,19 @@ void *WorldSpawn(MmlMod *mod, int kind, const char *model, const MmlVec3 *pos, c
         float l = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
         d = l > 1e-5f ? V3{d.x / l, d.y / l, d.z / l} : V3{0, 0, 1};
     }
+#ifdef MML_ENGINE_PORT
+    if (!engine::finite(*pos) || (dir && !engine::finite(*dir))) { *err = "invalid actor pose"; return nullptr; }
+    void *frame = nullptr;
+    int opened = -1;
+    auto open = [&] {
+        frame = world.resources->create(kFrameModel);
+        if (frame) opened = world.resources->model(frame, file.c_str());
+    };
+    if (DWORD ex = Guarded(open)) { *err = Faulted("opening the model", ex); return nullptr; }
+    if (!frame) { *err = "the driver made no frame"; return nullptr; }
+    auto release = [&] { world.factory->release(frame); };
+#else
+    void *mission = game::Mission();
     const game::ExeBuild &x = E();
     void *driver = reinterpret_cast<void *>(R32(x.i3dDriver));
     if (!driver) { *err = "no I3D driver"; return nullptr; }
@@ -215,6 +260,7 @@ void *WorldSpawn(MmlMod *mod, int kind, const char *model, const MmlVec3 *pos, c
     if (DWORD ex = Guarded(open)) { *err = Faulted("opening the model", ex); return nullptr; }
     if (!frame) { *err = "the driver made no frame"; return nullptr; }
     auto release = [&] { reinterpret_cast<ReleaseFn>(Vt(frame, 0))(frame); };
+#endif
     if (opened != 0) {
         Guarded(release);
         *err = "no model \"" + file + "\" (the game's models\\ folder and archives: a car's file is <its list prefix><colour>.i3d, `world.cars`)";
@@ -222,7 +268,11 @@ void *WorldSpawn(MmlMod *mod, int kind, const char *model, const MmlVec3 *pos, c
     }
     if (kind == MML_ACTOR_HUMAN) {
         const char *missing = nullptr;
+#ifdef MML_ENGINE_PORT
+        auto check = [&] { for (const char *n : kHumanFrames) if (!world.frames->find(frame, n)) { missing = n; break; } };
+#else
         auto check = [&] { for (const char *n : kHumanFrames) if (!game::FindChild(frame, n)) { missing = n; break; } };
+#endif
         DWORD ex = Guarded(check);
         if (ex || missing) {
             Guarded(release);
@@ -243,11 +293,17 @@ void *WorldSpawn(MmlMod *mod, int kind, const char *model, const MmlVec3 *pos, c
     // only with ground close under it, water not counted (asked before the car is made: once made, the ray would
     // meet the car's own collision); else it falls in the game's own time.
     // (The water's faces are static faces too: the river's plane under the whole city is no ground.)
-    V3 hit{}, n{};
-    uint32_t prim = 0;
-    bool calm = kind == MML_ACTOR_CAR && game::TestLine(V3{p.x, p.y + 1.0f, p.z}, V3{p.x, p.y - 5.0f, p.z}, &hit, &n, &prim) &&
-                !game::IsWaterSurface(prim);
+    bool calm = kind == MML_ACTOR_CAR && Surface(p, 1, 5, nullptr);
     auto make = [&] {
+#ifdef MML_ENGINE_PORT
+        if (!engine::placeFrame(frame, &p, nullptr, nullptr)) return;
+        const float direction[] = {d.x, d.y, d.z};
+        world.factory->orient(frame, nullptr, name.c_str(), direction);
+        world.resources->sector(frame);
+        actor = world.factory->create(kind);
+        if (actor) inited = world.factory->init(actor, frame, kind, calm) != 0;
+        if (!inited) world.factory->unlink(frame);
+#else
         reinterpret_cast<SetNameFn>(Vt(frame, kVtSetName))(frame, name.c_str());
         reinterpret_cast<SetPosFn>(x.frameSetPos)(frame, nullptr, &p);
         reinterpret_cast<SetDirFn>(Vt(frame, kVtSetDir))(frame, &d, 0.0f);
@@ -257,15 +313,24 @@ void *WorldSpawn(MmlMod *mod, int kind, const char *model, const MmlVec3 *pos, c
         if (!actor) return;
         inited = reinterpret_cast<InitFn>(Vt(actor, kVtActorInit))(actor, nullptr, frame) != 0;
         if (!inited) { reinterpret_cast<ActorReleaseFn>(Vt(actor, kVtActorRelease))(actor, nullptr); return; }
-        game::at<uint8_t>(actor, kActorOwnsFrame) = 1;   // the actor's destructor releases the frame (ACTOR_DUPLICATE)
+        game::at<uint8_t>(actor, kActorOwnsFrame) = kind != MML_ACTOR_CAR;
         game::at<uint8_t>(actor, kActorNotSaved) = 1;    // (DAN_INTERNAL_1)
         if (kind == MML_ACTOR_CAR) game::at<uint8_t>(actor, x.carParticles) = 1;
         reinterpret_cast<ActorFn>(x.gameAddTemp)(game::Game(), nullptr, actor);
         if (calm) reinterpret_cast<CalmFn>(x.vehicleCalm)(&game::at<uint8_t>(actor, x.vehicle), nullptr, 100);
+#endif
     };
     if (DWORD ex = Guarded(make)) { *err = Faulted("making the actor", ex); return nullptr; }   // (left as it is)
     if (!actor) { Guarded(release); *err = "the mission made no actor of type " + std::to_string(kind); return nullptr; }
+#ifdef MML_ENGINE_PORT
+    if (!inited) Guarded(release);
+#endif
     if (!inited) { *err = "the actor's Init refused \"" + file + "\""; return nullptr; }   // (as the duplicate: the frame stays)
+    // C_Vehicle::Init retained the model. C_car::GameDone releases it, then clears both
+    // pointers before C_actor::~C_actor. Drop the creator's reference just like DAN_INTERNAL_1.
+    if (kind == MML_ACTOR_CAR) {
+        if (DWORD ex = Guarded(release)) HWARN("world: releasing creator's car model %s", Faulted("", ex).c_str());
+    }
     g_spawned.push_back({actor, mod, kind, file});
     HLOG("%s spawned %s %s (%s) at %.1f %.1f %.1f", mod ? ModIdOf(mod) : "the bridge", kind == MML_ACTOR_CAR ? "a car" : "a person",
          Hex(reinterpret_cast<uintptr_t>(actor)).c_str(), file.c_str(), p.x, p.y, p.z);
@@ -275,26 +340,34 @@ void *WorldSpawn(MmlMod *mod, int kind, const char *model, const MmlVec3 *pos, c
 bool WorldRemove(void *actor, std::string *err) {
     auto it = std::find_if(g_spawned.begin(), g_spawned.end(), [&](const Spawned &s) { return s.actor == actor; });
     if (it == g_spawned.end()) { *err = Hex(reinterpret_cast<uintptr_t>(actor)) + " was not made by world.spawn / actor_spawn (or is gone)"; return false; }
-    if (!game::Game()) { *err = "no mission"; return false; }
+    if (!Active()) { *err = "no mission"; return false; }
     // A person in a car is the car's child (his frame in its frame): neither is taken out while one is in the other
     // (MafiaOnline: the game's removal does not get the people out first).
-    int type = game::at<int>(actor, game::kActorType);
-    if ((type == 2 || type == 27) && game::at<void *>(actor, game::kHumanVehicle)) { *err = "he sits in a car: get him out first"; return false; }
-    if (type == game::kActorTypeCar) {
+    int type = Kind(actor);
+    if ((type == 2 || type == 27) && Occupied(actor)) { *err = "he sits in a car: get him out first"; return false; }
+    if (type == MML_ACTOR_CAR) {
         std::vector<void *> all;
+#ifdef MML_ENGINE_PORT
+        if (!engine::collectActors(-1, false, all)) { *err = "could not check seat occupants"; return false; }
+#else
         game::ListActors(&all);
+#endif
         for (void *a : all) {
-            int t = game::at<int>(a, game::kActorType);
-            if ((t == 2 || t == 27) && game::at<void *>(a, game::kHumanVehicle) == actor) {
+            int t = Kind(a);
+            if ((t == 2 || t == 27) && Occupied(a) == actor) {
                 *err = std::string(t == 2 ? "the player" : "someone (" + Hex(reinterpret_cast<uintptr_t>(a)) + ")") + " sits in it";
                 return false;
             }
         }
     }
     auto remove = [&] {
+#ifdef MML_ENGINE_PORT
+        world.factory->remove(actor);
+#else
         if (E().hudCar && game::LastCar() == actor)   // the HUD's car (the speedometer's) would point at a freed actor
             game::at<void *>(reinterpret_cast<void *>(E().hud), E().hudCar) = nullptr;
         reinterpret_cast<ActorFn>(E().gameRemoveTemp)(game::Game(), nullptr, actor);
+#endif
     };
     if (DWORD ex = Guarded(remove)) { *err = Faulted("removing it", ex); return false; }
     HLOG("removed %s (%s)", Hex(reinterpret_cast<uintptr_t>(actor)).c_str(), it->model.c_str());
@@ -304,10 +377,14 @@ bool WorldRemove(void *actor, std::string *err) {
 }
 
 bool WorldSeat(void *human, void *car, int seat, std::string *err) {
+#ifdef MML_ENGINE_PORT
+    if (!Active() || !engine::known(human, true) || !engine::known(car, false)) { *err = "unknown person or car"; return false; }
+#else
     if (!game::g_exe) { *err = "not a known build of the game"; return false; }
-    int type = human ? game::at<int>(human, game::kActorType) : 0;
+#endif
+    int type = Kind(human);
     if (type != 2 && type != 27) { *err = "not a person (the player, type 2, or a character, type 27)"; return false; }
-    if (!car || game::at<int>(car, game::kActorType) != game::kActorTypeCar) { *err = "not a car"; return false; }
+    if (Kind(car) != MML_ACTOR_CAR) { *err = "not a car"; return false; }
     if (seat < 0 || seat > 7) { *err = "seat: 0 the driver's, 1 beside him, 2 and 3 behind"; return false; }
     void *acts[2] = {human, car};
     char code[64];
@@ -316,23 +393,36 @@ bool WorldSeat(void *human, void *car, int seat, std::string *err) {
 }
 
 bool WorldTeleport(void *actor, const MmlVec3 &pos, const MmlVec3 *dir, bool repair, std::string *err) {
+#ifdef MML_ENGINE_PORT
+    if (!Active() || !engine::known(actor, false) || !engine::finite(pos) || (dir && !engine::finite(*dir))) {
+        *err = "invalid actor or pose"; return false;
+    }
+    actor = Reference(actor);
+    void *frame = actor ? world.frame(actor) : nullptr;
+#else
     if (!game::g_exe || !E().progCtor) { *err = "moving actors is not known for this build"; return false; }
     actor = Reference(actor);
     void *frame = actor ? game::at<void *>(actor, game::kActorFrame) : nullptr;
+#endif
     if (!frame) { *err = "the actor has no frame"; return false; }
-    int type = game::at<int>(actor, game::kActorType);
+    int type = Kind(actor);
     if (dir) {
         V3 d{dir->x, dir->y, dir->z};
         d = Flat(d);   // (a car turned about y too: its pitch and roll are the ground's, set by car_repair)
         auto turn = [&] {
+#ifdef MML_ENGINE_PORT
+            const float direction[] = {d.x, d.y, d.z};
+            world.factory->orient(frame, actor, nullptr, direction);
+#else
             game::at<V3>(actor, game::kActorFacing) = d;
             reinterpret_cast<SetDirFn>(Vt(frame, kVtSetDir))(frame, &d, 0.0f);
             reinterpret_cast<UpdateFn>(Vt(frame, kVtUpdate))(frame);
+#endif
         };
         if (DWORD ex = Guarded(turn)) { *err = Faulted("turning it", ex); return false; }
     }
     std::string code = "getactorframe 0, 0\nfrm_setpos 0, 0\nactor_setpos 0, 0";
-    if (type == game::kActorTypeCar && repair) code += "\ncar_repair 0";
+    if (type == MML_ACTOR_CAR && repair) code += "\ncar_repair 0";
     float flts[3] = {pos.x, pos.y, pos.z};
     return ScriptExec(code.c_str(), nullptr, &actor, 1, flts, 3, nullptr, nullptr, err);
 }
@@ -342,6 +432,7 @@ std::string WorldCarName(int index) {
     return std::string();
 }
 
+#ifndef MML_ENGINE_PORT
 std::string WorldItemName(int id) {
     std::vector<ItemRec> items = Items();
     return id >= 0 && id < static_cast<int>(items.size()) ? items[static_cast<size_t>(id)].name : std::string();
@@ -353,7 +444,10 @@ int WorldItemId(const char *name, std::string *err) {
     return Pick(items, name ? name : "", "item", [](const ItemRec &i) { return std::vector<std::string>{i.name}; }, err);
 }
 
+#endif
+
 bool WorldGive(void *human, int item, int loaded, int reserve, std::string *err) {
+#ifndef MML_ENGINE_PORT
     if (!game::g_exe) { *err = "not a known build of the game"; return false; }
     int type = human ? game::at<int>(human, game::kActorType) : 0;
     if (type != 2 && type != 27) { *err = "not a person (the player, type 2, or a character, type 27)"; return false; }
@@ -361,23 +455,36 @@ bool WorldGive(void *human, int item, int loaded, int reserve, std::string *err)
     if (item < 0 || item >= static_cast<int>(items.size())) { *err = "no item " + std::to_string(item) + " (world.items)"; return false; }
     if (loaded < 0) loaded = items[static_cast<size_t>(item)].magazine;
     if (reserve < 0) reserve = items[static_cast<size_t>(item)].reserve;
+#else
+    // The engine adapter has already validated the actor, id and counts.
+    if (!EngineScriptsReady() || loaded < 0 || reserve < 0) return false;
+#endif
     char code[96];
     snprintf(code, sizeof code, "human_addweapon 0, %d, %d, %d", item, loaded, reserve);
     return ScriptExec(code, nullptr, &human, 1, nullptr, 0, nullptr, nullptr, err);
 }
 
-// An actor is being destroyed (its destructor's hook, before the game's). One that actor_remove took out leaves its
-// model in the scene: the sector it is linked to keeps the frame (seen in the 1.2 lab: a removed person's model stood
-// where he was), so the frame is unlinked here (I3D_frame::LinkTo(null), what takes a frame out of its parent);
-// the actor's destructor then releases it (+0x6C).
+// C_human::GameDone adds its model back to the scene and drops the GameInit
+// reference. LinkTo(nullptr) only severs the parent. DeleteFrame returns the
+// scene's reference before the actor destructor drops the last one.
 void WorldActorGone(void *actor) {
     g_spawned.erase(std::remove_if(g_spawned.begin(), g_spawned.end(), [&](const Spawned &s) { return s.actor == actor; }), g_spawned.end());
     auto it = std::find(g_removing.begin(), g_removing.end(), actor);
     if (it == g_removing.end()) return;
     g_removing.erase(it);
+#ifdef MML_ENGINE_PORT
+    auto unlink = [&] { if (void *f = world.frame(actor)) world.factory->unlink(f); };
+#else
     void *frame = game::at<void *>(actor, game::kActorFrame);
     if (!frame) return;
-    auto unlink = [&] { reinterpret_cast<LinkToFn>(Vt(frame, kVtLinkTo))(frame, nullptr, 0); };
+    auto unlink = [&] {
+        reinterpret_cast<LinkToFn>(Vt(frame, kVtLinkTo))(frame, nullptr, 0);
+        auto *m = game::Mission();
+        auto *scene = m ? game::at<void *>(m, game::kMissionScene) : nullptr;
+        if (scene && game::at<void *>(frame, 0x10C) == scene)
+            reinterpret_cast<int(__stdcall *)(void *, void *)>(Vt(scene, 0x60))(scene, frame);
+    };
+#endif
     if (DWORD ex = Guarded(unlink)) HWARN("world: unlinking a removed actor's model %s", Faulted("", ex).c_str());
 }
 void WorldMissionClose() {
@@ -385,10 +492,32 @@ void WorldMissionClose() {
     g_removing.clear();
 }
 
-// The road network's node nearest to a point: the game's own C_roads::GetNearNode, what ENEMY_CAR_MOVETO plans its
-// drive between (C_sledovacka::AddCarMoveTo: the car's node and the goal's). Its index, its position in out; -1: no
-// mission, no road network, no node.
+#ifdef MML_ENGINE_PORT
+static MmlEngineNavigation navigation{};
+bool EngineNavigationBind(const MmlEngineNavigation *p) {
+    if (!p || p->size < sizeof navigation || !p->road || !p->web) return false;
+    navigation = *p;
+    return true;
+}
+bool EngineNavigationReady() { return navigation.road && navigation.web && EngineWorldReady(); }
+#else
+static_assert(sizeof(MmlEngineWebNode) == game::kWebNodeSize && sizeof(MmlEngineWebLink) == game::kWebLinkSize);
+static_assert(offsetof(MmlEngineWebNode, links) == game::kWebNodeLinks &&
+              offsetof(MmlEngineWebNode, count) == game::kWebNodeLinkCount &&
+              offsetof(MmlEngineWebNode, kind) == game::kWebNodeKind && offsetof(MmlEngineWebNode, id) == game::kWebNodeId);
+#endif
+
+// Ask C_roads::GetNearNode. Expose a zero-based index internally and -1 for no node.
 int RoadNear(const float at[3], float out[3]) {
+    if (!at || !std::isfinite(at[0]) || !std::isfinite(at[1]) || !std::isfinite(at[2])) return -1;
+#ifdef MML_ENGINE_PORT
+    if (!EngineNavigationReady() || !Active()) return -1;
+    int index = -1;
+    float pos[3]{};
+    if (!engine::attempt([&] { index = navigation.road(at, pos); }) || index < 0 || index >= 0xffff) return -1;
+    if (out) memcpy(out, pos, sizeof pos);
+    return index;
+#else
     if (!game::g_exe || !game::Exe().roadsNearNode || !game::Mission()) return -1;
     uintptr_t roads = R32(reinterpret_cast<uintptr_t>(game::Mission()) + game::kMissionRoads);
     if (!roads) return -1;
@@ -400,48 +529,54 @@ int RoadNear(const float at[3], float out[3]) {
     if (!b || e <= b || node >= (e - b) / game::kRoadNodeSize) return -1;
     if (out && !MemRead(b + node * game::kRoadNodeSize, out, 12)) return -1;
     return static_cast<int>(node);
+#endif
 }
 
-// The pedestrians' web (missions\<name>\check.bin; game.h kMissionWeb): its nodes within `radius` of a point, nearest
-// first, read as the game keeps them (C_web_path::LoadNodes reads the file's 0x1E-byte records whole; a node's links
-// are then the game's own block at +0x18). How many are within the radius; out gets the first max.
+// Packed mission check.bin nodes gain one pointer-width link block at load.
+// Snapshot the table first and only fetch links for returned nodes.
 int WebNodes(const float at[3], float radius, MmlWebNode *out, int max) {
-    if (!game::g_exe || !game::Mission() || !(radius > 0)) return 0;
+    if (!at || !(radius > 0) || !std::isfinite(radius)) return 0;
+#ifdef MML_ENGINE_PORT
+    if (!EngineNavigationReady() || !Active()) return 0;
+    const MmlEngineWebNode *first = nullptr;
+    unsigned count = 0;
+    if (!engine::attempt([&] { count = navigation.web(&first); })) return 0;
+    const auto nodes = reinterpret_cast<uintptr_t>(first);
+#else
+    if (!game::g_exe || !game::Mission()) return 0;
     uintptr_t web = R32(reinterpret_cast<uintptr_t>(game::Mission()) + game::kMissionWeb);
     if (!web) return 0;
     const uint32_t nodes = R32(web + game::kWebNodes), count = R32(web + game::kWebNodeCount);
+#endif
     if (!nodes || !count || count > 200000) return 0;
-    std::vector<uint8_t> raw(static_cast<size_t>(count) * game::kWebNodeSize);
-    if (!MemRead(nodes, raw.data(), raw.size())) return 0;
+    std::vector<MmlEngineWebNode> raw(count);
+    if (!MemRead(nodes, raw.data(), raw.size() * sizeof(raw[0]))) return 0;
     struct Close { float d2; uint32_t i; };
     std::vector<Close> close;
     const float r2 = radius * radius;
     for (uint32_t i = 0; i < count; i++) {
-        const float *p = reinterpret_cast<const float *>(&raw[static_cast<size_t>(i) * game::kWebNodeSize]);
+        float p[3];
+        memcpy(p, raw[i].pos, sizeof p);
         const float dx = p[0] - at[0], dy = p[1] - at[1], dz = p[2] - at[2], d2 = dx * dx + dy * dy + dz * dz;
         if (d2 <= r2) close.push_back({d2, i});
     }
     std::sort(close.begin(), close.end(), [](const Close &a, const Close &b) { return a.d2 < b.d2; });
     for (size_t k = 0; out && k < close.size() && k < static_cast<size_t>((std::max)(max, 0)); k++) {
-        const uint8_t *n = &raw[static_cast<size_t>(close[k].i) * game::kWebNodeSize];
+        const auto &n = raw[close[k].i];
         MmlWebNode &o = out[k];
         o = MmlWebNode{};
-        memcpy(o.pos, n, 12);
+        memcpy(o.pos, n.pos, sizeof n.pos);
         o.index = static_cast<int>(close[k].i);
-        memcpy(&o.kind, n + game::kWebNodeKind, 2);
-        memcpy(&o.id, n + game::kWebNodeId, 2);
-        o.link_count = n[game::kWebNodeLinkCount];
-        uint32_t links = 0;
-        memcpy(&links, n + game::kWebNodeLinks, 4);
+        o.kind = n.kind;
+        o.id = n.id;
+        o.link_count = n.count;
         const int read = (std::min)(o.link_count, MML_WEB_LINKS);
-        uint8_t l[MML_WEB_LINKS * game::kWebLinkSize];
-        if (!links || !read || !MemRead(links, l, static_cast<size_t>(read) * game::kWebLinkSize)) continue;
+        MmlEngineWebLink links[MML_WEB_LINKS];
+        if (!n.links || !read || !MemRead(reinterpret_cast<uintptr_t>(n.links), links, read * sizeof(links[0]))) continue;
         for (int j = 0; j < read; j++) {
-            uint16_t to = 0;
-            memcpy(&to, l + j * game::kWebLinkSize, 2);
-            memcpy(&o.link_flags[j], l + j * game::kWebLinkSize + 2, 2);
-            memcpy(&o.link_cost[j], l + j * game::kWebLinkSize + 4, 4);
-            o.link[j] = to;
+            o.link[j] = links[j].node;
+            o.link_flags[j] = links[j].flags;
+            o.link_cost[j] = links[j].cost;
         }
     }
     return static_cast<int>(close.size());
@@ -468,25 +603,29 @@ bool Place(const json &p, const char *key, float aheadDefault, V3 *pos, V3 *fwd,
     a = Reference(a);
     *fwd = Forward(a);
     float ahead = p.value("ahead", aheadDefault);
-    *pos = game::ActorWorldPos(a) + *fwd * ahead;
+    *pos = WorldPosition(a) + *fwd * ahead;
     return true;
 }
 // The ground under a place (the static world's), when there is some within 3 m above and 30 m below; water is not
 // ground (a place over the river keeps its height: what is put there falls in).
 void Ground(V3 *pos, float lift) {
-    V3 hit{}, n{};
-    uint32_t prim = 0;
-    if (game::TestLine(*pos + V3{0, 3, 0}, *pos - V3{0, 30, 0}, &hit, &n, &prim) && !game::IsWaterSurface(prim)) pos->y = hit.y + lift;
+    float y;
+    if (Surface(*pos, 3, 30, &y)) pos->y = y + lift;
 }
 json Describe(void *actor) {
-    json j = {{"actor", Hex(reinterpret_cast<uintptr_t>(actor))}, {"type", game::at<int>(actor, game::kActorType)}};
+    json j = {{"actor", Hex(reinterpret_cast<uintptr_t>(actor))}, {"type", Kind(actor)}};
+#ifdef MML_ENGINE_PORT
+    if (void *f = world.frame(actor)) j["name"] = Str(reinterpret_cast<uintptr_t>(world.name(f)), 64);
+#else
     if (void *f = game::at<void *>(actor, game::kActorFrame)) j["name"] = Str(R32(reinterpret_cast<uintptr_t>(f) + game::kFrameName), 64);
-    j["pos"] = Arr(game::ActorWorldPos(actor));
+#endif
+    j["pos"] = Arr(WorldPosition(actor));
     j["facing"] = Arr(Forward(actor));
     return j;
 }
 } // namespace
 
+#ifndef MML_ENGINE_PORT
 int ActorState(void *actor, MmlActorState *state) {
     if (!game::g_exe || !actor || !state) return 0;
     __try {
@@ -528,9 +667,18 @@ int ActorsList(int kind, void **out, int capacity) {
     };
     return Guarded(read) ? 0 : count;
 }
+#endif
 
 bool WorldMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok) {
+#ifdef MML_ENGINE_PORT
+    if (method != "world.spawn" && method != "world.seat" && method != "world.remove" &&
+        method != "world.teleport" && method != "world.cars" && method != "world.spawned" &&
+        method != "world.web" && method != "world.road") return false;
+    bool nav = method == "world.web" || method == "world.road";
+    if (!(nav ? EngineNavigationReady() : EngineActorFactoryReady())) return false;
+#else
     if (method.compare(0, 6, "world.") != 0) return false;
+#endif
     *ok = false;
     json p;
     try { p = json::parse(paramsJson.empty() || paramsJson == "null" ? "{}" : paramsJson); } catch (...) {}
@@ -616,6 +764,7 @@ bool WorldMethod(const std::string &method, const std::string &paramsJson, std::
             }
             if (!WorldTeleport(a, mp, turn ? &md : nullptr, p.value("repair", true), &err)) { *reply = err; return true; }
             *reply = dump(Describe(Reference(a)));
+#ifndef MML_ENGINE_PORT
         } else if (method == "world.give") {
             // {actor (default "player"), item: name | number, loaded, reserve}
             void *a = nullptr;
@@ -629,6 +778,7 @@ bool WorldMethod(const std::string &method, const std::string &paramsJson, std::
             *reply = dump({{"actor", Hex(reinterpret_cast<uintptr_t>(a))}, {"item", id}, {"name", it.name},
                            {"loaded", p.value("loaded", -1) < 0 ? it.magazine : p.value("loaded", -1)},
                            {"reserve", p.value("reserve", -1) < 0 ? it.reserve : p.value("reserve", -1)}});
+#endif
         } else if (method == "world.cars") {
             std::string q = Lower(p.value("query", ""));
             json list = json::array();
@@ -637,6 +787,7 @@ bool WorldMethod(const std::string &method, const std::string &paramsJson, std::
                     list.push_back({{"id", c.id}, {"name", c.name}, {"model", c.prefix + "00.i3d"}});
             *reply = dump({{"count", list.size()}, {"cars", list},
                            {"note", "world.spawn {car: name or id, color}: color picks the file (<prefix>01.i3d...); not every car has more than 00"}});
+#ifndef MML_ENGINE_PORT
         } else if (method == "world.items") {
             std::string q = Lower(p.value("query", ""));
             json list = json::array();
@@ -649,6 +800,7 @@ bool WorldMethod(const std::string &method, const std::string &paramsJson, std::
                     list.push_back(j);
                 }
             *reply = dump({{"count", list.size()}, {"items", list}});
+#endif
         } else if (method == "world.road") {
             // {at: [x, y, z] | an actor (default "player")}
             V3 pos, fwd;
@@ -659,12 +811,13 @@ bool WorldMethod(const std::string &method, const std::string &paramsJson, std::
             json j = {{"at", Arr(pos)}};
             if (id < 0) {
                 j["node"] = nullptr;
-                j["why"] = game::Mission() ? "no road node (this mission has no road network)" : "no mission";
+                j["why"] = Active() ? "no road node (this mission has no road network)" : "no mission";
             } else {
                 V3 n{node[0], node[1], node[2]};
                 j["node"] = id;
                 j["pos"] = Arr(n);
-                j["distance"] = std::round(Len(n - pos) * 100) / 100;
+                const float dx = n.x - pos.x, dy = n.y - pos.y, dz = n.z - pos.z;
+                j["distance"] = std::round(std::sqrt(dx*dx + dy*dy + dz*dz) * 100) / 100;
             }
             *reply = dump(j);
         } else if (method == "world.web") {
@@ -688,7 +841,7 @@ bool WorldMethod(const std::string &method, const std::string &paramsJson, std::
                                 {"links", links}, {"link_count", w.link_count}});
             }
             json j = {{"at", Arr(pos)}, {"radius", radius}, {"count", n}, {"nodes", list}};
-            if (!n) j["why"] = game::Mission() ? "no node within the radius (or this mission has no web)" : "no mission";
+            if (!n) j["why"] = Active() ? "no node within the radius (or this mission has no web)" : "no mission";
             *reply = dump(j);
         } else if (method == "world.spawned") {
             json list = json::array();
@@ -711,3 +864,9 @@ bool WorldMethod(const std::string &method, const std::string &paramsJson, std::
 }
 
 } // namespace host
+
+#ifdef MML_ENGINE_PORT
+int __cdecl mml_engine_bind_navigation(const MmlEngineNavigation *p) {
+    return !host::MainThread() && host::EngineNavigationBind(p);
+}
+#endif

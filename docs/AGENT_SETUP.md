@@ -7,6 +7,29 @@ For an existing connection after updating the checkout, read [STATUS.md](STATUS.
 [update notes](PATCHNOTES_2026-11-15.md). Rebuild and reconnect the MCP server as well as replacing the host;
 old sessions can retain the old tool schema. Machine-specific registration receipts below are dated evidence.
 
+## Mafia-RE x64
+
+Start with the [Hf1 build and install guide](HF1_QUICKSTART.md). A single
+`mafia-re-x64` entry in `labs` and the same folder in `game_dir` are enough
+for an x64-only checkout. Use the user's installed game and local profile.
+No private reverse source, particular profile number or retail lab is
+required for the native loader.
+
+Point the MCP client and `MML_REPO` at the checkout that supplied the
+staged `MmlEngine.dll`. Keep `build/ports-x64/out/Release` available.
+After updating that host, close the target game and use
+`python -B tools/engine_lab.py --build mafia-re-x64 --stage`.
+The retail `deploy` command is scoped to the ASI host.
+
+1. Call `game_status` with `{"game":"mafia-re-x64"}` and check the folder.
+2. Start the staged launcher or use `game_launch` with that game ID,
+   `go` set to `menu` and an existing profile.
+3. Use `call` with that game ID and `method` set to `sdk.capabilities`.
+   Check the native and [Win32 worker](COMPAT32.md) sets separately.
+4. Use `mods.list` to check each DLL's runtime and load errors. Try
+   [LoadRemover](../mods/examples/load_remover/README.md) for a complete
+   load, change and unload cycle that keeps the FPS client active.
+
 ## Codex
 
 Codex reads `AGENTS.md`. `CLAUDE.md` contains only Claude Code's `@AGENTS.md` import; there is no separate set of

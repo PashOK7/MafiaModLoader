@@ -26,32 +26,40 @@
 #include <string>
 #include <vector>
 #include "json.hpp"
+#ifdef MML_ENGINE_PORT
+#include "../ports/scene.h"
+#include "../ports/services.h"
+#include "mml/engine_use.h"
+#else
 #include "mml/game/game_build.h"
 #include "mml/game/game.h"
+#endif
 
 using json = nlohmann::json;
 
 namespace host {
 namespace {
 
-// S_using_object (game_build.h uoAdd): what the registry points to; the S_GameItem at +0x28 is what the menu lists.
-#pragma pack(push, 1)
+// S_using_object and its embedded S_GameItem follow native pointer alignment.
 struct UoRecord {
     float pos[3];             // in `matrix`'s space, or the world's
     float range2;             // horizontal reach, squared
     const float *matrix;      // a world matrix (a frame's), or null
     uint32_t flags;           // 0: the record and no frame are the game's to free
     void *frame, *actor, *owner;
-    uint8_t transient, pad[3];
+    uintptr_t transient;      // scripted byte followed by alignment padding
     uint32_t type;            // 1: an action
     uint32_t id;              // the action: its label's text id
     uint32_t zero;
     UoRecord *self;
 };
-#pragma pack(pop)
-static_assert(sizeof(UoRecord) == 0x38, "S_using_object");
+static_assert(offsetof(UoRecord, type) == (sizeof(void *) == 8 ? 0x40 : 0x28) &&
+              offsetof(UoRecord, self) == (sizeof(void *) == 8 ? 0x50 : 0x34) &&
+              sizeof(UoRecord) == (sizeof(void *) == 8 ? 0x58 : 0x38), "S_using_object");
+#ifndef MML_ENGINE_PORT
 constexpr int kUsingObjects = 0x29EC;
 constexpr int kMenuPicked = 0xA9;
+#endif
 
 enum Kind { kZone, kUse, kTimer };
 struct Item {
@@ -62,7 +70,9 @@ struct Item {
     V3 pos;                   // the world's, or in the frame's space
     float radius;
     std::string label;        // a use-point's (UTF-8)
+
     std::shared_ptr<UoRecord> rec;   // a use-point's record, registered
+
     MmlZoneFn zoneFn;
     MmlUseFn useFn;
     MmlTimerFn timerFn;
@@ -77,6 +87,54 @@ struct Item {
 };
 std::vector<Item> g_items;
 int g_nextId;
+unsigned g_menus, g_picked;
+// A choice callback can remove its own record. The original C_player
+// still inspects that record after the menu has returned to its caller.
+std::vector<std::shared_ptr<UoRecord>> g_retired;
+
+#ifdef MML_ENGINE_PORT
+const char *g_hookWhy = "no action menu binding";
+MmlEngineUse actions{};
+void *Registry() {
+    void *reg = nullptr;
+    return engine::ready() && actions.registry && engine::attempt([&] { reg = actions.registry(); }) ? reg : nullptr;
+}
+template<class F> bool Guarded(F &f) { return !engine::attempt(f); }
+
+bool PlayerPlace(V3 *out, bool *onFoot) {
+    auto *pl = engine::player();
+    MmlVec3 p;
+    if (!pl || !ActorWorldPosition(pl, &p) ||
+        !engine::attempt([&] { *onFoot = !engine::world.vehicle(pl); })) return false;
+    *out = {p.x, p.y, p.z};
+    return true;
+}
+bool HaveGame() { return EngineZonesReady(); }
+void *CurrentPlayer() { return engine::player(); }
+void *Child(void *frame, const char *name) {
+    void *child = nullptr;
+    auto *api = engine::world.frames;
+    return api && engine::attempt([&] { child = api->find(frame, name); }) ? child : nullptr;
+}
+void *ActorRoot(void *actor) {
+    void *frame = nullptr;
+    return actor && engine::attempt([&] { frame = engine::world.frame(actor); }) ? frame : nullptr;
+}
+void *Parent(void *frame) {
+    void *parent = nullptr;
+    return engine::parentOf(frame, &parent) ? parent : nullptr;
+}
+void Unregister(Item &it) {
+    if (!it.rec) return;
+    if (void *reg = Registry()) engine::attempt([&] { actions.erase(reg, it.rec.get()); });
+    g_retired.push_back(std::move(it.rec));
+}
+#else
+bool HaveGame() { return game::g_exe != nullptr; }
+void *CurrentPlayer() { return game::Player(); }
+void *Child(void *frame, const char *name) { return game::FindChild(frame, name); }
+void *ActorRoot(void *actor) { return actor ? game::at<void *>(actor, game::kActorFrame) : nullptr; }
+void *Parent(void *frame) { return game::at<void *>(frame, game::kFrameParent); }
 
 using UoFn = int(__fastcall *)(void *registry, void *edx, void *record);
 using FindFn = void(__fastcall *)(void *registry, void *edx, const float *at, const float *dir, void *out, void *frame);
@@ -88,7 +146,7 @@ std::string g_hookWhy = "not asked for";
 struct Found { uint32_t type, id; void *rec; };
 std::vector<Found> g_found;   // the last FindNearObjects' list, until the menu that shows it returns
 bool g_armed;
-unsigned g_menus, g_picked;
+
 
 const game::ExeBuild &E() { return game::Exe(); }
 
@@ -114,6 +172,8 @@ bool PlayerPlace(V3 *out, bool *onFoot) {
     return true;
 }
 
+#endif
+
 bool Centre(const Item &it, V3 *out) {
     if (!it.frame) { *out = it.pos; return true; }
     float w[16];
@@ -126,18 +186,38 @@ bool Centre(const Item &it, V3 *out) {
 struct ZoneCall { Item *it; int inside; void *actor; };
 void CallZone(void *p) { auto *c = static_cast<ZoneCall *>(p); c->it->zoneFn(c->it->id, c->inside, c->actor, c->it->user); }
 struct UseCall { Item *it; };
+
 void CallUse(void *p) { auto *c = static_cast<UseCall *>(p); c->it->useFn(c->it->id, c->it->user); }
+
 void CallTimer(void *p) { auto *c = static_cast<UseCall *>(p); c->it->timerFn(c->it->id, c->it->user); }
+
+std::string ActorId(void *actor) {
+    char text[2 + sizeof(uintptr_t) * 2 + 1];
+    snprintf(text, sizeof text, "0x%0*llX", static_cast<int>(sizeof(uintptr_t) * 2),
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(actor)));
+    return text;
+}
 
 void Tell(Item &it, const char *type, void *actor = nullptr) {
     json d = {{"id", it.id}, {"by", it.mod ? ModIdOf(it.mod) : "bridge"}};
     if (it.kind == kUse) d["label"] = it.label;
-    if (actor) {
-        char b[16];
-        snprintf(b, sizeof b, "0x%08X", static_cast<unsigned>(reinterpret_cast<uintptr_t>(actor)));
-        d["actor"] = b;
-    }
+    if (actor) d["actor"] = ActorId(actor);
     EventsRecord(type, d.dump(-1, ' ', false, json::error_handler_t::replace));
+}
+
+void Pick(void *record) {
+    ++g_menus;
+    if (!record) return;
+    for (Item &it : g_items) {
+        if (it.kind != kUse || it.rec.get() != record) continue;
+        ++g_picked;
+        Tell(it, "USED");
+        if (it.useFn && (!it.mod || ModAlive(it.mod))) {
+            UseCall call{&it};
+            ModCall(it.mod, CallUse, &call, "its use-point function");
+        }
+        return;
+    }
 }
 
 // An actor's model's world position (in a car: the car's place for its crew, as for the player).
@@ -148,6 +228,7 @@ bool ActorPlace(void *actor, V3 *out) {
     *out = {w[12], w[13], w[14]};
     return true;
 }
+#ifndef MML_ENGINE_PORT
 int TypeOf(void *a) {
     int t = 0;
     auto f = [&] { t = game::at<int>(a, game::kActorType); };
@@ -160,7 +241,7 @@ void Unregister(Item &it) {
     void *reg = Registry();
     auto f = [&] { if (reg) reinterpret_cast<UoFn>(E().uoDel)(reg, nullptr, it.rec.get()); };
     Guarded(f);
-    it.rec.reset();
+    g_retired.push_back(std::move(it.rec));
 }
 
 void __fastcall hkFind(void *registry, void *edx, const float *at, const float *dir, void *out, void *frame) {
@@ -180,20 +261,9 @@ int __fastcall hkExec(void *menu, int tick, int unused) {
     std::vector<Found> found;
     found.swap(g_found);
     g_armed = false;
-    g_menus++;
     int r = oExec(menu, tick, unused);
     int idx = r - kMenuPicked;
-    if (idx >= 0 && idx < static_cast<int>(found.size()) && found[idx].type == 1)
-        for (Item &it : g_items)
-            if (it.kind == kUse && it.rec && it.rec.get() == found[idx].rec) {
-                g_picked++;
-                Tell(it, "USED");
-                if (it.useFn && (!it.mod || ModAlive(it.mod))) {
-                    UseCall uc{&it};
-                    ModCall(it.mod, CallUse, &uc, "its use-point function");
-                }
-                break;
-            }
+    Pick(idx >= 0 && idx < static_cast<int>(found.size()) && found[idx].type == 1 ? found[idx].rec : nullptr);
     return r;
 }
 
@@ -210,8 +280,10 @@ bool EnsureHooks(std::string *err) {
     return true;
 }
 
+#endif
 } // namespace
 
+#ifndef MML_ENGINE_PORT
 int HudHelpLine(const std::string &utf8) {
     if (!game::g_exe || !E().hudHelpAdd || !E().hud) return 0;
     uint32_t id = GameTextId(utf8);
@@ -223,9 +295,10 @@ int HudHelpLine(const std::string &utf8) {
     return ms;
 }
 
+#endif
 int ZoneAdd(MmlMod *mod, const float *pos, float radius, void *frame, MmlZoneFn fn, void *user, std::string *err) {
-    if (!game::g_exe) { *err = "no game"; return 0; }
-    if (!(radius > 0)) { *err = "radius: more than 0"; return 0; }
+    if (!HaveGame()) { *err = "no game"; return 0; }
+    if (!(radius > 0) || !std::isfinite(radius)) { *err = "radius: more than 0"; return 0; }
     Item it{};
     it.id = ++g_nextId;
     it.kind = kZone;
@@ -239,13 +312,18 @@ int ZoneAdd(MmlMod *mod, const float *pos, float radius, void *frame, MmlZoneFn 
     return it.id;
 }
 
+
 int UseAdd(MmlMod *mod, const float *pos, float radius, void *frame, const char *label, MmlUseFn fn, void *user, std::string *err) {
-    if (!game::g_exe) { *err = "no game"; return 0; }
-    if (!(radius > 0)) { *err = "radius: more than 0"; return 0; }
+    if (!HaveGame()) { *err = "no game"; return 0; }
+    if (!(radius > 0) || !std::isfinite(radius * radius)) { *err = "invalid radius"; return 0; }
     if (!label || !*label) { *err = "label: the menu's line for it (\"Fish here\")"; return 0; }
     void *reg = Registry();
     if (!reg) { *err = "no mission (the using objects are the mission's)"; return 0; }
+#ifdef MML_ENGINE_PORT
+    if (!EngineUseReady()) { *err = "no action menu binding"; return 0; }
+#else
     if (!EnsureHooks(err)) return 0;
+#endif
     uint32_t text = GameTextId(label);
     if (!text) { *err = "the game's text database is not hooked (menus.cpp)"; return 0; }
     Item it{};
@@ -265,18 +343,27 @@ int UseAdd(MmlMod *mod, const float *pos, float radius, void *frame, const char 
     r.range2 = radius * radius;
     if (frame) {
         const float *w = nullptr;
+#ifdef MML_ENGINE_PORT
+        auto g = [&] { w = engine::world.matrix(frame); };
+#else
         auto g = [&] { w = game::WorldMatrix(frame); };
+#endif
         if (Guarded(g) || !w) { *err = "frame: not a frame"; return 0; }
         r.matrix = w;   // (the frame's own world matrix: the record follows it)
     }
     r.type = 1;
     r.id = text;
     r.self = &r;
+#ifdef MML_ENGINE_PORT
+    auto f = [&] { actions.add(reg, &r); };
+#else
     auto f = [&] { reinterpret_cast<UoFn>(E().uoAdd)(reg, nullptr, &r); };
+#endif
     if (Guarded(f)) { *err = "AddObject faulted"; return 0; }
     g_items.push_back(it);
     return it.id;
 }
+
 
 int TimerAdd(MmlMod *mod, int ms, bool repeat, MmlTimerFn fn, void *user, std::string *err) {
     if (ms <= 0) { *err = "ms: more than 0"; return 0; }
@@ -302,10 +389,10 @@ bool ZoneWatch(MmlMod *mod, int id, uint32_t who, void *actor, std::string *err)
     it->who = who;
     it->watched = who & MML_ZONE_ACTOR ? actor : nullptr;
     if (wasPlayerOnly && it->inside && who != MML_ZONE_PLAYER) {   // (the player inside: kept as inside, no crossing)
-        if (void *p = game::Player()) it->in.assign(1, p);
+        if (void *p = CurrentPlayer()) it->in.assign(1, p);
     }
     if (who == MML_ZONE_PLAYER) {
-        void *p = game::Player();
+        void *p = CurrentPlayer();
         it->inside = p && std::find(it->in.begin(), it->in.end(), p) != it->in.end();
         it->in.clear();
     }
@@ -335,10 +422,14 @@ void InteractFrame() {
         void *buf[1024];
         int n = std::min(HumansList(buf, 1024), 1024);
         people.assign(buf, buf + n);
+#ifdef MML_ENGINE_PORT
+        engine::collectActors(MML_ACTOR_CAR, true, cars);
+#else
         std::vector<void *> all;
         auto f = [&] { game::ListActors(&all); };
         Guarded(f);
         for (void *a : all) if (TypeOf(a) == game::kActorTypeCar) cars.push_back(a);
+#endif
     };
     for (size_t i = 0; i < g_items.size(); i++) {
         Item &it = g_items[i];
@@ -352,7 +443,7 @@ void InteractFrame() {
                 if (a && std::find(now.begin(), now.end(), a) == now.end() && ActorPlace(a, &q) && Len(q - c) <= it.radius) now.push_back(a);
             };
             if (it.who & (MML_ZONE_PEOPLE | MML_ZONE_CARS)) list();
-            if (it.who & MML_ZONE_PLAYER) consider(game::Player());
+            if (it.who & MML_ZONE_PLAYER) consider(CurrentPlayer());
             if (it.who & MML_ZONE_PEOPLE) for (void *a : people) consider(a);
             if (it.who & MML_ZONE_CARS) for (void *a : cars) consider(a);
             if (it.who & MML_ZONE_ACTOR) consider(it.watched);
@@ -380,9 +471,9 @@ void InteractFrame() {
         it.inside = in;
         if (it.kind != kZone) continue;
         int id = it.id;
-        Tell(it, in ? "ZONE_ENTERED" : "ZONE_LEFT", game::Player());
+        Tell(it, in ? "ZONE_ENTERED" : "ZONE_LEFT", CurrentPlayer());
         if (it.zoneFn && (!it.mod || ModAlive(it.mod))) {
-            ZoneCall zc{&it, in ? 1 : 0, game::Player()};
+            ZoneCall zc{&it, in ? 1 : 0, CurrentPlayer()};
             ModCall(it.mod, CallZone, &zc, "its zone function");
         }
         if (i >= g_items.size() || g_items[i].id != id) i--;   // (removed by its own function)
@@ -391,6 +482,7 @@ void InteractFrame() {
 
 // The mission's tick (its time: the pause and the loading stand still).
 void InteractTick(int ms) {
+    g_retired.clear();
     for (size_t i = 0; i < g_items.size();) {
         Item &it = g_items[i];
         if (it.kind != kTimer) { i++; continue; }
@@ -418,9 +510,12 @@ void InteractModGone(MmlMod *mod) {
 }
 void InteractMissionClose() {   // (before the game's: its registry is still there)
     for (Item &it : g_items) Unregister(it);
+    g_retired.clear();
     g_items.clear();
+#ifndef MML_ENGINE_PORT
     g_found.clear();
     g_armed = false;
+#endif
 }
 // An actor's destructor (before the game's): what follows a frame of its model goes (a use-point's record would
 // read the frame's matrix after it is freed).
@@ -429,12 +524,14 @@ void InteractActorGone(void *actor) {
         if (it.kind != kZone) continue;
         it.in.erase(std::remove(it.in.begin(), it.in.end(), actor), it.in.end());
         if (it.watched == actor) { it.watched = nullptr; it.who &= ~MML_ZONE_ACTOR; }
+        if (it.who != MML_ZONE_PLAYER) it.inside = !it.in.empty();
     }
-    void *model = actor ? game::at<void *>(actor, game::kActorFrame) : nullptr;
+    if (g_items.empty()) return;
+    void *model = ActorRoot(actor);
     if (!model) return;
     for (size_t i = 0; i < g_items.size();) {
         bool on = false;
-        for (void *f = g_items[i].frame; f && !on; f = game::at<void *>(f, game::kFrameParent)) on = f == model;
+        for (void *f = g_items[i].frame; f && !on; f = Parent(f)) on = f == model;
         if (on) { Unregister(g_items[i]); g_items.erase(g_items.begin() + i); }
         else i++;
     }
@@ -450,6 +547,13 @@ bool InteractMethod(const std::string &method, const std::string &paramsJson, st
     auto r3 = [](const V3 &v) { return json::array({std::round(v.x * 100) / 100, std::round(v.y * 100) / 100, std::round(v.z * 100) / 100}); };
     std::string err;
     try {
+#ifdef MML_ENGINE_PORT
+        if (!EngineSupportsEvent(MML_EVENT_MISSION_TICK) || (method == "use.add" && !EngineUseReady()) ||
+            (method == "zone.add" && !EngineZonesReady())) {
+            *reply = method + ": unavailable in this adapter";
+            return true;
+        }
+#endif
         if (method == "interact.list") {
             json list = json::array();
             for (const Item &it : g_items) {
@@ -462,15 +566,13 @@ bool InteractMethod(const std::string &method, const std::string &paramsJson, st
                     j["inside"] = it.inside;
                     if (it.kind == kZone && it.who != MML_ZONE_PLAYER) {
                         json ins = json::array();
-                        for (void *a : it.in) {
-                            char b[16];
-                            snprintf(b, sizeof b, "0x%08X", static_cast<unsigned>(reinterpret_cast<uintptr_t>(a)));
-                            ins.push_back(b);
-                        }
+                        for (void *a : it.in) ins.push_back(ActorId(a));
                         j["who"] = it.who;
                         j["in"] = ins;
                     }
+
                     if (it.kind == kUse) { j["label"] = it.label; j["text_id"] = it.rec ? it.rec->id : 0; }
+
                 }
                 list.push_back(j);
             }
@@ -512,7 +614,7 @@ bool InteractMethod(const std::string &method, const std::string &paramsJson, st
             frame = ActorFrame(actor);
             if (!frame) { *reply = method + ": on: the actor has no model"; return true; }
             if (p.contains("bone") && p["bone"].is_string()) {
-                void *b = game::FindChild(frame, p["bone"].get<std::string>().c_str());
+                void *b = Child(frame, p["bone"].get<std::string>().c_str());
                 if (!b) { *reply = method + ": bone: not in its model"; return true; }
                 frame = b;
             }
@@ -524,8 +626,10 @@ bool InteractMethod(const std::string &method, const std::string &paramsJson, st
             if (!PlayerPlace(&pos, &foot)) { *reply = method + ": at: [x, y, z] (or no player to put it at)"; return true; }
         }
         const float f[3] = {pos.x, pos.y, pos.z};
+
         int id = method == "zone.add" ? ZoneAdd(nullptr, f, p.value("radius", 3.0f), frame, nullptr, nullptr, &err)
                                       : UseAdd(nullptr, f, p.value("radius", 2.0f), frame, p.value("label", "").c_str(), nullptr, nullptr, &err);
+
         if (!id) { *reply = method + ": " + err; return true; }
         // zone.add's `who`: "player" (default), "people", "cars", "all" (the three), or an actor ("car", "0x...")
         std::string who = method == "zone.add" ? p.value("who", "player") : "player";
@@ -543,4 +647,31 @@ bool InteractMethod(const std::string &method, const std::string &paramsJson, st
     return true;
 }
 
+#ifdef MML_ENGINE_PORT
+bool EngineUseReady() { return actions.registry && EngineHudReady() && EngineZonesReady(); }
+bool EngineUseBind(const MmlEngineUse *p) {
+    if (!p || p->size < sizeof actions || p->record_size != sizeof(UoRecord) ||
+        !p->registry || !p->add || !p->erase) return false;
+    actions = *p;
+    g_hookWhy = "native";
+    return true;
+}
+void EngineInteractFrameGone(void *frame) {
+    if (!frame) return;
+    for (size_t i = g_items.size(); i--;) {
+        if (g_items[i].frame != frame) continue;
+        Unregister(g_items[i]);
+        g_items.erase(g_items.begin() + i);
+    }
+}
+#endif
 } // namespace host
+
+#ifdef MML_ENGINE_PORT
+int __cdecl mml_engine_bind_use(const MmlEngineUse *p) {
+    return !host::MainThread() && host::EngineUseBind(p);
+}
+void __cdecl mml_engine_pick(void *record) {
+    if (host::MainThread() == GetCurrentThreadId() && host::EngineUseReady()) host::Pick(record);
+}
+#endif

@@ -62,6 +62,26 @@ class Client:
         self.p.wait(timeout=5)
 
 
+def ready(c, proc, game=None):
+    """A fixed sleep races the previous harness's bridge file on a busy build machine."""
+    path = os.path.join(game or HARNESS, 'mml', 'bridge.json')
+    deadline = time.monotonic() + 15
+    while proc.poll() is None and time.monotonic() < deadline:
+        try:
+            with open(path, encoding='utf-8') as stream:
+                same = json.load(stream).get('pid') == proc.pid
+        except (OSError, ValueError):
+            same = False
+        if same:
+            ok, text = c.tool('call', {'method': 'ping', **({'game': game} if game else {})})
+            if ok:
+                ping = json.loads(text)
+                if ping.get('pid') == proc.pid and ping.get('frames', 0) > 0:
+                    return
+        time.sleep(.04)
+    raise RuntimeError(f'harness {proc.pid} did not start its bridge and frame loop (exit {proc.poll()})')
+
+
 def two_games(c):
     """Games side by side (the loader gives each folder its own one-at-a-time mutex): a second stand-in game in
     another folder, reached by the tools' `game` (a folder; a lab's build in the labs), each its own bridge."""
@@ -73,7 +93,7 @@ def two_games(c):
     p = subprocess.Popen([os.path.join(second, 'mml_harness.exe'), '--seconds', '30'], cwd=second,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        time.sleep(1.5)
+        ready(c, p, second)
         listed = {t['name']: t for t in c.request('tools/list')['tools']}
         check('tools/list: `game` on the tools that touch a game, not on the knowledge base\'s',
               'game' in listed['call']['inputSchema'].get('properties', {}) and 'game' in listed['game_status']['inputSchema'].get('properties', {})
@@ -172,7 +192,7 @@ def main():
     harness = subprocess.Popen([os.path.join(HARNESS, 'mml_harness.exe'), '--seconds', '60'], cwd=HARNESS,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        time.sleep(1.0)
+        ready(c, harness)
         ok, text = c.tool('game_status')
         check('game_status: running, with the mods', ok and '"running": true' in text and 'hook_a' in text, text)
         ok, text = c.tool('call', {'method': 'hook_a.call', 'params': {'a': 2, 'b': 3}})
@@ -297,7 +317,8 @@ def main():
     there = os.path.join(ROOT, 'build', 'x86', 'deploy_smoke')
     shutil.rmtree(there, ignore_errors=True)
     os.makedirs(os.path.join(there, 'mml', 'mods', 'players_own'))
-    open(os.path.join(there, 'Game.exe'), 'w').close()
+    # Deploy checks the executable's PE architecture before any retail write.
+    shutil.copyfile(os.path.join(HARNESS, 'mml_harness.exe'), os.path.join(there, 'Game.exe'))
     os.mkdir(os.path.join(there, 'scripts'))
     host_file = 'MafiaModLoader.asi'
     installed = os.path.join(there, 'scripts', host_file)
@@ -331,7 +352,7 @@ def main():
     harness = subprocess.Popen([os.path.join(HARNESS, 'mml_harness.exe'), '--seconds', '30'], cwd=HARNESS,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        time.sleep(1.0)
+        ready(c, harness)
         ok, text = c.tool('crash_triage')
         check('crash_triage with no crash yet, the game running: nothing faulted, no dumps',
               ok and 'no mod faulted in this run' in text and '"crash"' in text, text[:400])
@@ -382,7 +403,7 @@ def main():
     harness = subprocess.Popen([os.path.join(HARNESS, 'mml_harness.exe'), '--seconds', '30'], cwd=HARNESS,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        time.sleep(1.0)
+        ready(c, harness)
         open(os.path.join(HARNESS, 'crash_mod'), 'w').close()
         harness.wait(timeout=20)
     finally:

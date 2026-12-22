@@ -102,8 +102,11 @@ docs/MODDING.md). Seen in both labs (2026-10-14).
   line). Comparisons `<`, `>`, `=`, `!` (not equal).
 - `wait 500` (ms): the program gives the frame back and goes on later. Most commands take one step; a few wait by
   themselves (`human_waittoready`).
-- `commandblock 1` ... `commandblock 0`: the lines between run in one frame. A loop with no `wait` inside a block
-  never gives the frame back: the game hangs.
+- `commandblock 1` ... `commandblock 0` runs immediate commands in a single update. Avoid loops and waits
+  inside blocks in portable scripts. The original loop repeatedly processes the current command until it
+  leaves the block, even if the command is waiting. On the active Hf1 variable clock, a blocked instruction
+  yields until the next update. WAIT and SOUNDFADE share the remaining elapsed time across that block.
+  An unconditional cycle of immediate commands can still hang the game. See [FRAME_PACING.md](FRAME_PACING.md).
 - `end` ends the program (also the last line does). The loader stops a program after its time (`timeout_ms`,
   10 s from MCP, 30 s from the bridge and for mods).
 - **Arguments are read leniently**: a word where a number is expected is 0, a missing argument is 0. A line the

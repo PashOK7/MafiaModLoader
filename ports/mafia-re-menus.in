@@ -1,0 +1,143 @@
+// Private callback bindings compiled with the game's own menu classes.
+#include "mml/engine_menus.h"
+namespace {
+// The engine owns every allocation, including the menu's vector storage.
+struct MmlPageWindow : public GM_Menu {
+    virtual const char *OnBeforeCreate() { return NULL; }
+};
+void *__cdecl pageWindow() { return new MmlPageWindow; }
+int __cdecl pageKind(unsigned tag)
+{
+    for (G_FactoryItem *f = G_GlobalFactory::first; f; f = f->next)
+        if (f->type == tag) return 1;
+    return 0;
+}
+int __cdecl pagePopulate(void *p, const MmlEngineMenuRecord *items, unsigned count)
+{
+    GM_Menu *m = (GM_Menu *)p;
+    if (!m->components.empty() || m->root || !count || count > 256) return 0;
+    GM_Component *parent = NULL;
+    for (unsigned i = 0; i < count; ++i) {
+        GM_DesignStruct d;
+        typedef char RecordLayout[sizeof(d) == sizeof(items[i]) ? 1 : -1];
+        memcpy(&d, items + i, sizeof d);
+        if (d.type == 0x75707570) { parent = m->root; continue; }
+        GM_Component *c = G_GlobalFactory::MakeComponent(d.type, &d, parent);
+        if (!c) return 0;
+        m->components.push_back(c);
+        if (!m->root) {
+            m->root = parent = c;
+            c->rel_x += levyOkraj.x;
+        }
+        if (c->CanBeParent()) parent = c;
+    }
+    return m->root != NULL;
+}
+void __cdecl pageOpen(void *p) { GM_Menu::activeMenuWindow->MenuOpen((GM_Menu *)p, 0); }
+void __cdecl pageClose(void *p) { ((GM_Menu *)p)->MenuClose(-1); }
+void __cdecl pageInsert(void *p, unsigned after, unsigned id, unsigned grow)
+{
+    ((GM_Menu *)p)->PridejComponentPod(after, id, grow, 0, 0, 0);
+}
+// These nonvirtual members have a single code pointer under VC6's single inheritance ABI.
+template<class T> void *pageMethod(T fn)
+{
+    void *p;
+    typedef char MethodLayout[sizeof(p) == sizeof(fn) ? 1 : -1];
+    memcpy(&p, &fn, sizeof p);
+    return p;
+}
+const char *__cdecl pageLookup(unsigned id) { return textDatabase.GetTextOrNULL(id); }
+void *__cdecl currentMenu() { return GM_Menu::activeMenuWindow; }
+int __cdecl describeMenu(void *p, MmlEngineMenuWindow *out)
+{
+    GM_Menu *m = (GM_Menu *)p;
+    if (!m || !out) return 0;
+    out->name = m->OnBeforeCreate();
+    out->parent = m->parent;
+    out->active = m->active;
+    void **vt = *(void ***)p;
+    out->vtable = vt;
+    out->command = vt[9];
+    out->count = m->components.size();
+    out->closing = m->closing;
+    out->scale_x = GM_Menu::menuScreenScale.x;
+    out->scale_y = GM_Menu::menuScreenScale.y;
+    out->track = out->name && !strcmp(out->name, "freeride") ? ((GM_FreeRide *)p)->track : 0;
+    return 1;
+}
+int __cdecl describeControl(void *p, unsigned index, MmlEngineMenuControl *out)
+{
+    GM_Menu *m = (GM_Menu *)p;
+    if (!m || !out || index >= m->components.size()) return 0;
+    GM_Component *c = m->components[index];
+    if (!c) return 0;
+    out->object = c;
+    out->parent = c->parent;
+    out->id = c->id;
+    out->flags = c->flags;
+    out->tag = c->GetType();
+    out->text_id = c->text_id;
+    out->text = (const char *)c->GetText();
+    out->x = c->x;
+    out->y = c->y;
+    out->width = c->sx;
+    out->height = c->sy;
+    out->rel_x = c->rel_x;
+    out->rel_y = c->rel_y;
+    return 1;
+}
+void __cdecl clickMenu(void *p, unsigned id) { ((GM_Menu *)p)->OnClick(id); }
+float __cdecl controlValue(void *p, unsigned type, const float *set)
+{
+    GM_Component *c = (GM_Component *)p;
+    if (type == MML_MENU_BOOL) {
+        if (set) c->SetBool(*set != 0);
+        return (float)c->GetBool();
+    }
+    if (type == MML_MENU_INT) {
+        if (set) c->SetDword((int)*set);
+        return (float)(int)c->GetDword();
+    }
+    if (set) c->SetFloat(*set);
+    return c->GetFloat();
+}
+int __cdecl menuEntry(int saves, unsigned index, unsigned *num, const char **name)
+{
+    if (saves) {
+        const G_SaveGame_FileHead *s = mafiaLoadSave.MmlSaveEntry(index);
+        if (!s) return 0;
+        *num = s->number;
+        *name = textDatabase.GetTextOrNULL(s->mission_name_id);
+    } else {
+        const G_Profile_FileHead *p = mafiaLoadSave.MmlProfileEntry(index);
+        if (!p) return 0;
+        *num = p->number;
+        *name = (const char *)p->name;
+    }
+    return 1;
+}
+unsigned __cdecl rideLevel() { return mafiaLoadSave.GetFreerideEnabled(); }
+unsigned __cdecl selectedProfile() { return mafiaLoadSave.GetProfile().number; }
+int __cdecl menuCursor(int *x, int *y, float *sx, float *sy)
+{
+    *x = GM_Menu::mouseX;
+    *y = GM_Menu::mouseY;
+    *sx = GM_Menu::menuScreenScale.x;
+    *sy = GM_Menu::menuScreenScale.y;
+    return currentMenu() != NULL;
+}
+}
+void mmlBindMenus()
+{
+    MmlEngineMenuPages pages = { sizeof pages, pageMethod(&GM_Menu::Create),
+        pageMethod(&GM_Menu::Destroy), pageMethod(&GM_Menu::MenuExchange), pageWindow, pageKind,
+        pagePopulate, pageOpen, pageClose, pageInsert,
+        { pageMethod(&GM_Menu::FindComponentByIDPrev), pageMethod(&GM_Menu::FindComponentByIDNext),
+          pageMethod(&GM_Menu::FindComponentPrev), pageMethod(&GM_Menu::FindComponentNext) },
+        pageLookup };
+    MmlEngineMenus m = { sizeof m, currentMenu, describeMenu, describeControl,
+                         clickMenu, controlValue, menuEntry, rideLevel, selectedProfile,
+                         sizeof(MmlEngineMenuWindow), sizeof(MmlEngineMenuControl), menuCursor, &pages };
+    mml_engine_bind_menus(&m);
+}

@@ -9,6 +9,7 @@
 // Only the drawing: the game's logic, collision and aim are the animation's (`puppet.mode {"mode"}`, `puppet.target
 // {"actor": "0x..." | "player"}`; `humans.list` on the bridge lists the people).
 #include <windows.h>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -79,7 +80,16 @@ int Mode(const char *args, MmlReply *r, void *) {
 int Target(const char *args, MmlReply *r, void *) {
     std::string a = args ? args : "";
     size_t at = a.find("0x");
-    g_target = at == std::string::npos ? nullptr : reinterpret_cast<void *>(strtoul(a.c_str() + at, nullptr, 16));
+    uintptr_t id = 0;
+    if (at != std::string::npos) {
+        const auto *end = a.data() + a.size();
+        const auto parsed = std::from_chars(a.data() + at + 2, end, id, 16);
+        if (parsed.ec != std::errc{} || !id || (parsed.ptr != end && *parsed.ptr != '"')) {
+            H->reply_error(r, "expected a native actor address");
+            return 1;
+        }
+    }
+    g_target = reinterpret_cast<void *>(id);
     return Reply(r);
 }
 } // namespace
@@ -87,7 +97,7 @@ int Target(const char *args, MmlReply *r, void *) {
 MML_EXPORT int mml_mod_load(const MmlHost *host, MmlMod *mod) {
     H = host;
     M = mod;
-    if (!MML_HAS(H, human_player)) return 1;   // a loader without people's skeletons
+    if (!MML_HAS(H, human_player) || !MML_HAS(H, human_skeleton) || !MML_HAS(H, bone_set)) return 1;
     g_speed = static_cast<float>(H->config_number(M, "speed", 1.2));
     g_mode = H->config_string(M, "mode", "wave");
     H->subscribe(M, MML_EVENT_RENDER_BEGIN, OnEvent, nullptr);

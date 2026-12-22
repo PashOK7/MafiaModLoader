@@ -24,7 +24,9 @@ def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def msvc_environment(glslang):
+def msvc_environment(glslang, arch='x86'):
+    if arch not in ('x86', 'x64'):
+        raise ValueError(arch)
     vswhere = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
     install = subprocess.check_output(
         [vswhere, '-latest', '-products', '*', '-requires',
@@ -35,7 +37,7 @@ def msvc_environment(glslang):
         raise RuntimeError('Visual Studio with x86/x64 C++ tools is required')
     vsdevcmd = Path(install) / 'Common7/Tools/VsDevCmd.bat'
     output = subprocess.check_output(
-        f'"{os.environ["COMSPEC"]}" /d /u /c call "{vsdevcmd}" -arch=x86 -host_arch=x64 -no_logo >nul && set',
+        f'"{os.environ["COMSPEC"]}" /d /u /c call "{vsdevcmd}" -arch={arch} -host_arch=x64 -no_logo >nul && set',
         encoding='utf-16-le',
     )
     env = dict(line.split('=', 1) for line in output.splitlines() if '=' in line and not line.startswith('='))

@@ -24,16 +24,29 @@
 #include <deque>
 #include <memory>
 #include "json.hpp"
+#ifdef MML_ENGINE_PORT
+#include "../ports/scene.h"
+#include "../ports/services.h"
+#include "mml/engine_scripts.h"
+#else
 #include "mml/game/game.h"
 #include "mml/game/game_build.h"
+#endif
 
 using json = nlohmann::json;
 
 namespace host {
 namespace {
 
+#ifdef MML_ENGINE_PORT
+MmlEngineScripts vm{};
+const unsigned &kPc = vm.pc, &kLineBefore = vm.previous, &kCallHead = vm.saved, &kOwner = vm.actor,
+               &kFlt = vm.floats, &kFltCount = vm.float_count, &kFrm = vm.frames, &kFrmCount = vm.frame_count,
+               &kAct = vm.actors, &kActCount = vm.actor_count, &kSwitchAt = vm.priority;
+#else
 enum { kProgSize = 0x80, kInstrBegin = 0x10, kInstrEnd = 0x14, kPc = 0x1C, kLineBefore = 0x20, kCallHead = 0x40, kOwner = 0x44,
        kFlt = 0x48, kFltCount = 0x4C, kFrm = 0x50, kFrmCount = 0x54, kAct = 0x58, kActCount = 0x5C, kSwitchAt = 0x60 };
+#endif
 enum { kOpEnd = 6, kFlts = 256, kActs = 64, kFrms = 64 };
 enum { kSlotDecodeInstruction = 6 };
 
@@ -47,6 +60,8 @@ using DecodeFn = int(__fastcall *)(uintptr_t self, void *edx, const char *line, 
 using NewFn = void *(__cdecl *)(size_t size);
 
 uint32_t R32(uintptr_t a) { uint32_t v = 0; MemRead(a, &v, 4); return v; }
+uintptr_t RP(uintptr_t a) { uintptr_t v = 0; MemRead(a, &v, sizeof v); return v; }
+void WP(uintptr_t a, uintptr_t v) { MemWrite(a, &v, sizeof v); }
 void W32(uintptr_t a, uint32_t v) { MemWrite(a, &v, 4); }
 
 uintptr_t g_faultAt;
@@ -58,8 +73,14 @@ template <class F> DWORD Guarded(F &f) {
     __try { f(); return 0; } __except (Note(GetExceptionInformation())) { return GetExceptionCode(); }
 }
 
+#ifdef MML_ENGINE_PORT
+bool Known() { return vm.size && EngineWorldReady(); }
+bool InMission() { return engine::ready(); }
+#else
 const game::ExeBuild &E() { return game::Exe(); }
 bool Known() { return game::g_exe && E().progCtor && E().gameNew; }
+bool InMission() { return game::Mission() != nullptr; }
+#endif
 
 struct Script {
     int id;
@@ -78,24 +99,78 @@ struct Script {
 std::vector<std::unique_ptr<Script>> g_scripts;   // running, and the last finished ones (for script.state)
 int g_nextId = 1;
 
+uintptr_t Commands(uintptr_t prog, unsigned *n) {
+#ifdef MML_ENGINE_PORT
+    const MmlEngineCommand *p = nullptr;
+    *n = vm.commands(reinterpret_cast<void *>(prog), &p);
+    return reinterpret_cast<uintptr_t>(p);
+#else
+    const auto b = RP(prog + kInstrBegin), e = RP(prog + kInstrEnd);
+    *n = b && e >= b ? static_cast<unsigned>((e - b) / 8) : 0;
+    return b;
+#endif
+}
 unsigned Instructions(uintptr_t prog) {
-    uint32_t b = R32(prog + kInstrBegin), e = R32(prog + kInstrEnd);
-    return b && e >= b ? (e - b) / 8 : 0;
+    unsigned n = 0;
+    Commands(prog, &n);
+    return n;
+}
+uintptr_t Instruction(uintptr_t prog, unsigned pc) {
+    unsigned n = 0;
+    const auto base = Commands(prog, &n);
+    return pc < n && base ? base + sizeof(void *) * 2 * pc : 0;
+}
+void RunStep(uintptr_t prog, int ms) {
+#ifdef MML_ENGINE_PORT
+    vm.process(reinterpret_cast<void *>(prog), ms);
+#else
+    reinterpret_cast<ProcessFn>(E().progCallProcess)(prog, nullptr, ms);
+#endif
+}
+void Done(uintptr_t prog) {
+#ifdef MML_ENGINE_PORT
+    vm.done(reinterpret_cast<void *>(prog));
+#else
+    reinterpret_cast<ThisFn>(E().progDone)(prog, nullptr);
+#endif
 }
 
 void *GameNew(size_t n) {
     void *p = nullptr;
+#ifdef MML_ENGINE_PORT
+    auto call = [&] { p = vm.allocate(static_cast<unsigned>(n)); };
+#else
     auto call = [&] { p = reinterpret_cast<NewFn>(E().gameNew)(n); };
+#endif
     if (Guarded(call) || !p) return nullptr;
     memset(p, 0, n);
     return p;
 }
 
 std::string Hex(uintptr_t v) {
-    char b[16];
-    snprintf(b, sizeof b, "0x%08X", static_cast<unsigned>(v));
+    char b[24];
+    snprintf(b, sizeof b, "0x%0*llX", static_cast<int>(2 * sizeof v), static_cast<unsigned long long>(v));
     return b;
 }
+#ifdef MML_ENGINE_PORT
+std::string FrameName(uintptr_t frame) {
+    char buf[128]{};
+    if (frame && Known()) engine::attempt([&] {
+        if (const char *name = engine::world.name(reinterpret_cast<void *>(frame))) strncpy_s(buf, name, _TRUNCATE);
+    });
+    return buf;
+}
+uintptr_t ActorFrame(uintptr_t a) {
+    void *frame = nullptr;
+    if (a && Known()) engine::attempt([&] { frame = engine::world.frame(reinterpret_cast<void *>(a)); });
+    return reinterpret_cast<uintptr_t>(frame);
+}
+int ActorType(uintptr_t a) {
+    int type = 0;
+    if (a && Known()) engine::attempt([&] { type = engine::world.type(reinterpret_cast<void *>(a)); });
+    return type;
+}
+#else
 std::string FrameName(uintptr_t frame) {
     char buf[96] = {};
     uintptr_t p = R32(frame + game::kFrameName);
@@ -104,14 +179,19 @@ std::string FrameName(uintptr_t frame) {
         if (!MemRead(p + i, buf + i, 1) || !buf[i]) { buf[i] = 0; break; }
     return buf;
 }
+uintptr_t ActorFrame(uintptr_t a) { return RP(a + game::kActorFrame); }
+int ActorType(uintptr_t a) { return static_cast<int>(R32(a + game::kActorType)); }
+#endif
 
 // Retail builds leave debug_text unwired. Store its operand in the instruction itself, so the
 // interpreter owns its lifetime in exactly the same way as the operands of its other commands.
 constexpr uint32_t kOpDebugText = 0x4D4C;
 struct DebugOperand { char text[160]; int reg; };
+#ifndef MML_ENGINE_PORT
 using DecodeParamsFn = char(__fastcall *)(uintptr_t, void *, const char *, uint32_t *);
 DecodeFn oDebugDecode;
 DecodeParamsFn oDebugParams;
+#endif
 struct DebugMessage { void *owner; std::string text; };
 std::deque<DebugMessage> g_debugMessages;
 
@@ -120,7 +200,7 @@ const char *SkipSpaces(const char *s) {
     return s;
 }
 
-int __fastcall DecodeDebug(uintptr_t prog, void *edx, const char *line, int *len) {
+int DebugName(const char *line, int *len) {
     constexpr char keyword[] = "debug_text";
     constexpr size_t length = sizeof keyword - 1;
     if (line && !_strnicmp(line, keyword, length) &&
@@ -128,11 +208,11 @@ int __fastcall DecodeDebug(uintptr_t prog, void *edx, const char *line, int *len
         if (len) *len = static_cast<int>(length);
         return kOpDebugText;
     }
-    return oDebugDecode(prog, edx, line, len);
+    return 0;
 }
 
-char __fastcall DecodeDebugParams(uintptr_t prog, void *edx, const char *args, uint32_t *instr) {
-    if (!instr || instr[0] != kOpDebugText) return oDebugParams(prog, edx, args, instr);
+int DebugParams(const char *args, void **out) {
+    if (!out) return 0;
     if (!args) return 0;
     const char *start = SkipSpaces(args);
     const char *end;
@@ -159,14 +239,14 @@ char __fastcall DecodeDebugParams(uintptr_t prog, void *edx, const char *args, u
     if (!operand) return 0;
     memcpy(operand->text, start, end - start);
     operand->reg = reg;
-    instr[1] = reinterpret_cast<uintptr_t>(operand);
+    *out = operand;
     return 1;
 }
 
 std::string ExpandDebugValue(uintptr_t prog, char kind, int reg) {
     if (reg < 0) return "?";
     if (kind == 'n') {
-        const uintptr_t base = R32(prog + kFlt);
+        const uintptr_t base = RP(prog + kFlt);
         float value;
         if (!base || static_cast<unsigned>(reg) >= R32(prog + kFltCount) ||
             !MemRead(base + 4 * reg, &value, sizeof value)) return "?";
@@ -174,23 +254,22 @@ std::string ExpandDebugValue(uintptr_t prog, char kind, int reg) {
         snprintf(number, sizeof number, "%.7g", static_cast<double>(value));
         return number;
     }
-    const uintptr_t base = R32(prog + kAct);
+    const uintptr_t base = RP(prog + kAct);
     if (!base || static_cast<unsigned>(reg) >= R32(prog + kActCount)) return "?";
-    const uintptr_t actor = R32(base + 4 * reg);
+    const uintptr_t actor = RP(base + sizeof(void *) * reg);
     if (!actor) return "(null)";
-    const std::string name = FrameName(R32(actor + game::kActorFrame));
+    const std::string name = FrameName(ActorFrame(actor));
     return name.empty() ? "?" : name;
 }
 
-void RunDebugText(MmlMidContext *ctx, void *) {
-    if (ctx->eax != kOpDebugText - 1 || g_debugMessages.size() >= 256) return;
-    const uintptr_t prog = ctx->ebp;
+void DebugExecute(uintptr_t prog) {
+    if (g_debugMessages.size() >= 256) return;
     const unsigned pc = R32(prog + kPc);
-    if (pc >= Instructions(prog)) return;
-    const uintptr_t instr = R32(prog + kInstrBegin) + 8 * pc;
+    const uintptr_t instr = Instruction(prog, pc);
+    if (!instr) return;
     if (R32(instr) != kOpDebugText) return;
     DebugOperand operand{};
-    if (!MemRead(R32(instr + 4), &operand, sizeof operand)) return;
+    if (!MemRead(RP(instr + sizeof(void *)), &operand, sizeof operand)) return;
     operand.text[sizeof operand.text - 1] = 0;
     std::string expanded;
     for (const char *p = operand.text; *p; ++p) {
@@ -200,8 +279,24 @@ void RunDebugText(MmlMidContext *ctx, void *) {
     }
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, expanded.c_str(), -1, nullptr, 0))
         expanded = AcpToUtf8(expanded.c_str());
-    g_debugMessages.push_back({reinterpret_cast<void *>(R32(prog + kOwner)), std::move(expanded)});
+    g_debugMessages.push_back({reinterpret_cast<void *>(RP(prog + kOwner)), std::move(expanded)});
 }
+
+#ifndef MML_ENGINE_PORT
+int __fastcall DecodeDebug(uintptr_t prog, void *edx, const char *line, int *len) {
+    return DebugName(line, len) ? kOpDebugText : oDebugDecode(prog, edx, line, len);
+}
+char __fastcall DecodeDebugParams(uintptr_t prog, void *edx, const char *args, uint32_t *instr) {
+    if (!instr || instr[0] != kOpDebugText) return oDebugParams(prog, edx, args, instr);
+    void *operand = nullptr;
+    if (!DebugParams(args, &operand)) return 0;
+    instr[1] = reinterpret_cast<uintptr_t>(operand);
+    return 1;
+}
+void RunDebugText(MmlMidContext *ctx, void *) {
+    if (ctx->eax == kOpDebugText - 1) DebugExecute(ctx->ebp);
+}
+#endif
 
 void DispatchDebugText() {
     // Deliver after the interpreter returns. Subscribers may stop scripts or remove their actors.
@@ -227,19 +322,19 @@ json Registers(uintptr_t prog) {
     uint32_t nf = std::min<uint32_t>(R32(prog + kFltCount), 4096), na = std::min<uint32_t>(R32(prog + kActCount), 4096),
              nr = std::min<uint32_t>(R32(prog + kFrmCount), 4096);
     std::vector<float> f(nf);
-    if (nf && MemRead(R32(prog + kFlt), f.data(), nf * 4)) {
+    if (nf && MemRead(RP(prog + kFlt), f.data(), nf * 4)) {
         size_t last = nf;
         while (last > 0 && f[last - 1] == 0.0f) last--;
         for (size_t i = 0; i < last; i++) out["flt"].push_back(std::round(f[i] * 1e5) / 1e5);
     }
     for (uint32_t i = 0; i < na; i++) {
-        uintptr_t a = R32(R32(prog + kAct) + 4 * i);
+        uintptr_t a = RP(RP(prog + kAct) + sizeof(void *) * i);
         if (!a) continue;
-        uintptr_t frame = R32(a + game::kActorFrame);
-        out["act"].push_back({{"i", i}, {"actor", Hex(a)}, {"type", R32(a + game::kActorType)}, {"model", frame ? FrameName(frame) : ""}});
+        uintptr_t frame = ActorFrame(a);
+        out["act"].push_back({{"i", i}, {"actor", Hex(a)}, {"type", ActorType(a)}, {"model", frame ? FrameName(frame) : ""}});
     }
     for (uint32_t i = 0; i < nr; i++) {
-        uintptr_t fr = R32(R32(prog + kFrm) + 4 * i);
+        uintptr_t fr = RP(RP(prog + kFrm) + sizeof(void *) * i);
         if (fr) out["frm"].push_back({{"i", i}, {"frame", Hex(fr)}, {"name", FrameName(fr)}});
     }
     return out;
@@ -250,8 +345,12 @@ void Free(Script *s) {
     uintptr_t prog = s->prog;
     s->prog = 0;
     auto call = [&] {
-        reinterpret_cast<ThisFn>(E().progDone)(prog, nullptr);
+        Done(prog);
+#ifdef MML_ENGINE_PORT
+        vm.destroy(reinterpret_cast<void *>(prog));
+#else
         reinterpret_cast<DeleteFn>(R32(E().progVt))(prog, nullptr, 1);
+#endif
     };
     if (DWORD ex = Guarded(call)) HWARN("script %d: freeing it faulted (%08X at %s)", s->id, static_cast<unsigned>(ex), DescribeAddress(g_faultAt).c_str());
 }
@@ -277,9 +376,9 @@ void End(Script *s, int state, const std::string &why, bool tell) {
         flt.resize(nf);
         act.resize(na);
         frm.resize(nr);
-        if (nf) MemRead(R32(s->prog + kFlt), flt.data(), nf * 4);
-        if (na) MemRead(R32(s->prog + kAct), act.data(), na * 4);
-        if (nr) MemRead(R32(s->prog + kFrm), frm.data(), nr * 4);
+        if (nf) MemRead(RP(s->prog + kFlt), flt.data(), nf * 4);
+        if (na) MemRead(RP(s->prog + kAct), act.data(), na * sizeof(void *));
+        if (nr) MemRead(RP(s->prog + kFrm), frm.data(), nr * sizeof(void *));
     }
     Free(s);
     const char *names[] = {"running", "done", "failed", "stopped"};
@@ -328,17 +427,18 @@ std::vector<int> RunningIds() {
 bool GiveRegisters(uintptr_t prog, void *const *acts, int nacts, const float *flts, int nflts, void *const *frms = nullptr,
                    int nfrms = 0) {
     int na = std::max(static_cast<int>(kActs), nacts), nf = std::max(static_cast<int>(kFlts), nflts);
-    void *a = GameNew(4 * static_cast<size_t>(na)), *f = GameNew(4 * static_cast<size_t>(nf)), *r = GameNew(4 * kFrms);
-    if (!a || !f || !r) return false;
-    if (acts) for (int i = 0; i < nacts; i++) reinterpret_cast<void **>(a)[i] = acts[i];
-    if (flts) for (int i = 0; i < nflts; i++) reinterpret_cast<float *>(f)[i] = flts[i];
-    if (frms) for (int i = 0; i < nfrms && i < kFrms; i++) reinterpret_cast<void **>(r)[i] = frms[i];
-    W32(prog + kAct, reinterpret_cast<uintptr_t>(a));
-    W32(prog + kActCount, static_cast<uint32_t>(na));
-    W32(prog + kFlt, reinterpret_cast<uintptr_t>(f));
-    W32(prog + kFltCount, static_cast<uint32_t>(nf));
-    W32(prog + kFrm, reinterpret_cast<uintptr_t>(r));
-    W32(prog + kFrmCount, kFrms);
+    auto give = [&](unsigned reg, unsigned count, int n, size_t width, const void *values, int used) {
+        void *block = GameNew(width * static_cast<size_t>(n));
+        if (!block) return false;
+        // Transfer each block immediately. Done owns it even if the next allocation fails.
+        WP(prog + reg, reinterpret_cast<uintptr_t>(block));
+        W32(prog + count, static_cast<uint32_t>(n));
+        if (values && used > 0) memcpy(block, values, width * static_cast<size_t>(std::min(n, used)));
+        return true;
+    };
+    if (!give(kAct, kActCount, na, sizeof(void *), acts, nacts) ||
+        !give(kFlt, kFltCount, nf, sizeof(float), flts, nflts) ||
+        !give(kFrm, kFrmCount, kFrms, sizeof(void *), frms, nfrms)) return false;
     return true;
 }
 
@@ -372,13 +472,20 @@ bool PrepareText(const char *code, std::string *out, std::vector<int> *lines, st
 // The text given to a constructed program and compiled by its own vtable (a standalone program's, an entity's: its
 // DecodeInstruction knows its own commands). false: a line did not compile (err names it) or the compile faulted.
 bool CompileText(uintptr_t prog, const std::string &text, const std::vector<int> &lines, std::string *err) {
+#ifndef MML_ENGINE_PORT
     const game::ExeBuild &x = E();
+#endif
     int errors = 0, at = -1, len = 0;
     std::vector<char> buf(text.begin(), text.end());
     buf.push_back(0);
     auto make = [&] {
+#ifdef MML_ENGINE_PORT
+        errors = vm.compile(reinterpret_cast<void *>(prog), buf.data(), &at, &len);
+        if (!errors && Instructions(prog) != lines.size()) errors = 1;
+#else
         reinterpret_cast<SetSourceFn>(x.progSetSource)(prog, nullptr, text.c_str());
         errors = reinterpret_cast<CompileFn>(x.progCompile)(prog, nullptr, buf.data(), 1, &at, &len);
+#endif
     };
     if (DWORD ex = Guarded(make)) {
         *err = "compiling faulted (" + Hex(ex) + " at " + DescribeAddress(g_faultAt) + ")";
@@ -390,7 +497,11 @@ bool CompileText(uintptr_t prog, const std::string &text, const std::vector<int>
         for (int i = 0; i < at && i < static_cast<int>(text.size()); i++) index += text[i] == '\n';
         std::string bad = at >= 0 && at < static_cast<int>(text.size()) ? text.substr(static_cast<size_t>(at), static_cast<size_t>(std::max(len, 0))) : "";
         int known = -1, nameLen = 0;
+#ifdef MML_ENGINE_PORT
+        auto decode = [&] { known = vm.decode(reinterpret_cast<void *>(prog), bad.data(), &nameLen); };
+#else
         auto decode = [&] { known = reinterpret_cast<DecodeFn>(R32(R32(prog) + 4 * kSlotDecodeInstruction))(prog, nullptr, bad.c_str(), &nameLen); };
+#endif
         Guarded(decode);
         int src = index < static_cast<int>(lines.size()) ? lines[static_cast<size_t>(index)] : 0;
         *err = "line " + std::to_string(src) + ": \"" + bad + "\": " + (known < 0 ? "not a command of the game's" : "its arguments are not understood");
@@ -406,20 +517,32 @@ bool Build(Script *s, MmlMod *mod, const char *code, void *owner, void *const *a
     if (!Known()) { *err = "the script machine is not known for this build"; return false; }
     if (!code || !*code) { *err = "code: the program's text"; return false; }
     if (nacts < 0 || nacts > 4096 || nflts < 0 || nflts > 4096) { *err = "acts, flts: at most 4096"; return false; }
-    if (MissionState() == MML_MISSION_NONE || !game::Mission()) { *err = "no mission: programs run in the mission's tick"; return false; }
+    if (MissionState() == MML_MISSION_NONE || !InMission()) { *err = "no mission: programs run in the mission's tick"; return false; }
+#ifdef MML_ENGINE_PORT
+    if (!EngineScriptsReady()) { *err = "the native script service is unavailable"; return false; }
+    if (owner && !engine::known(owner, false)) { *err = "unknown script owner"; return false; }
+    for (int i = 0; acts && i < nacts; ++i)
+        if (acts[i] && !engine::known(acts[i], false)) { *err = "unknown actor register"; return false; }
+#endif
     std::string text;
     if (!PrepareText(code, &text, &s->lines, err)) return false;
+#ifdef MML_ENGINE_PORT
+    uintptr_t prog = 0;
+    auto make = [&] { prog = reinterpret_cast<uintptr_t>(vm.create()); };
+#else
     uintptr_t prog = reinterpret_cast<uintptr_t>(GameNew(kProgSize));
     if (!prog) { *err = "the game's new failed"; return false; }
     auto make = [&] { reinterpret_cast<ThisFn>(E().progCtor)(prog, nullptr); };
+#endif
     s->id = g_nextId++;
     if (DWORD ex = Guarded(make)) { *err = "making the program faulted (" + Hex(ex) + " at " + DescribeAddress(g_faultAt) + ")"; return false; }
+    if (!prog) { *err = "the game's new failed"; return false; }
     s->prog = prog;
     if (!CompileText(prog, text, s->lines, err)) {
         Free(s);
         return false;
     }
-    W32(prog + kOwner, reinterpret_cast<uintptr_t>(owner));
+    WP(prog + kOwner, reinterpret_cast<uintptr_t>(owner));
     if (!GiveRegisters(prog, acts, nacts, flts, nflts)) { Free(s); *err = "the game's new failed for the registers"; return false; }
     s->mod = mod;
     return true;
@@ -441,7 +564,7 @@ bool ScriptCompileInto(uintptr_t prog, const char *prefix, const char *code, voi
         text = std::string(prefix) + "\n" + text;
         lines->insert(lines->begin(), 0);
     }
-    auto done = [&] { reinterpret_cast<ThisFn>(E().progDone)(prog, nullptr); };
+    auto done = [&] { Done(prog); };
     if (DWORD ex = Guarded(done)) { *err = "the old program's Done faulted (" + Hex(ex) + " at " + DescribeAddress(g_faultAt) + ")"; return false; }
     if (!CompileText(prog, text, *lines, err)) return false;
     if (!GiveRegisters(prog, acts, nacts, flts, nflts, frms, nfrms)) { *err = "the game's new failed for the registers"; return false; }
@@ -459,7 +582,7 @@ bool ScriptCompileInto(uintptr_t prog, const char *prefix, const char *code, voi
 void ScriptWhere(uintptr_t prog, unsigned *pc, unsigned *count, bool *atEnd) {
     *count = Instructions(prog);
     *pc = R32(prog + kPc);
-    *atEnd = *pc < *count && R32(R32(prog + kInstrBegin) + 8 * *pc) == kOpEnd;
+    *atEnd = *pc < *count && R32(Instruction(prog, *pc)) == kOpEnd;
 }
 
 int ScriptRun(MmlMod *mod, const char *code, void *owner, void *const *acts, int nacts, const float *flts, int nflts, uint32_t timeout,
@@ -489,7 +612,7 @@ bool ScriptExec(const char *code, void *owner, void *const *acts, int nacts, con
     bool done = false;
     for (int i = 0; i < 8 && !done; i++) {
         unsigned pc = R32(prog + kPc);
-        auto step = [&] { reinterpret_cast<ProcessFn>(E().progCallProcess)(prog, nullptr, 0); };
+        auto step = [&] { RunStep(prog, 0); };
         if (DWORD ex = Guarded(step)) {
             *err = "line " + std::to_string(pc < s.lines.size() ? s.lines[pc] : 0) + " faulted (" + Hex(ex) + " at " + DescribeAddress(g_faultAt) + ")";
             Free(&s);
@@ -497,13 +620,13 @@ bool ScriptExec(const char *code, void *owner, void *const *acts, int nacts, con
         }
         unsigned n = Instructions(prog);
         pc = R32(prog + kPc);
-        done = pc >= n || (R32(R32(prog + kInstrBegin) + 8 * pc) == kOpEnd && !R32(prog + kCallHead));
+        done = pc >= n || (R32(Instruction(prog, pc)) == kOpEnd && !RP(prog + kCallHead));
         if (!done && i == 7) *err = "line " + std::to_string(pc < s.lines.size() ? s.lines[pc] : 0) + " waits for the game's frames: run it with script_run";
     }
     if (done) {
         uint32_t nf = std::min<uint32_t>(R32(prog + kFltCount), 4096), na = std::min<uint32_t>(R32(prog + kActCount), 4096);
-        if (fltOut) { fltOut->assign(nf, 0.0f); if (nf) MemRead(R32(prog + kFlt), fltOut->data(), nf * 4); }
-        if (actOut) { actOut->assign(na, nullptr); if (na) MemRead(R32(prog + kAct), actOut->data(), na * 4); }
+        if (fltOut) { fltOut->assign(nf, 0.0f); if (nf) MemRead(RP(prog + kFlt), fltOut->data(), nf * 4); }
+        if (actOut) { actOut->assign(na, nullptr); if (na) MemRead(RP(prog + kAct), actOut->data(), na * sizeof(void *)); }
     }
     Free(&s);
     return done;
@@ -518,7 +641,7 @@ void ScriptTick(int ms) {
         if (GetTickCount() - s->started > s->timeout) { End(s, MML_SCRIPT_STOPPED, "its time ran out (" + std::to_string(s->timeout) + " ms)", true); continue; }
         uintptr_t prog = s->prog;
         unsigned pc = R32(prog + kPc);
-        auto step = [&] { reinterpret_cast<ProcessFn>(E().progCallProcess)(prog, nullptr, ms); };
+        auto step = [&] { RunStep(prog, ms); };
         DWORD ex = Guarded(step);
         s->ticks++;
         if (ex) {
@@ -528,7 +651,7 @@ void ScriptTick(int ms) {
         }
         unsigned n = Instructions(prog);
         pc = R32(prog + kPc);
-        bool atEnd = pc < n && R32(R32(prog + kInstrBegin) + 8 * pc) == kOpEnd && !R32(prog + kCallHead);
+        bool atEnd = pc < n && R32(Instruction(prog, pc)) == kOpEnd && !RP(prog + kCallHead);
         if (pc >= n || atEnd) End(s, MML_SCRIPT_DONE, "", true);
     }
     Trim();
@@ -541,6 +664,7 @@ void ScriptMissionClose() {
         if (Script *s = Find(id)) End(s, MML_SCRIPT_STOPPED, "the mission closed", true);
 }
 
+#ifndef MML_ENGINE_PORT
 void ScriptDebugInit() {
     if (!Known()) return;
     // MSE installs its own decoder hooks when Ultimate ASI Loader loads it.
@@ -582,6 +706,39 @@ void ScriptDebugInit() {
     }
     HLOG("script: debug_text installed");
 }
+#else
+bool EngineScriptsBind(const MmlEngineScripts *p) {
+    if (!p || p->size < sizeof *p || !p->allocate || !p->create || !p->done || !p->destroy ||
+        !p->commands || !p->compile || !p->decode || !p->process || !p->forget) return false;
+    bool used[1024]{};
+    auto field = [&](unsigned off, unsigned width) {
+        if (off < sizeof(void *) || off > sizeof used - width || off % width) return false;
+        for (unsigned i = off; i < off + width; ++i) {
+            if (used[i]) return false;
+            used[i] = true;
+        }
+        return true;
+    };
+    for (auto off : {p->pc, p->previous, p->priority, p->float_count, p->frame_count, p->actor_count})
+        if (!field(off, 4)) return false;
+    for (auto off : {p->saved, p->actor, p->floats, p->frames, p->actors})
+        if (!field(off, sizeof(void *))) return false;
+    vm = *p;
+    return true;
+}
+bool EngineScriptsReady() { return Known() && engine::combatReady(); }
+bool EngineScriptDebug() { return EngineScriptsReady() && vm.debug_text; }
+int EngineDebugName(const char *line, int *length) {
+    return vm.debug_text ? DebugName(line, length) : 0;
+}
+int EngineDebugParams(const char *args, void **operand) {
+    return vm.debug_text ? DebugParams(args, operand) : 0;
+}
+void EngineDebugExecute(void *p) {
+    if (p && EngineScriptDebug() && GetCurrentThreadId() == MainThread())
+        engine::attempt([&] { DebugExecute(reinterpret_cast<uintptr_t>(p)); });
+}
+#endif
 
 void ScriptActorGone(void *actor) {
     for (auto &message : g_debugMessages)
@@ -589,7 +746,14 @@ void ScriptActorGone(void *actor) {
     for (auto &s : g_scripts) {
         if (s->state != MML_SCRIPT_RUNNING || !s->prog) continue;
         uintptr_t prog = s->prog;
+#ifdef MML_ENGINE_PORT
+        auto call = [&] {
+            vm.forget(reinterpret_cast<void *>(prog), actor);
+            if (RP(prog + kOwner) == reinterpret_cast<uintptr_t>(actor)) WP(prog + kOwner, 0);
+        };
+#else
         auto call = [&] { reinterpret_cast<ActorFn>(E().progInvalidateActor)(prog, nullptr, reinterpret_cast<uintptr_t>(actor)); };
+#endif
         Guarded(call);
     }
 }
@@ -609,6 +773,7 @@ void ScriptsRemove(MmlMod *mod) {
         if (Script *s = Find(id); s && s->mod == mod) End(s, MML_SCRIPT_STOPPED, "its mod unloaded", false);
 }
 
+#ifndef MML_ENGINE_PORT
 bool ParseActor(const std::string &s, void **out, std::string *err) {
     if (!game::g_exe) { *err = "not a known build of the game: no actors"; return false; }
     if (s == "player") { *out = game::Player(); if (!*out) { *err = "no player"; return false; } return true; }
@@ -626,6 +791,7 @@ bool ParseActor(const std::string &s, void **out, std::string *err) {
     if (!game::InExeSection(".rdata", vt)) { *err = Hex(a) + " is not an actor (no vtable of the game's)"; return false; }
     return true;
 }
+#endif
 
 namespace {
 // An actor named by the bridge: "player", "car" (the car the player sits in, else the one driven last), an address.
@@ -718,3 +884,12 @@ bool ScriptMethod(const std::string &method, const std::string &paramsJson, std:
 }
 
 } // namespace host
+
+#ifdef MML_ENGINE_PORT
+int __cdecl mml_engine_bind_scripts(const MmlEngineScripts *s) {
+    return !host::MainThread() && host::EngineScriptsBind(s);
+}
+int __cdecl mml_engine_debug_name(const char *line, int *length) { return host::EngineDebugName(line, length); }
+int __cdecl mml_engine_debug_params(const char *args, void **operand) { return host::EngineDebugParams(args, operand); }
+void __cdecl mml_engine_debug_execute(void *program) { host::EngineDebugExecute(program); }
+#endif

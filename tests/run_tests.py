@@ -523,6 +523,8 @@ def frames_tests(b):
     check('vb.selftest: a buffer made as the game\'s renamed (copies drawn in turn, its locks never waited, what was written in the copy drawn, released: forgotten)',
           r['ok'] and res.get('ok') and res.get('renames', 0) >= 20 and not res.get('lock_waited') and res.get('forgotten')
           and 2 <= res.get('copies', 0) <= 32 and res.get('ring_given_back') and res.get('released') == 1, r)
+    check('vb.selftest: all 30 offscreen draws completed and colored the readback surface',
+          res.get('gpu_complete') and res.get('offscreen_draws') == 30 and 0 < res.get('pixels', 0) <= 4096, r)
     r = b.call('vb.state')
     check('vb.state: the buffers released and their copies given back after the test', r['ok'] and r['result']['buffers'] == 0
           and r['result']['copies_mb'] == 0 and r['result']['commits'] >= 25, r)
@@ -543,6 +545,17 @@ def methods_tests(b):
               race.stdout + race.stderr)
     gen = subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'gen_methods.py'), '--check'], capture_output=True, text=True)
     check('host/methods.inc is what docs/PROTOCOL.md gives (tools/gen_methods.py --check)', gen.returncode == 0, gen.stdout)
+    gen = subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'gen_sdk_members.py'), '--check'], capture_output=True, text=True)
+    check('SDK member names match the current C ABI', gen.returncode == 0, gen.stdout + gen.stderr)
+    surface = b.call('sdk.capabilities')['result']
+    port_only = {'loading_state', 'loading_policy', 'loading_read', 'loading_model', 'loading_prioritize',
+                 'pacing_state', 'pacing_policy'}
+    check('retail SDK reserves only the unavailable loading and pacing slots and exposes all events',
+          set(surface['missing']) == port_only and port_only.isdisjoint(surface['functions']) and
+          not surface['missing_events'] and surface['pointer_bytes'] == 4 and
+          surface['host_bytes'] == 8 + 4 * (len(surface['functions']) + len(port_only)) and
+          'VEHICLE_CONTACT' in surface['events'],
+          surface['missing'])
     gen = subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'gen_script_commands.py'), '--check'], capture_output=True, text=True)
     check('sdk script_commands.h is what script_commands.csv gives (tools/gen_script_commands.py --check)', gen.returncode == 0, gen.stdout)
     gen = subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'check_paths.py')], capture_output=True, text=True)
@@ -572,7 +585,10 @@ def methods_tests(b):
         if f.endswith('.cpp'):
             text = open(os.path.join(ROOT, 'host', f), encoding='utf-8').read()
             handled |= set(re.findall(r'method\s*[=!]=\s*"([a-z0-9_.]+)"', text))
-    undocumented = sorted(handled - set(documented) - {'hello'})
+    # The same source files also implement the embedded engine host. Its own
+    # method list is validated against the matching binaries in test_engine_port.
+    engine = {name for name, *_ in gen_methods.rows("engine")}
+    undocumented = sorted(handled - set(documented) - engine - {'hello'})
     check('every method the host answers is documented in docs/PROTOCOL.md', not undocumented, undocumented)
 
 

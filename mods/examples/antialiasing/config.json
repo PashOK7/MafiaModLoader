@@ -5,5 +5,21 @@
   "sharpness": 0.2,
   "nr": false,
   "pipeline": true,
-  "frame_gen": 0
+  "frame_gen": 0,
+  "intensity": 1.0,
+  "tone": 0.3,
+  "structure": 0.7,
+  "model": 0,
+  "auto_mask": true,
+  "skin": 0.5,
+  "sky": 1.0,
+  "split": false,
+  "split_at": 0.5,
+  "preset": 2,
+  "sr_preset": 0,
+  "jitter_sign": -1,
+  "fg_stand_in": false,
+  "wait_ms": 250,
+  "messages": true,
+  "debug": 0
 }

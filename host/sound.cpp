@@ -28,12 +28,30 @@
 #include <cstring>
 #include <vector>
 #include "json.hpp"
+#ifdef MML_ENGINE_PORT
+#include "../ports/scene.h"
+#include "../ports/services.h"
+#else
 #include "mml/game/game_build.h"
 #include "mml/game/game.h"
+#endif
 
 using json = nlohmann::json;
 
 namespace host {
+#ifdef MML_ENGINE_PORT
+bool EngineSoundReady() {
+    const auto &w = engine::world;
+    const auto *r = w.resources;
+    return EngineLifetimeReady() && w.matrix && w.scene && w.frames && w.frames->size >= sizeof(*w.frames) &&
+        w.frames->find && w.frames->access && w.frames->update && r &&
+        r->size >= offsetof(MmlEngineResources, create_show) && r->create && r->sector;
+}
+bool EngineMusicReady() {
+    const auto *r = engine::world.resources;
+    return engine::world.game && r && r->size >= sizeof(*r) && r->create_show && r->music_volume && r->pause_city;
+}
+#endif
 namespace {
 
 enum { kFrameSound = 4 };
@@ -83,6 +101,7 @@ struct Sound {
     bool world, looped, pausable;
     void *follow;           // the frame it follows (null: none)
     V3 offset;              // in that frame's space (or the place in the world)
+    bool retired = false;
     V3 linkedAt;            // where it was last linked into a sector
     float volume, pitch;
     int length;             // the file's length (ms)
@@ -107,19 +126,30 @@ int g_nextId;
 MmlMod *g_cityPausedBy;     // the mod that paused the city's music (null: none)
 bool g_cityPausedByBridge;
 
+#ifndef MML_ENGINE_PORT
 const game::ExeBuild &E() { return game::Exe(); }
 uintptr_t Ls3dBase() { return ModuleBase("LS3DF.dll"); }
+#endif
 void *Vt(void *obj, int off) { return (*reinterpret_cast<void ***>(obj))[off / 4]; }
+#ifdef MML_ENGINE_PORT
+bool SoundKnown() { return EngineSoundReady(); }
+bool MusicKnown() { return EngineMusicReady(); }
+#else
 bool SoundKnown() { return game::g_exe && game::g_ls3d && game::Ls3d().soundVtable && E().i3dDriver && E().frameSetPos && E().sceneMoved; }
 bool MusicKnown() { return game::g_exe && E().igraph && E().musicVolume; }
+#endif
 
 template <class F> DWORD Guarded(F &f) {
     __try { f(); return 0; } __except (EXCEPTION_EXECUTE_HANDLER) { return GetExceptionCode(); }
 }
 
 void *MissionScene() {
+#ifdef MML_ENGINE_PORT
+    return engine::ready() ? engine::world.scene() : nullptr;
+#else
     void *m = game::Mission();
     return m ? game::at<void *>(m, game::kMissionScene) : nullptr;
+#endif
 }
 
 Sound *FindSound(int id) {
@@ -140,10 +170,17 @@ std::string SoundPath(const char *file) {
 }
 
 // Where a 3D sound is now: its place, or its frame's world matrix times its offset (row vectors).
+const float *SoundMatrix(void *frame) {
+#ifdef MML_ENGINE_PORT
+    return engine::world.matrix(frame);
+#else
+    return game::WorldMatrix(frame);
+#endif
+}
 bool WorldPlace(const Sound &s, V3 *out) {
     if (!s.follow) { *out = s.offset; return true; }
     const float *w = nullptr;
-    auto g = [&] { w = game::WorldMatrix(s.follow); };
+    auto g = [&] { w = SoundMatrix(s.follow); };
     if (Guarded(g) || !w) return false;
     *out = {w[12] + s.offset.x * w[0] + s.offset.y * w[4] + s.offset.z * w[8], w[13] + s.offset.x * w[1] + s.offset.y * w[5] + s.offset.z * w[9],
             w[14] + s.offset.x * w[2] + s.offset.y * w[6] + s.offset.z * w[10]};
@@ -151,11 +188,19 @@ bool WorldPlace(const Sound &s, V3 *out) {
 }
 
 void Place(Sound &s, const V3 &p, bool relink) {
+#ifdef MML_ENGINE_PORT
+    if (!engine::placeFrame(s.frame, &p, nullptr, nullptr)) return;
+    if (relink) {
+        engine::world.resources->sector(s.frame);
+        s.linkedAt = p;
+    }
+#else
     reinterpret_cast<SetPosFn>(E().frameSetPos)(s.frame, nullptr, &p);
     if (relink) {
         reinterpret_cast<SceneMovedFn>(E().sceneMoved)(MissionScene(), nullptr, s.frame);
         s.linkedAt = p;
     }
+#endif
     reinterpret_cast<VoidFn>(Vt(s.frame, kVtUpdate))(s.frame);
 }
 
@@ -179,7 +224,11 @@ void UnmakeMusic(Music &m) {
 
 float MusicScale() {
     float v = 1;
+#ifdef MML_ENGINE_PORT
+    v = engine::world.resources->music_volume();
+#else
     MemRead(E().musicVolume, &v, sizeof v);
+#endif
     return std::isfinite(v) && v >= 0 ? v : 1.0f;
 }
 
@@ -189,21 +238,35 @@ void ApplyMusicVolume(Music &m) {
 }
 
 } // namespace
+#ifdef MML_ENGINE_PORT
+void EngineSoundFrameGone(void *frame) {
+    // The owner thread may still be inside a model destructor. Retire on
+    // the next audio tick, before evaluating any more world transforms.
+    for (auto &s : g_sounds) if (s.follow == frame) { s.follow = nullptr; s.retired = true; }
+}
+#endif
 
 int SoundPlay(MmlMod *mod, const char *file, void *follow, const float *pos, float volume, float pitch, float rangeNear, float rangeFar, uint32_t flags,
               std::string *err) {
     if (!SoundKnown()) { *err = "sound is not known for this build"; return 0; }
     if (!file || !*file) { *err = "file: a sound of the game's (\"sounds\\\\menuopen.wav\") or a mod's files\\sounds\\"; return 0; }
     bool world = follow || pos;
-    if (world && (!game::Mission() || !MissionScene())) { *err = "no mission loaded (a 3D sound is in the mission's world; a 2D one plays anywhere)"; return 0; }
+    if (world && !MissionScene()) { *err = "no mission loaded (3D audio needs a scene)"; return 0; }
+#ifndef MML_ENGINE_PORT
     void *driver = *reinterpret_cast<void **>(E().i3dDriver);
     if (!driver) { *err = "no I3D driver"; return 0; }
+#endif
     std::string path = SoundPath(file);
     void *frame = nullptr;
     int opened = -1;
     auto open = [&] {
+#ifdef MML_ENGINE_PORT
+        frame = engine::world.resources->create(kFrameSound);
+        if (frame)
+#else
         frame = reinterpret_cast<CreateFrameFn>(Vt(driver, E().drvCreateFrame))(driver, kFrameSound);
         if (frame && game::at<uintptr_t>(frame, 0) == Ls3dBase() + game::Ls3d().soundVtable)
+#endif
             opened = reinterpret_cast<OpenFn>(Vt(frame, kVtOpen))(frame, path.c_str(), kOpenPitch, nullptr, nullptr);
     };
     if (DWORD code = Guarded(open)) { *err = "opening it faulted"; (void)code; return 0; }
@@ -322,7 +385,7 @@ int SoundState(int id, MmlSoundState *out) {
         st.playing = !s->held && reinterpret_cast<IsPlayingFn>(Vt(s->frame, kVtIsPlaying))(s->frame, false);
         st.ms = s->held ? s->heldAt : reinterpret_cast<GetIntFn>(Vt(s->frame, kVtGetCurrTime))(s->frame);
         if (s->world) {
-            const float *w = game::WorldMatrix(s->frame);
+            const float *w = SoundMatrix(s->frame);
             if (w) { st.pos[0] = w[12]; st.pos[1] = w[13]; st.pos[2] = w[14]; }
         }
     };
@@ -336,15 +399,21 @@ int SoundState(int id, MmlSoundState *out) {
 int MusicPlay(MmlMod *mod, const char *file, float volume, uint32_t flags, std::string *err) {
     if (!MusicKnown()) { *err = "music is not known for this build"; return 0; }
     if (!file || !*file) { *err = "file: an .ogg or .mp3 (\"sounds\\\\music\\\\...\")"; return 0; }
+#ifndef MML_ENGINE_PORT
     void *ig = *reinterpret_cast<void **>(E().igraph);
     if (!ig) { *err = "no IGraph"; return 0; }
+#endif
     std::string path = file;
     std::replace(path.begin(), path.end(), '/', '\\');
     if (path.find('\\') == std::string::npos) path = "sounds\\music\\" + path;
     void *show = nullptr;
     int opened = -1;
     auto open = [&] {
+#ifdef MML_ENGINE_PORT
+        show = engine::world.resources->create_show();
+#else
         show = reinterpret_cast<CreateShowFn>(Vt(ig, 0))(ig);
+#endif
         if (show) opened = reinterpret_cast<ShowOpenFn>(Vt(show, kShOpen))(show, path.c_str(), 0);
         // (as C_game::OpenIShow: an .ogg that is not there tried as an .mp3; and here the other way too, the
         // scripts name "...Game Over.mp3" where the archives have the .ogg)
@@ -391,9 +460,17 @@ bool MusicStop(int id, std::string *err) {
 }
 
 int MusicGame(MmlMod *mod, int on) {
+#ifdef MML_ENGINE_PORT
+    void *g = EngineMusicReady() ? engine::world.game() : nullptr;
+#else
     void *g = game::g_exe && E().cityMusicPaused ? game::Game() : nullptr;
+#endif
     if (!g) return -1;
+#ifdef MML_ENGINE_PORT
+    auto f = [&] { engine::world.resources->pause_city(g, on == 0); };
+#else
     auto f = [&] { reinterpret_cast<CityPausedFn>(E().cityMusicPaused)(g, nullptr, on == 0); };
+#endif
     if (Guarded(f)) return -1;
     g_cityPausedBy = on ? nullptr : mod;
     g_cityPausedByBridge = !on && !mod;
@@ -430,7 +507,7 @@ void SoundFrame() {
             }
             if (!s.looped && !s.held && s.length > 0 && now - s.started > static_cast<DWORD>(s.length / s.pitch) + 300) gone = true;
         };
-        if (Guarded(f)) gone = true;   // (its frame went: a follow that was destroyed under it)
+        if (s.retired || Guarded(f)) gone = true;
         if (gone) {
             Sound dead = s;
             g_sounds.erase(g_sounds.begin() + i);
@@ -505,14 +582,14 @@ json SoundJson(const Sound &s) {
     json j = {{"sound", s.id}, {"file", s.file}, {"by", s.mod ? ModIdOf(s.mod) : "bridge"}, {"playing", st.playing != 0}, {"looped", s.looped},
               {"in_world", s.world}, {"ms", st.ms}, {"length_ms", st.length_ms}, {"volume", s.volume}, {"pitch", s.pitch}, {"held", s.held}};
     if (s.world) j["pos"] = R3(st.pos);
-    char f[16];
-    snprintf(f, sizeof f, "0x%08X", static_cast<unsigned>(reinterpret_cast<uintptr_t>(s.frame)));
-    j["frame"] = f;   // (its I3D_sound: +0x15C the ISND sound, whose +0x08 is the DirectSound buffer)
-    if (s.follow) {
-        char b[16];
-        snprintf(b, sizeof b, "0x%08X", static_cast<unsigned>(reinterpret_cast<uintptr_t>(s.follow)));
-        j["follows"] = b;
-    }
+    auto address = [](void *p) {
+        char b[2 * sizeof(void *) + 3];
+        snprintf(b, sizeof b, "0x%0*llX", static_cast<int>(2 * sizeof(void *)),
+                 static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(p)));
+        return std::string(b);
+    };
+    j["frame"] = address(s.frame);
+    if (s.follow) j["follows"] = address(s.follow);
     return j;
 }
 
@@ -533,7 +610,11 @@ bool Where(const json &p, void **follow, float *pos, bool *havePos, std::string 
         if (p.contains("bone") && p["bone"].is_string()) {
             std::string b = p["bone"].get<std::string>();
             void *f = nullptr;
+#ifdef MML_ENGINE_PORT
+            auto g = [&] { f = engine::world.frames->find(model, b.c_str()); };
+#else
             auto g = [&] { f = game::FindChild(model, b.c_str()); };
+#endif
             Guarded(g);
             if (!f) { *err = "bone: no frame \"" + b + "\" in its model"; return false; }
             *follow = f;
@@ -554,19 +635,38 @@ bool Where(const json &p, void **follow, float *pos, bool *havePos, std::string 
 bool SoundMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok) {
     static const char *kMethods[] = {"sounds.list", "sound.compat", "sound.play", "sound.set", "sound.stop", "music.play", "music.set", "music.stop", "music.game"};
     if (std::none_of(std::begin(kMethods), std::end(kMethods), [&](const char *m) { return method == m; })) return false;
+#ifdef MML_ENGINE_PORT
+    if (method == "sound.compat") {
+        *ok = true;
+#ifdef _WIN64
+        *reply = "{\"ogg_shutdown\":" + OggFixState() + "}";
+#else
+        *reply = "{\"ogg_shutdown\":{\"source\":true}}";
+#endif
+        return true;
+    }
+    if (method != "sounds.list" && !(method.starts_with("music.") ? EngineMusicReady() : EngineSoundReady())) {
+        *ok = false;
+        *reply = "audio service not bound";
+        return true;
+    }
+#endif
     *ok = false;
     json p = json::parse(paramsJson.empty() ? "null" : paramsJson, nullptr, false);
     if (!p.is_object()) p = json::object();
     auto dump = [](const json &j) { return j.dump(-1, ' ', false, json::error_handler_t::replace); };
     std::string err;
     try {
+#ifndef MML_ENGINE_PORT
         if (method == "sound.compat") {
             if (!p.empty()) {
                 *reply = "sound.compat is read-only; the gain workaround was removed, allocation follows device capabilities at initialization";
                 return true;
             }
             *reply = SoundAllocationState();
-        } else if (method == "sounds.list") {
+        } else
+#endif
+        if (method == "sounds.list") {
             json sounds = json::array(), music = json::array();
             for (const Sound &s : g_sounds) sounds.push_back(SoundJson(s));
             for (const Music &m : g_music)

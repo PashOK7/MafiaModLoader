@@ -5,7 +5,9 @@
   "type": "native",
   "entry": "storm.dll",
   "enabled": false,
-  "builds": ["1.2", "1.0"],
+  "builds": ["1.2", "1.0", "mafia-re-x86", "mafia-re-x64"],
+  "requires_sdk": ["command", "config_number", "mission_state", "reply_append", "subscribe", "weather_get", "weather_reset", "weather_set"],
+  "requires_events": ["CONFIG_CHANGED", "MISSION_CLOSE", "MISSION_LOADED", "MISSION_TICK"],
   "load_order": 100,
   "depends": []
 }

@@ -86,3 +86,57 @@ host/skin.cpp: PoseLod hooked; a model whose skin a mod gives (`models\<name>.sk
 the host into the same cache (up to 8 bones a vertex; the joints' matrices LS3D's own, built the same way;
 CopyRigidPositions hooked to take the rigid vertices a skin moves from the cache). `skin.export` writes a model's own skin
 in that form; given back it matches LS3D's within one float step (1.2e-7 m, both builds, 2026-10-20).
+
+## Hf1 x64
+
+The LS3DF single mesh at vtable RVA 96808 and its morph variant at
+969b8 reach PoseLod (57a70) via slot 39. The latter goes through 59360.
+The mesh, eight LOD pointers, bound joints and pose stamp are at 228,
+230, 298 and 2a0. The LOD uses skin 48, cache 50, base vertex 28,
+cache start 60 and stamp 68. The record stride is 70 with a weight
+pointer at 68. Offsets and RVAs here are hexadecimal. Obtain the joint
+matrix through 56fd0 and lock the vertices through b2b0.
+
+The mesh draw path calls rigid copy at 58420 and posed copy at 58454.
+The existing motion hook handles the second site. 58519 and 58569 call
+68370 to illuminate vertices. Its slot records start at 2c8360 with
+stride 50, count at 2c8338 and ambient at 2c85e0. See
+`tools/engine_lab.py::verify_skin` and `ports/toiko-hf1.json`.
+Hf1's private renderer exposes the configured D3D9 shader model to the
+host. Both D3D8 queries still narrow their results in ConvertCaps8.
+
+Replacing the active mod definition while its GPU mesh is visible can
+reuse the previous weight array address. A cache entry keyed by that
+address outlived its definition. The December 22 rebind test observed two
+sets of vertex attributes with one live GPU LOD after one replacement.
+Use mesh data, LOD and definition generation (zero for stock weights).
+Each GPU LOD holds its entry until the last instance releases it.
+A device reset invalidates the device buffers and preserves this ownership.
+The live test alternates five definitions, then requires zero entries
+both after returning to CPU skinning and after a mod reload.
+
+## GPU pose readiness on both hosts
+
+On December 22 the isolated Hf1 fixture returned false from
+`GpuUpdateLod` when the source buffer failed to lock. In the previous
+implementation `SkinGpuDrawsLod` then returned true. A single flag
+covered both a compatible definition and successful pose preparation.
+The bridge could suppress the stock vertex copies or lighting even
+though the current pose was unavailable.
+
+Keep compatibility with the layout across retries. A pose is ready
+only after the required vertex read and bone palette update. Preserve
+the prior LS3D pose and lighting stamps until those operations succeed.
+A failed attempt invalidates any old pose, including for a morph. Retry
+the rest vertices even if the morph bit has cleared since that failure.
+A missing cache or an insufficient source stride leaves the CPU path
+available. Skip GPU lookups without a requester. Keep checking for
+file-based definitions at the model's first pose.
+
+`ports/tests/skin.cpp` uses the real preparation and copy functions
+with one synthetic morph vertex and a controlled lock. It covers the
+first failed lock, recovery, removal of the requester, collection,
+a failed subsequent morph, malformed stride and a missing cache.
+The CTest name is `EngineSkin`. Also run `--skins` in both modes of
+`tests/game/hf1_compat32.py` and compare the same 778-vertex skin
+on both retail builds.

@@ -289,8 +289,11 @@ def test_pedestrian_getup_root_motion_continuity(g):
     if not peds:
         from mml_game import Skip
         raise Skip('this case needs a traffic pedestrian healthy enough to survive the test hit')
-    ped = peds[0]['element']
-    model = peds[0]['model']
+    # Array order often picks the edge of the traffic area. Prefer a nearby
+    # walker for the full fall and recovery, then require the same model.
+    player = g.pos('player')
+    target = min(peds, key=lambda p: math.dist(p['pos'], player))
+    ped, model = target['element'], target['model']
     g.call('human.hit', pedestrian=ped, type=5, dir=[4,0,1], damage=25, attacker='car')
     g.sleep(1700)
     current = next((p for p in g.call('pedestrians.list')['pedestrians'] if p['element'] == ped), {})

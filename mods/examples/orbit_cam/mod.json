@@ -1,11 +1,13 @@
 {
   "id": "orbit_cam",
   "name": "Orbit camera: the frame drawn from a camera of the mod's (F8)",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "native",
   "entry": "orbit_cam.dll",
   "enabled": false,
-  "builds": ["1.2", "1.0"],
+  "builds": ["1.2", "1.0", "mafia-re-x86", "mafia-re-x64"],
+  "requires_sdk": ["camera_override", "camera_project", "human_player", "human_skeleton", "hotkey", "draw_text"],
+  "requires_events": ["RENDER_BEGIN", "FRAME", "CONFIG_CHANGED"],
   "load_order": 100,
   "depends": []
 }

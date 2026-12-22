@@ -21,8 +21,13 @@
 #include <sstream>
 #include <vector>
 #include "json.hpp"
+#ifdef MML_ENGINE_PORT
+#include "../ports/scene.h"
+#include "../ports/services.h"
+#else
 #include "mml/game/game_build.h"
 #include "mml/game/game.h"
+#endif
 
 using json = nlohmann::json;
 
@@ -44,13 +49,38 @@ std::map<int, Def> g_defs;           // id -> what it is
 bool g_loaded;                       // items.json read
 int g_gameCount = -1;                // the game's own records
 std::vector<uint8_t> g_orig;         // their bytes (what a mod's item is made like)
-uint8_t *g_table;                    // ours, kCap records
+uint8_t *g_table;                    // borrowed from the engine after publication
+int g_published;
 std::string g_lastError;
 
+#ifdef MML_ENGINE_PORT
+bool Known() {
+    const auto *v = engine::world.inventory;
+    return v && v->size >= sizeof(*v) && v->table && v->allocate && v->publish && EngineMenusReady();
+}
+uint8_t *GameTable() {
+    const void *p = nullptr;
+    if (Known()) engine::world.inventory->table(&p);
+    return static_cast<uint8_t *>(const_cast<void *>(p));
+}
+int GameCount() {
+    const void *p = nullptr;
+    return Known() ? static_cast<int>(engine::world.inventory->table(&p)) : 0;
+}
+void Publish(uint8_t *table, int count) { engine::world.inventory->publish(table, unsigned(count)); }
+#else
 const game::ExeBuild &E() { return game::Exe(); }
 bool Known() { return game::g_exe && E().items && E().gameNew; }
 uint8_t *GameTable() { return *reinterpret_cast<uint8_t **>(E().items); }
 int &GameCount() { return *reinterpret_cast<int *>(E().items + 4); }
+void Publish(uint8_t *table, int count) {
+    *reinterpret_cast<uint8_t **>(E().items) = table;
+    GameCount() = count;
+}
+#endif
+bool Installed(uint8_t *t) {
+    return t && t == g_table && GameCount() == g_published;
+}
 
 std::string File() { return MmlDir() + "items.json"; }
 void Load() {
@@ -106,12 +136,20 @@ void Write(int id) {
     PutStr(r + kName, GameAnsi(label), 32);
     if (d.defined && !d.model.empty()) PutStr(r + kModel, d.model, 32);
     if (d.defined && d.flags >= 0) std::memcpy(r + kFlags, &d.flags, 4);
+    // A gap can have a real text ID (e.g. 3438). Only claimed IDs have labels.
+    if (it == g_defs.end()) return;
     GameTextSet(kTextName + id, label);
     GameTextSet(kTextName2 + id, label);
     GameTextSet(kTextCollected + id, d.defined && !d.collected.empty() ? d.collected : label + " collected");
 }
 void *GameNew(size_t n) {
-    __try { return reinterpret_cast<NewFn>(E().gameNew)(n); } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+    __try {
+#ifdef MML_ENGINE_PORT
+        return engine::world.inventory->allocate(static_cast<unsigned>(n));
+#else
+        return reinterpret_cast<NewFn>(E().gameNew)(n);
+#endif
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
 }
 int Needed() {
     int n = g_gameCount;
@@ -124,23 +162,29 @@ bool Install(std::string *err) {
     if (!Known()) { *err = "the items are not known for this build"; return false; }
     uint8_t *t = GameTable();
     if (!t) { *err = "the game's items are not loaded yet"; return false; }
-    if (t != g_table) {
+    if (!Installed(t)) {
         int n = GameCount();
         if (n <= 0 || n >= kCap) { *err = "the game's items: a count of " + std::to_string(n); return false; }
         if (g_defs.empty()) return true;   // nothing to add: the game's table as it is
+        if (n <= kLikeDefault || g_defs.begin()->first < n) {
+            *err = "an item id conflicts with the game's table or the placeholder model is unavailable";
+            return false;
+        }
         g_gameCount = n;
         g_orig.assign(t, t + static_cast<size_t>(n) * kRec);
-        if (!g_table) {
-            g_table = static_cast<uint8_t *>(GameNew(static_cast<size_t>(kCap) * kRec));
-            if (!g_table) { *err = "the game's operator new gave nothing"; return false; }
-        }
+        // LoadMaterialsFromBin deletes the previously published array.
+        // Always allocate for the new native table, even on address reuse.
+        g_table = static_cast<uint8_t *>(GameNew(static_cast<size_t>(kCap) * kRec));
+        if (!g_table) { *err = "the game's operator new gave nothing"; return false; }
         std::memset(g_table, 0, static_cast<size_t>(kCap) * kRec);
         std::memcpy(g_table, g_orig.data(), g_orig.size());
         for (int id = n; id < Needed(); id++) Write(id);
-        *reinterpret_cast<uint8_t **>(E().items) = g_table;
         HLOG("items: the game's %d items and %d of the mods' (%s)", n, Needed() - n, File().c_str());
+    } else {
+        for (int id = g_published; id < Needed(); ++id) Write(id);
     }
-    GameCount() = Needed();
+    g_published = Needed();
+    Publish(g_table, g_published);
     return true;
 }
 
@@ -152,6 +196,9 @@ bool ValidName(const std::string &s) {
 
 } // namespace
 
+#ifdef MML_ENGINE_PORT
+bool ItemsSupported() { return Known(); }
+#else
 int ItemAmmoCapacity(int item, int *magazine, int *reserve) {
     if (!Known() || !magazine || !reserve || item <= 0 || GetCurrentThreadId() != MainThread()) return 0;
     __try {
@@ -164,13 +211,15 @@ int ItemAmmoCapacity(int item, int *magazine, int *reserve) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
+#endif
+
 // (game_hooks.cpp) every frame: the table ours once the game has it, should ids be kept from earlier runs.
 void ItemsFrame() {
     if (!Known()) return;
     Load();
     if (g_defs.empty()) return;
     uint8_t *t = GameTable();
-    if (!t || (t == g_table && GameCount() == Needed())) return;
+    if (!t || (Installed(t) && g_published == Needed())) return;
     std::string err;
     if (!Install(&err) && err != "the game's items are not loaded yet") {
         static std::string said;
@@ -185,7 +234,12 @@ int ItemDefine(const std::string &mod, const MmlItemDef &def, std::string *err) 
     if (!ValidName(name)) { *err = "name: 1 to 64 letters, digits, '_', '-', '.'"; return 0; }
     if (!GameTable()) { *err = "the game's items are not loaded yet"; return 0; }
     Load();
-    if (GameTable() != g_table) g_gameCount = GameCount();
+    if (!Installed(GameTable())) g_gameCount = GameCount();
+    if (g_gameCount <= kLikeDefault || g_gameCount >= kCap ||
+        (!g_defs.empty() && g_defs.begin()->first < g_gameCount)) {
+        *err = "item table incompatible with the reserved ids";
+        return 0;
+    }
     int like = def.like ? def.like : kLikeDefault;
     if (like <= 0 || like >= g_gameCount) { *err = "like: one of the game's items, 1.." + std::to_string(g_gameCount - 1); return 0; }
     std::string model = def.model ? def.model : "";
@@ -224,7 +278,7 @@ int ItemFind(const std::string &mod, const std::string &name) {
 
 std::string ItemOwner(int id) {
     auto it = g_defs.find(id);
-    return it != g_defs.end() && g_table && GameTable() == g_table ? it->second.key : std::string();
+    return it != g_defs.end() && Installed(GameTable()) ? it->second.key : std::string();
 }
 
 bool ItemsMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok) {
@@ -247,6 +301,7 @@ bool ItemsMethod(const std::string &method, const std::string &paramsJson, std::
                 list.push_back({{"id", item.id}, {"phase", item.phase}, {"item", item.item}, {"loaded", item.loaded},
                                 {"reserve", item.reserve}, {"controlled", item.controlled != 0}, {"held", item.held != 0},
                                 {"pos", vec(item.position)}, {"rotation", item.rotation}, {"linear", vec(item.linear)},
+                                {"release_velocity", vec(item.release_velocity)}, {"release_sequence", item.release_sequence},
                                 {"angular", vec(item.angular)}, {"bounds_min", vec(item.bounds_min)},
                                 {"bounds_max", vec(item.bounds_max)}});
             }
@@ -262,7 +317,7 @@ bool ItemsMethod(const std::string &method, const std::string &paramsJson, std::
                 if (d.defined) { j["label"] = d.label; j["like"] = d.like; j["model"] = d.model; j["flags"] = d.flags; }
                 list.push_back(j);
             }
-            bool ours = Known() && g_table && GameTable() == g_table;
+            bool ours = Known() && Installed(GameTable());
             *reply = dump({{"known", Known()}, {"game_items", g_gameCount}, {"count", Known() && GameTable() ? GameCount() : 0},
                            {"installed", ours}, {"room", kCap}, {"file", File()}, {"items", list}});
         } else {

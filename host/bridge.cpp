@@ -41,6 +41,27 @@ std::atomic<uint64_t> g_frames{0};
 std::string g_token;
 int g_port = 47100;
 LARGE_INTEGER g_start, g_freq;
+#ifdef MML_ENGINE_PORT
+// The embedded host can stop before the process. Join its listener, cancel queued
+// requests and release blocked clients before static objects are destroyed.
+HANDLE g_listener;
+unsigned g_sessions;
+std::atomic<bool> g_stopping{false};
+
+bool Ready(SOCKET s) {
+    // shutdown(SD_BOTH) need not cancel a concurrent synchronous recv on Windows.
+    // Each thread owns its own socket until the end of the last Winsock call.
+    while (!g_stopping.load()) {
+        fd_set set;
+        FD_ZERO(&set);
+        FD_SET(s, &set);
+        timeval limit{0, 100000};
+        int result = select(0, &set, nullptr, nullptr, &limit);
+        if (result) return result > 0 && !g_stopping.load();
+    }
+    return false;
+}
+#endif
 
 std::string Hex(const uint8_t *p, size_t n) {
     static const char *d = "0123456789abcdef";
@@ -66,6 +87,11 @@ bool Unhex(const std::string &text, std::vector<uint8_t> *out) {
 uintptr_t AddrParam(const json &p, std::string *err) {
     if (!p.contains("addr")) { *err = "addr missing"; return 0; }
     const json &a = p["addr"];
+#ifdef MML_ENGINE_PORT
+    if (a.is_number_unsigned() && a.get<uint64_t>() > UINTPTR_MAX) {
+        *err = "addr outside native pointer range"; return 0;
+    }
+#endif
     uintptr_t v = a.is_number_unsigned() ? static_cast<uintptr_t>(a.get<uint64_t>()) : a.is_string() ? ParseAddress(a.get<std::string>()) : 0;
     if (!v) *err = "addr: not an address (\"0x5762A0\", \"game+0x1762A0\", \"ls3d+1AAE0\", \"<module>+<hex>\")";
     return v;
@@ -92,7 +118,11 @@ json MemReadMethod(const json &p, std::string *err) {
         else if (as == "i32") each(4, [](const uint8_t *q) { return *reinterpret_cast<const int32_t *>(q); });
         else if (as == "f32") each(4, [](const uint8_t *q) { return *reinterpret_cast<const float *>(q); });
         else if (as == "f64") each(8, [](const uint8_t *q) { return *reinterpret_cast<const double *>(q); });
-        else if (as == "ptr") each(4, [](const uint8_t *q) { return DescribeAddress(*reinterpret_cast<const uint32_t *>(q)); });
+        else if (as == "ptr") each(sizeof(uintptr_t), [](const uint8_t *q) {
+            uintptr_t v;
+            memcpy(&v, q, sizeof v);
+            return DescribeAddress(v);
+        });
         else if (as == "str") v = std::string(reinterpret_cast<const char *>(buf.data()), strnlen(reinterpret_cast<const char *>(buf.data()), size));
         else { *err = "as: u8 i8 u16 i16 u32 i32 f32 f64 ptr str"; return nullptr; }
         r["value"] = v;
@@ -100,6 +130,7 @@ json MemReadMethod(const json &p, std::string *err) {
     return r;
 }
 
+#ifndef MML_ENGINE_PORT
 // mem.write {addr, hex: "90 90"} or {addr, as: "u32"|"i32"|"f32"|..., values: [..]}
 json MemWriteMethod(const json &p, std::string *err) {
     uintptr_t addr = AddrParam(p, err);
@@ -125,6 +156,7 @@ json MemWriteMethod(const json &p, std::string *err) {
     return {{"addr", DescribeAddress(addr)}, {"written", bytes.size()}};
 }
 
+#endif
 json Modules() {
     HMODULE mods[1024];
     DWORD need = 0;
@@ -148,6 +180,10 @@ bool Immediate(const std::string &m, const json &p, json *result, std::string *e
         *result = {{"pid", GetCurrentProcessId()}, {"build", GameBuild()}, {"frames", Frames()}, {"api", MML_API_VERSION},
                    {"uptime_s", static_cast<double>(now.QuadPart - g_start.QuadPart) / static_cast<double>(g_freq.QuadPart)},
                    {"game_dir", GameDir()}};
+#ifdef MML_ENGINE_PORT
+        (*result)["pointer_bytes"] = sizeof(uintptr_t);
+        (*result)["engine_port"] = true;
+#endif
         return true;
     }
     if (m == "log.tail") {
@@ -155,7 +191,11 @@ bool Immediate(const std::string &m, const json &p, json *result, std::string *e
         return true;
     }
     if (m == "mem.read") { *result = MemReadMethod(p, err); return true; }
+#ifndef MML_ENGINE_PORT
     if (m == "mem.write") { *result = MemWriteMethod(p, err); return true; }
+#else
+    if (m == "mem.write") { *err = "read-only engine port"; return true; }
+#endif
     if (m == "addr.describe") {
         uintptr_t a = AddrParam(p, err);
         if (a) *result = {{"abs", a}, {"where", DescribeAddress(a)}};
@@ -163,7 +203,9 @@ bool Immediate(const std::string &m, const json &p, json *result, std::string *e
     }
     if (m == "modules") { *result = Modules(); return true; }
     if (m == "where") { *result = Where(); return true; }
+#ifndef MML_ENGINE_PORT
     if (m == "tap") { *result = tap::Command(p.is_object() ? p.value("cmd", "") : ""); return true; }
+#endif
     if (m == "events.since") { *result = EventsSince(p, err); return true; }   // (events.cpp)
     if (m == "sidecar.state") { *result = json::parse(SidecarState(), nullptr, false); return true; }
     // a 64-bit half's command: the sidecar answers it, the game's frame not waited for
@@ -199,6 +241,9 @@ json Handle(const json &req, bool *authed) {
     int timeout = params.is_object() ? params.value("timeout_ms", 5000) : 5000;
     {
         std::unique_lock<std::mutex> lk(g_mx);
+#ifdef MML_ENGINE_PORT
+        if (g_stopping) return fail("engine shut down");
+#endif
         g_jobs.push_back(job);
         if (!g_cv.wait_for(lk, std::chrono::milliseconds(timeout), [&] { return job->done; })) {
             // Cancel a queued command. An executing command owns its job until it returns:
@@ -217,8 +262,15 @@ void Serve(SOCKET s) {
     std::string buf;
     char tmp[4096];
     int n;
+#ifdef MML_ENGINE_PORT
+    while (Ready(s) && (n = recv(s, tmp, sizeof tmp, 0)) > 0) {
+#else
     while ((n = recv(s, tmp, sizeof tmp, 0)) > 0) {
+#endif
         buf.append(tmp, n);
+#ifdef MML_ENGINE_PORT
+        if (buf.size() > 4 * 1024 * 1024) break;
+#endif
         size_t nl;
         while ((nl = buf.find('\n')) != std::string::npos) {
             std::string line = buf.substr(0, nl);
@@ -228,10 +280,20 @@ void Serve(SOCKET s) {
             try { reply = Handle(json::parse(line), &authed); }
             catch (const std::exception &ex) { reply = {{"id", nullptr}, {"error", {{"message", std::string("bad request: ") + ex.what()}}}}; }
             std::string out = reply.dump(-1, ' ', false, json::error_handler_t::replace) + "\n";
+#ifdef MML_ENGINE_PORT
+            for (size_t sent = 0; sent < out.size();) {
+                int written = send(s, out.data() + sent, static_cast<int>(out.size() - sent), 0);
+                if (written <= 0) return;
+                sent += written;
+            }
+#else
             send(s, out.data(), static_cast<int>(out.size()), 0);
+#endif
         }
     }
+#ifndef MML_ENGINE_PORT
     closesocket(s);
+#endif
 }
 
 // The first free port from the configured one on (another game with the loader, or a test harness, may hold it).
@@ -257,22 +319,63 @@ SOCKET Listen() {
 
 DWORD WINAPI ServerThread(void *) {
     WSADATA wsa;
+#ifdef MML_ENGINE_PORT
+    if (WSAStartup(MAKEWORD(2, 2), &wsa)) return 0;
+#else
     WSAStartup(MAKEWORD(2, 2), &wsa);
+#endif
     SOCKET ls = Listen();
     if (ls == INVALID_SOCKET) {
         HWARN("bridge: cannot listen on 127.0.0.1:%d..%d (%d)", g_port, g_port + 31, WSAGetLastError());
+#ifdef MML_ENGINE_PORT
+        WSACleanup();
+#endif
         return 0;
     }
     // written once the port is known: clients read the port and the token from it
     json info = {{"port", g_port}, {"token", g_token}, {"pid", GetCurrentProcessId()}, {"game_dir", GameDir()}, {"api", MML_API_VERSION}};
+#ifdef MML_ENGINE_PORT
+    info["build"] = GameBuild();
+    info["pointer_bytes"] = sizeof(uintptr_t);
+    info["engine_port"] = true;
+#endif
     std::ofstream(Wide(MmlDir() + "bridge.json")) << info.dump(2, ' ', false, json::error_handler_t::replace);
     HLOG("bridge: listening on 127.0.0.1:%d", g_port);
     for (;;) {
+#ifdef MML_ENGINE_PORT
+        if (!Ready(ls)) {
+            closesocket(ls);
+            std::unique_lock lock(g_mx);
+            g_cv.wait(lock, [] { return g_sessions == 0; });
+            lock.unlock();
+            WSACleanup();
+            return 0;
+        }
+        SOCKET s = accept(ls, nullptr, nullptr);
+        if (s == INVALID_SOCKET) continue;
+        const DWORD deadline = 2000;
+        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char *>(&deadline), sizeof deadline);
+        std::lock_guard lock(g_mx);
+        ++g_sessions;
+        auto serve = [](LPVOID p) -> DWORD {
+            SOCKET client = reinterpret_cast<SOCKET>(p);
+            try { Serve(client); } catch (...) { HWARN("bridge: client disconnected after an exception"); }
+            std::lock_guard guard(g_mx);
+            closesocket(client);
+            --g_sessions;
+            g_cv.notify_all();
+            return 0;
+        };
+        HANDLE t = CreateThread(nullptr, 0, serve, reinterpret_cast<void *>(s), 0, nullptr);
+        if (t) CloseHandle(t);
+        else { --g_sessions; closesocket(s); }
+#else
         SOCKET s = accept(ls, nullptr, nullptr);
         if (s == INVALID_SOCKET) continue;
         HANDLE t = CreateThread(nullptr, 0, [](void *p) -> DWORD { Serve(reinterpret_cast<SOCKET>(p)); return 0; },
                                 reinterpret_cast<void *>(s), 0, nullptr);
         if (t) CloseHandle(t); else closesocket(s);
+#endif
     }
 }
 } // namespace
@@ -290,7 +393,9 @@ json BridgeCall(const std::string &method, const json &params, int timeoutMs) {
 void BridgeStart() {
     QueryPerformanceFrequency(&g_freq);
     QueryPerformanceCounter(&g_start);
+#ifndef MML_ENGINE_PORT
     tap::Init();
+#endif
     {
         // <game>\mml\config.json: {"bridge_port": 47100, "taps": ["5409D0 n=4 ptr=1:32 log", ...]}
         std::ifstream f(Wide(MmlDir() + "config.json"));
@@ -298,9 +403,11 @@ void BridgeStart() {
             try {
                 json cfg = json::parse(f, nullptr, true, true);
                 g_port = cfg.value("bridge_port", g_port);
+#ifndef MML_ENGINE_PORT
                 if (cfg.contains("taps") && cfg["taps"].is_array())
                     for (auto &t : cfg["taps"])
                         if (t.is_string()) HLOG("config tap %s: %s", t.get<std::string>().c_str(), tap::Command(t.get<std::string>()).c_str());
+#endif
             } catch (const std::exception &ex) { HWARN("mml\\config.json: %s", ex.what()); }
         }
     }
@@ -309,8 +416,33 @@ void BridgeStart() {
     snprintf(tok, sizeof tok, "%08x%08x%08x%08x", rd(), rd(), rd(), rd());
     g_token = tok;
     PathDelete(MmlDir() + "bridge.json");   // a stale one would send clients to the last run's port
+#ifdef MML_ENGINE_PORT
+    g_listener = CreateThread(nullptr, 0, ServerThread, nullptr, 0, nullptr);
+#else
     CreateThread(nullptr, 0, ServerThread, nullptr, 0, nullptr);
+#endif
 }
+
+#ifdef MML_ENGINE_PORT
+void EngineBridgeStop() {
+    {
+        std::lock_guard lock(g_mx);
+        g_stopping = true;
+        for (auto &job : g_jobs) {
+            job->done = true;
+            job->reply = "engine shut down";
+        }
+        g_jobs.clear();
+        g_cv.notify_all();
+    }
+    if (g_listener) {
+        WaitForSingleObject(g_listener, INFINITE);
+        CloseHandle(g_listener);
+        g_listener = nullptr;
+    }
+    PathDelete(MmlDir() + "bridge.json");
+}
+#endif
 
 void BridgeFrame() {
     // (a command that plays a video runs the video's loop, which serves the bridge too: not from inside a command)

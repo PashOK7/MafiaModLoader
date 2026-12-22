@@ -9,6 +9,16 @@ Historical owner PIDs and installed hashes are receipts, not instructions to con
 
 ## Decisions (the owner's)
 
+- 2026-12-22. Automatically recognize Win32 SDK DLLs on Mafia-RE x64,
+  including older retail manifests. Support them when their required
+  calls and events exist. Keep AMD64 mods native and free to use
+  x64-only services. No reverse adapter or common lowest feature cap.
+
+- 2026-12-22. Expose reusable engine mechanisms through the shared SDK. Build adapters own the
+  implementation and lifetimes. Independent mods choose policies through supported capabilities.
+  Keep the measured fast defaults. Apply this to loading and variable-rate simulation, then
+  to future worker services. Verify simulation and input separately from the display rate.
+  Keep game-thread ownership of mutable engine objects.
 - Workflow (2026-10-31): follow the applicable project rule or the owner's explicit instruction. If neither
   covers the proposed action, or the instruction is ambiguous, ask before acting; do not invent an alternative
   workflow. Work and authorized publication use `main`; another branch/worktree needs explicit authorization.
@@ -47,6 +57,42 @@ Historical owner PIDs and installed hashes are receipts, not instructions to con
   lights, the camera) is what both a faster renderer for the original look and Remix's API take.
 
 ## Done
+
+- **Hf1 x64 source setup (2026-12-22).** [Build from main](HF1_QUICKSTART.md)
+  with the pinned graphics inputs. Check an existing Hf1 installation or
+  the original package plus retail files offline. The launcher accepts
+  an optional profile. The native [LoadRemover](../mods/examples/load_remover/README.md)
+  and [FPS Unlock](../mods/examples/fps_unlock/x64.md) examples use independent SDK
+  policies. Loading defaults apply with no client. The live example test
+  checks visible and hidden progress, a delayed first frame, conflicts and reload.
+
+- **Native Hf1 SDK coverage (2026-12-22).** [All 329 functions and
+  43 events](COMPAT32.md#coverage) are registered on the verified
+  x64 build. The Win32 worker supplies 305 functions. Its coverage
+  test checks the header order and exact set of native-only calls.
+
+- **GPU skinning fallback (2026-12-22).** The [pose regression](../knowledge/notes/skinning.md#gpu-pose-readiness-on-both-hosts)
+  exercises transient vertex lock failures and retries. The old path
+  could skip native copies after a failed pose. The two Hf1 client
+  architectures and both retail games passed the live CPU comparison,
+  GPU rebind, release and reload checks.
+
+- **Offscreen GPU diagnostic (2026-12-22).** The [vertex-buffer
+  self-test](../knowledge/notes/vb_selftest.md) verifies completion
+  and pixel readback without presenting the private device. Repeated
+  live checks and the car geometry test passed on both engine builds.
+
+- **Static collision queries (2026-12-22).** Fixed sphere and pole
+  radii and centres in the shared `world.shapes` decoder. The Win32
+  and x64 fixtures check the boundary and the paired scene test
+  checks the live grid. See [the slot 490 cans](../knowledge/notes/hf1_scene_findings.md)
+  for a comparison of native rays, moving contacts and shot responses.
+
+- **Shared loading SDK (2026-12-22).** [Five optional calls](MODDING.md#mission-loading-and-prepared-resources)
+  let C, C++ and Rust clients observe entry timings, read resident ranges,
+  inspect and prioritize prepared models and own independent loading settings.
+  The Hf1 x64 adapter supports thirteen groups. Both retail builds keep
+  their prior functionality and report the new calls unavailable.
 
 - **Vehicle substeps and force feedback SDK (2026-12-15).** The occupied car
   reports matched contact geometry and forces, simulation time, drivetrain
@@ -1366,6 +1412,45 @@ builds' decision; AGENTS.md "Builds"). Each item names who needs it (R ragdoll, 
 V VR, F fishing, K skateboard, P airplane, C achievements, A the agents themselves) and its reference.
 
 ## Next, by importance
+
+- Hf1 x64 [Win32 mod compatibility](COMPAT32.md) and SDK coverage.
+  Original C, C++ and Rust mods worked in an installed Hf1 session.
+  Worker failure isolation passed in the stand-in. Mixed sidecar
+  channels, weather, exhaust, basic body and grip providers and dropped
+  weapons passed on Hf1. Road seats, animated car entry, entry veto
+  and transport shots also passed on both ports and through the worker.
+  Traffic driver death, shot identity, driver handover, dog hits,
+  support masks, corpse collision and projectile providers passed on
+  both engines and through the worker. Hf1 passed native mid hooks
+  and both Sniper Lens clients. Both SDK clients passed the controller
+  query, mute lifecycle, city residency, texture prefetch and audit checks.
+  Native Hf1 passed scene collection for boxes, disks and billboards.
+  Both clients passed CPU pose comparison, GPU draws, release and reload.
+  Both clients passed [native prop handoff](../knowledge/notes/hf1_prop_dynamics.md),
+  walking contacts, casing batches, reload and live weapon ejections.
+  All 329 Hf1 function slots and 43 events are registered. Continue
+  to check the Win32 subset separately. The 24 process-local entries
+  require native consumers. Verify physical effects with a bound wheel.
+  Check the pedestrian crowd filter before native part selection.
+
+- Hf1 x64 [scripted vehicle exit](../knowledge/notes/game.md#hf1-villa-passenger-exit).
+  Retire obsolete vehicle actions on a successful forced exit. Recheck
+  the standing jump after profile 4 save 275, a real throw, normal seat
+  changes and rejection paths. Reproduced with FPS and load acceleration off.
+
+- Hf1 x64 variable-rate simulation. Exercise each native input, simulation
+  and draw iteration at its own elapsed time, down to 500 microseconds.
+  Remove per-frame assumptions in native systems, validate motion, contacts,
+  vehicles, scripts, cameras and time scaling. Keep the four independent
+  loop sites and the inventory in [FRAME_PACING.md](FRAME_PACING.md).
+  Interpolating additional views over a 16 ms simulation was ruled out.
+  Include constant and changing intervals, all phases around automatic
+  direction changes, and entry from a menu into a recorded sequence.
+  Compare actual camera poses, input, weapon and script events in game time.
+  Keep the glass, debris, movable props and authored rigid-body tests.
+  Check impact distance, simultaneous projectiles and contacts with cover.
+  Verify the vehicle impact emitters with steps shorter than a millisecond.
+  [Loading](MAFIA_RE_X64.md#shared-loading-service) remains independent.
 
 - **Driving telemetry and assistance.** The [trajectory baseline](VEHICLE_PREDICTION.md) covers both builds and
   measures short-horizon error around acceleration, braking, steering and a vehicle impact. Extend coverage across
@@ -2724,6 +2809,142 @@ matter, not example mods for them (no "fishing" example for items 15 and 16).
 
 ## Later
 
+- [Mafia-RE source lookup and native hosts](MAFIA_RE_X64.md) (2026-12-20).
+  Offline work covers local GAME and LS3DF source lookup, twin evidence, a PDB
+  and retail ABI audit, an embedded x86 build and an x64 presentation adapter.
+  Both have typed mission, actor, matrix, health, money and inventory bindings.
+  Their shared state tracker reports death, boarding, exit, landing, item
+  changes and money. Validate native gameplay callbacks in both ports. Hf1
+  selection depends on exact image identity and audited instructions.
+  Both registered labs reached freeitaly, reloaded C and Rust DLLs and
+  started the sidecar. Both retail labs passed 25 live checks. Hf1 has a
+  working viewport. Shutdown, Hf1 pedestrian pursuit and both restore
+  paths passed live checks. Both labs passed automated profile and named
+  save selection. Hf1 now reads AI segment records at the disk width.
+  The Hf1 inventory reader passed Railway Crossing from retail and
+  its own native Free Ride restore. Both widths have a paired game
+  regression driver and a save manager fixture. Timers, actor zones and
+  full-width crossings passed live. Model filenames and .4ds metadata
+  matched in Free Ride. Scene lights, Dusk, native frame lifetimes and
+  posed rigid meshes passed both live. Native collision queries, materials,
+  water and Probe pass the paired scene test. Mod-owned props, model
+  animations, 2D and 3D audio and music pass paired-10, including Hf1 Ogg.
+  Car bodies, suspension contacts and Engine Note pass paired-12 in both
+  ports. Paired-13 checked player locking and Hover from a sleeping car.
+  Paired-14 passed the HUD and marker test alongside both retail builds.
+  Paired-15 checked solver and contact events, including threshold isolation.
+  Paired-16 checked mission programs and debug_text, including mod reload.
+  Paired-18 verified temporary actors and final release of both models.
+  Paired-20 checked road and footpath indices across two city variants.
+  Paired-21 checked scripted orders, removed targets and AI driving.
+  Paired-22 checked native use points, selection, cancellation and ownership.
+  Paired-24 checked pedestrian identities, filtering and native damage.
+  Paired-26 checked scaling through Bounce and native rail travel.
+  Paired-27 checked 3D lines on both private DXVK runtimes. Also checked
+  the Win32 path with the system D3D8 renderer.
+  Paired-31 checked Developer Tools, native camera modes and owner cleanup.
+  Paired-38 through -40 checked both landings with settled cars.
+  Paired-44 checked the graphics bridge, owner arbitration and hardware fog.
+  Paired-45 through -47 checked UI capture, deforming motion vectors and
+  centred overlays with FSR Quality, DLSS Quality, DLAA and hot reload.
+  Check software fog, hardware Frame Generation and Neural Rendering.
+  Paired-48 checked independent CPU-skinned SNGM geometry on two people.
+  Paired-49 checked stock menus, custom pages and mod settings.
+  Paired-51 and -53 checked the profile, reset confirmation, statistics
+  and the Telemetry example. Paired-54 and -55 checked SDK item ownership,
+  persistent IDs and a populated story garage. Paired-57 and -58 verified
+  the animation catalog, native playback, impact and get-up ownership.
+  Paired-61 checked traffic exclusion and real box clearance. Both retail
+  builds also passed three physical get-up obstacle repetitions.
+  Paired-62 and both retail games passed the secondary-view, stereo,
+  scoped visibility, sound and backdrop checks. Check facial SMMR and
+  GPU palette data. Paired-64 and both retail games passed submitted
+  draw observation, capture, hide/restore and buffer consistency checks.
+  Shaders and shadows passed the four live builds. Bring draw
+  collection to the ports. FSR passed concurrent view load and
+  recovery after a delayed sidecar startup.
+  Keep the mission load comparison in tests/game/mission_load.py. Hf1
+  now resolves fallback collision names in a bounded batch. All four
+  builds index block names and longer script register lists. The x64-only
+  follow-up indexes changing scene names, resources and missing texture
+  paths, lets GameInit finish vehicle settling and reads cached archive
+  blocks on workers. All five Free Ride variants use the same path.
+  Shared 64 KiB page plans passed three saved states and those five
+  direct entries. Synthetic tests cover replacement, corrupt bodies
+  and indices, and a missing donor. Hf1 checks the two logical archive
+  cursors and native texture choices. Six saved states passed the
+  synchronous return test, including a moving start. Hf1 retains large
+  archive reads across same-scene restores and scopes scripted change
+  reads separately. Measure through update four as well as the first
+  tick. Compare first capture, repeats and same-scene restore separately. Keep the
+  scene and device on their owner thread. Investigate remaining setup
+  and sound costs without postponing simulation or playback.
+  The [Hf1 RAM library](MAFIA_RE_X64.md#hf1-archive-resources-in-ram)
+  prepares complete immutable archive files at startup. Compare immediate
+  and ready-library loads with the previous page reader. The
+  [prepared resources](MAFIA_RE_X64.md#prepared-hf1-resources) now
+  include detached models, opaque images, the indicator map, PCM,
+  Vorbis streams and per-entry placement vectors. The earlier
+  `--compare-ready` and `hf1_scenes.py --music` runs have a different
+  scope. Keep repeated selection, loose-file precedence, buffer
+  refill and playback shutdown checks separate from entry timings.
+  Use the [Hf1 entry test](MAFIA_RE_X64.md#hf1-first-frame-and-player-control)
+  with a fresh process per selection. The [December 22 comparison](JOURNAL.md#december-22-hf1-final-entry-comparison)
+  covered both prepared paths in alternating order over 103 saves and
+  immediate selection over the same list. All 103 showed the first
+  world update. Of 95 observed controlled frames, 38 arrived within
+  five intervals at 60 Hz after preparation. All 55 saves with
+  streamed city blocks remain above this bound.
+  Preserve the measured start at the actual selection and record the
+  first frame, unlocked dispatch, controlled frame, subsequent gaps,
+  lighting and block completion, and process exit code. Keep the
+  prepared control for paired comparisons. Prioritize visible parts
+  of streamed blocks. Reduce the impact of deferred work on subsequent
+  frames, especially when scripts apply a change on the second tick.
+  Keep the actor and collision state local to the
+  mission and always respect script locks. Separate further timing
+  work on vehicle and pedestrian initialization from the remaining
+  OpenBin and collision costs. The owner handles mission-to-mission play.
+  Exercise Win32 device loss explicitly after the wait fix. Check text,
+  geometry placement and HUD updates in gameplay.
+  File overrides, timed internal input, key and action capture have two-width
+  stand-in coverage. Both menus opened Load Game with the emulated mouse.
+  Hf1 now confines the Windows pointer to the focused game client.
+  Keep the interactive focus and release test in tests/game/hf1_cursor.py
+  separate from unattended background runs.
+  Keep the [Garage and Harbour tests](MAFIA_RE_X64.md#garage-single-waypoint-crash)
+  and [chase regression](MAFIA_RE_X64.md#saved-chase-routes) on Hf1 as
+  loading changes. Check the duration from the load request through the
+  first submitted gameplay frame, progress paints and earlier submissions.
+  Keep the 103-entry sweep, obstructed walk and in-process session
+  checks in [Hf1 transitions](MAFIA_RE_X64.md#hf1-transitions-to-the-first-presented-scene).
+  Check [desktop startup](MAFIA_RE_X64.md#hf1-desktop-startup) with
+  `hf1_startup.py --runs 5` after changing the x64 factory or launcher.
+  Separate time to engine attachment from time to the working menu.
+  Measure a fresh Windows boot separately when available.
+  Include `hf1_scenes.py --transitions` when changing presentation.
+  Keep menu-only submission independent of world ticks. Time the first
+  submission without a transition delay, during warm-up and after it.
+  Keep the per-close sound balance and two steamship releases in
+  the repeated city transfer test.
+  Keep the Hf1 texture handover bounded by file, device and texture
+  lifetime. Run the six-city `--session --check-maps` regression when
+  changing the transfer or asset watches. Measure fresh entry, scene
+  replacement and same-scene restore separately.
+  Check episode changes, geometry on the first presented frame and
+  directory overrides before accepting further speedups.
+  Check x64 dump reporting separately. The inspection summary truncated
+  addresses and omitted the AMD64 registers for PID 3180.
+  Check scaled viewports and add mod-owned menus.
+  The sidecar, outer-scene render callbacks, reset lifecycle and projection
+  also have offline coverage. The world_marker C++ example uses actor
+  motion, transforms and projection. Test the traffic and actor lists
+  against real missions. Skeleton and frame access now include pose batches
+  and puppet. Camera arbitration and orbit_cam have offline coverage.
+  Continue with game menus, traffic movement takeover,
+  city streaming around an overridden eye and gameplay services. Keep retail
+  addresses isolated. Use `sdk.capabilities` to identify missing SDK services.
+
 - *(Done 2026-10-17, block 9c: restore points; see "Done".)* **State snapshots for experiments** (a car's state is
   there: `car.save` / `car.restore`): the game's own save and load used as a restore point, to repeat an experiment
   from the same moment.
@@ -2788,6 +3009,93 @@ merged, sorted by importance):
   `fn load(host) -> Result<(), E>`.
 
 ## Known gaps
+
+- **Mafia 2027 x64 packages, 2026-12-22.** The [three variants](MAFIA_RE_X64.md#mafia-2027-archive-comparison)
+  are outside the verified Hf1 profile. The standard game shares the
+  executable code but changes DLL names and save paths. Mods and
+  Deluxe7 also change the game, engine and archive code.
+  [Offline discovery](MAFIA_RE_X64.md#automatic-recognition-experiment)
+  found all three module roles and five mission candidates in each
+  variant. Runtime compatibility remains unverified.
+
+- **Win32 mod compatibility, 2026-12-22.** A PE32 mod on Hf1 sees the
+  actual game ID. Ragdoll 0.1.74 rejects that string during its load,
+  even with the legacy manifest accepted. Keep diagnostics visible.
+  The [24 process-local calls](COMPAT32.md#coverage) still require native
+  code. The physical wheel test needs an actual bound controller.
+  One Mafia-RE x86 session ended with zero ticks and no dump. Investigate
+  if this recurs. Its repeat and the paired suite reached gameplay.
+
+- **Retail validation, 2026-12-22.** Keep separate test configurations
+  for the published Ragdoll hotkeys, development builds, legacy water
+  controls and the current world-ray path. The historical foam slider,
+  planar reflection, painted sky and flat-water brightness assertions
+  do not all match the installed water mod. Both labs passed 32 world-ray
+  checks. The 5 km depth fit exceeded the requested texel size in one
+  view on each build at the 16384 texture limit. At 1 km the depth cases
+  passed. The three-second MCP screenshot timeout can expire during
+  shadow surveys and changes of renderer settings. See the December 22
+  [retail rerun](JOURNAL.md#2026-12-22--retail-validation-rerun).
+
+- **Hf1 x64 confirmed crash, 2026-12-22.** In profile 4 save 275
+  (mise11-vila), a [scripted passenger exit](../knowledge/notes/game.md#hf1-villa-passenger-exit)
+  leaves vehicle action 6 pending with no car. A standing jump can then
+  crash at Game.exe+197e8f, even with FPS unlock and fast loading off.
+  Clearing the action by resetting controls was diagnostic only.
+
+- **Hf1 x64 measured differences, 2026-12-22.** At 16 vs 0.5 ms on
+  engine `1e36c18c8520`, stairs showed transient peaks of 48 mm for
+  the actor and 91 mm for the camera relative to the actor. On-foot
+  aiming peaked at 18.82 mm for the actor and 0.053 mrad for aim.
+  Follow camera mode 7 peaked at 2.68 mm relative to its target.
+  On `42e6e93dd720`, six vehicle stops spanned 60.9 mm. The peak
+  path difference over the first 3.08 s was 8.73 mm comparing 16 ms
+  with hitch phase 4. Repeat on the same scenes and separate transient
+  differences from lasting changes in gameplay.
+
+- **Hf1 x64 FPS coverage still open, 2026-12-22.** These cases need
+  evidence before claiming parity. Compare the 16 ms reference with
+  144, 240, 500, 1000 and 2000 simulated updates per second, variable
+  intervals and stalls. A 500 us test step measures simulation behavior.
+  Actual display throughput needs a separate measurement.
+  - Check short projectile segments, range, simultaneous shots, shotguns,
+    moving targets, cover, glass penetration, grenades and explosions.
+    Check contacts and actor state directly while `BULLET_HIT` is unavailable.
+  - Compare collisions, damage, sub-millisecond impact effects, jumps,
+    rollovers, wheel loss and automatic reversing across cars and surfaces.
+    Include repeated contacts and bouncing props.
+  - Exercise camera modes 10 and 11 in missions, AI decisions and random
+    draws, pursuit, traffic, combat, race logic, timed scripts, cutscenes,
+    time scaling, pause, transitions, HUD, sound, weather and long-run drift.
+    The 103-save loading checks cover entry into play only.
+    See [frame pacing](FRAME_PACING.md) for the existing tests.
+
+- **Hf1 lamp with dog data, 2026-12-22.** The [tunelx7 record](../knowledge/notes/hf1_scene_findings.md#the-lamp-with-a-dog-actor)
+  in mise09-mesto uses C_dog on a model lacking joint f. Its explosion
+  handling can read through a null joint at Game.exe+3e213. Confirm
+  the live binding in slot 190 or 205 without an explosion first.
+  The failure path was identified by inspection, with no observed crash.
+
+- **Offline test copies, 2026-12-21.** The multiple-instance and Unicode
+  folder fixtures copy accumulated `mml/live64` payloads. This machine
+  had 10.1 GiB in that directory. Avoid running load benchmarks while
+  the copies are active. Exclude stale runtime copies from future test
+  staging while retaining the sidecar source payload and fresh starts.
+
+- **Daylight sky before DLSS (2026-12-17).** Renegade's returned trace
+  shows white sky at the prepared input and zero NR delta on masked sky.
+  The local player copy without volumetric_fog retained blue sky with
+  and without MML, including separate checks of 5 km draw distance,
+  batching and SR Balanced. The December 17 Sky Diagnostic identified
+  deliberate FP16 atmosphere clipping in both labs and the player copy.
+  Returned 17:45 audit finds the white area at world, zero new whites
+  from the atmosphere across 41 captures and no masked NR change. His
+  returned scene (7bf7d923) adds ambient light25 to the same Backdrop
+  sector as backdrop. Zeroing light25 alone restored the sky. Verified
+  both directions in the player copy with stock mission companions, the
+  returned flares and SR Balanced, plus both labs. Pending player check
+  with his own companion files and NR. Keep this data fix scoped to his
+  exact scene. Do not mix it with the older copy's loose rmorf.bin.
 
 - **Ragdoll test coverage (2026-12-15).** The native drop test now waits for
   the target to settle and requires a new contact after release. For a moving
@@ -4596,9 +4904,8 @@ merged, sorted by importance):
   set). One page a mod at a time; a page closed by Esc lives until the game deletes it, so a `menu_open` in the
   same frame as the close is refused. An item copies its neighbour's text id: a language change re-reading texts
   by id was not looked at.
-- **`world.remove` leaves a person's model frame alive** (2026-10-21, both labs): after a spawned person is removed
-  his model keeps one reference (frame.watch saw no release in 5 s; a prop's prop.remove frees its frame at once).
-  Who holds it (the scene, the actor's destructor, the duplicate's source) was not looked for.
+- **Spawned model ownership** (resolved December 21). Explicit removal releases the scene reference returned
+  by GameDone. Both retail builds and both native ports now verify destruction of the final model frame.
 - **1.0's bullets, getting up and trams** (`game_build.h`'s mafia-ragdoll fields): filled for 1.0 on 2026-10-16
   (the twins of 1.2's functions, checked by check_builds.py), not yet run in a 1.0 game by the loader (item 32 runs
   them); mafia-ragdoll's own copy of the table still has zeros there.

@@ -1,5 +1,259 @@
 # Current project status
 
+The [x64 source guide](HF1_QUICKSTART.md) covers the exact Windows Hf1
+download and installed image hashes, local builds, staging and first launch.
+The native examples are [LoadRemover](../mods/examples/load_remover/README.md)
+and [FPS Unlock](../mods/examples/fps_unlock/x64.md). Both use the shared
+SDK. The current [retail release](https://github.com/PashOK7/MafiaModLoader/releases/tag/v0.1)
+is unchanged.
+
+On December 22 [automatic Win32 mod loading on x64](COMPAT32.md)
+passed the first installed Hf1 C, C++ and Rust checks. The native
+Hf1 and Win32 SDK sets are reported separately by `sdk.capabilities`.
+The engine hosts now share file enumeration, LS3D skin reading,
+frame statistics, scene weather, particles, car exhaust, physical props,
+dropped weapons, road seats, car entry, transport shots, dog AI and
+damage, additional wheel support, body collision ownership, projectile
+providers, capsule hits and one owned CPU job per mod.
+Both native hosts and Win32 DLLs on Hf1 passed the
+effects, basic body provider, grip callback, weapon throw, restore,
+pickup, physical seat transfer, animated entry, taxi shot, dog lifecycle
+and stationary vehicle usability checks. They also passed the
+dead-body grid, static and moving bullet events, provider exclusions,
+single-use impacts and mod-defined capsule checks.
+Hf1 has native AMD64 mid-function hooks and sniper optics, including
+the retail Sniper Lens DLL through the compatibility worker. Both clients
+passed controller state, mute ownership and native city residency checks.
+The lab lacks wheel bindings for a physical feedback test.
+Both clients also passed texture prefetch and audit. The x64 host prepared
+native geometry outside the camera and reported unstreamed regions.
+Both clients applied custom skin weights, matched the engine pose and
+returned from GPU skinning to native CPU rendering on reload.
+The shared [pose readiness check](../knowledge/notes/skinning.md#gpu-pose-readiness-on-both-hosts)
+keeps the CPU copy and lighting paths available when the vertex read
+fails. A repeat on Hf1 and both retail versions matched 778 vertices
+within 2.4e-7 m.
+Both clients also took over a native physics actor, returned it to
+Mafia, constrained player movement and received real ejected cases,
+a magazine and impact sounds. The Hf1 host supplies all 329 public
+SDK entries and all 43 event types. The Win32 worker supplies 305
+entries. The [coverage table](COMPAT32.md#coverage) identifies the 24
+process-local calls. Coverage alone cannot guarantee a mod's behavior.
+The original Ragdoll 0.1.74 DLL refuses the Hf1 game ID. The loader
+reports the DLL's own explanation and removes the failed generation.
+The paired [vertex-buffer diagnostic](../knowledge/notes/vb_selftest.md)
+now verifies offscreen draws, an explicit GPU completion event and
+readback. Both engine labs passed seven tests each. Both retail games
+passed the same GPU check. The 578 offline checks, 80 MCP checks and
+20 staging tests passed. All 36 paired cases passed across two runs
+after one missed shot, and 17 Hf1 scenarios passed with Win32 DLLs.
+The full retail run had failures. Retests with matching mods and settings
+covered the physics, cursor and shadow cases. Legacy water assertions
+and the 5 km shadow density limit remain [open](ROADMAP.md#known-gaps).
+See [the journal](JOURNAL.md) for measurements.
+
+The December 22 local builds correct static sphere and pole geometry in
+`world.shapes` and the shared SDK query. Both retail games and both
+engine labs returned the two slot 490 metal spheres at their true levels
+with a 0.136 m radius. The two ports also agreed on all 1,142 shapes in
+the paired city scene. Shot handling is unchanged. The [armory
+tests](../knowledge/notes/hf1_scene_findings.md) show how the separate
+moving and static volumes affect the shots. The retail host also loaded
+in Mafia10Fixes under the current user's privileges.
+
+The [Mafia-RE integration](MAFIA_RE_X64.md) has two experimental live labs
+as of December 21. Retail 1.0 and 1.2 remain the supported games. The separate
+Win32 callback build and the Hf1 x64 adapter have stand-in coverage for
+mod load and reload, presentation, missions, scene access, HUD drawing,
+file replacements, hotkeys, action and key capture, timed input, sidecar
+communication, scene events, projection, device state, resets, actor motion
+and proximity queries. Both fixtures run world_marker, puppet and orbit_cam.
+Inventory editing and the retail state transition events have two-width tests.
+They exercise held poses, frame operations, device recovery, a camera selected
+by priority, and restoration of the original camera after a lens failure.
+Use `MML_HAS` or Rust's `host_has!` to check individual SDK functions.
+Both native hosts reached 00menu, reloaded native C and Rust DLLs and
+loaded eight example mods including the separate 64-bit sidecar. The Hf1
+viewport now renders the menu and the city. Both labs reached freeitaly,
+exited the taxi and fired the Thompson. Three corrected Hf1 path writes
+survived repeated police pursuit, death, arrest and Retry. Both native
+labs round-tripped $317 and a mod value through a restore point without
+changing slot 570. Hf1 also passed F6/F9. Both games reached Retry after
+the Win32 device wait change and started a named save in the background.
+Converting Hf1's two pointer-bearing AI records on read reduced Old Prison
+loading from over 44 seconds to 1.51 seconds on the same x64 lab.
+Both native labs opened Load Game by clicking a real control through MCP.
+Hf1 also loaded the retail Railway Crossing save after recognizing the
+inventory record width. Its own native Free Ride restore used the 24-byte
+item layout without conversion. This checks one direction of save import.
+The paired Free Ride test confirmed matching Tommy and taxi model
+metadata, matching sun and ambient lighting, Dusk restoration and
+native timer and zone events in both builds. Paired-06 compared 1,313
+visible taxi triangles in Hoboken, found 2,174 nearby scenery triangles
+in each port and checked final frame release on exit. Paired-07 checked
+the native collision probes, 1,141 identical static shapes, 47 materials,
+water, a round trip through the car filter and Probe reload. Paired-10 added
+prop ownership, attachment and animation, 2D and 3D sound, archived music
+and cooperative decoder shutdown on both builds. Paired-12 compared
+car physics, four wheel contacts and Engine Note. Paired-13 tested
+player locking, a resting taxi, Hover and handover to the native step.
+Paired-14 exercised native pictures, text, markers, HUD suppression
+and compass restoration. Paired-15 checked wheel forces, slip, contacts
+and crash filtering. Paired-16 checked the mission interpreter, error
+reporting, script callbacks and debug_text. Paired-18 checked spawn,
+removal, frame lifetimes and seat protection. Paired-20 checked both
+city variants' road and web queries. Paired-21 passed 27 order checks
+in each port. Paired-22 exercised native Action choices. Both ports
+support native camera control and Developer Tools. The earlier private
+DXVK checkpoint reported 250/322 calls on Hf1, 251 on Win32 and
+38/43 events. See the [current Hf1 counts](COMPAT32.md#coverage).
+Shader overrides, normals, shadow maps and the sun shafts example
+passed both ports and both retail labs.
+Mission load acceleration is active by default. Both retail games and
+the two engine ports matched the native block and script lookup results
+on the railway checkpoint. Hf1 alone also indexes collision fallback
+queries and merges intermediate loading-screen draws. See the
+[load protocol and timings](MAFIA_RE_X64.md#mission-loading-december-21).
+The [next x64 pass](MAFIA_RE_X64.md#hf1-load-path-on-x64) also accelerates
+resource lookup, register restore and initial vehicle placement. The
+Hf1 lab has a load-local scene index, negative texture probes and
+parallel reads of cached game data. Pinned Hf1 archive reads use
+read-only mappings on misses. Direct Free Ride entry now runs through
+these readers as well. The shared archive cache passed 2,193,561 read
+comparisons across slots 375, 155 and 465 and five Free Ride variants
+in fresh processes. The x64-only snap29 pass added a synchronous check
+at save restoration and matched slots 497, 375, 155, 465, 590 and 530.
+Hf1 also indexes scripted change files after the first tick. Two
+alternating pairs in load-arrival33.log measured 4.536 to 0.893 s at
+the crossing and 2.657 to 0.516 s in daytime city Free Ride through
+update four. See the x64 section for the timing boundary and differences
+in parked vehicle settling.
+Windowed Hf1 now confines the desktop pointer to the focused LS3D client
+and hides the system cursor. The menu and Railway Crossing passed two
+consecutive runs covering activation, modal loops, minimize and restore.
+Background launch and exit also passed the
+[cursor check](MAFIA_RE_X64.md#windowed-hf1-mouse-ownership).
+Hf1 now handles [direct AI waypoints](MAFIA_RE_X64.md#garage-single-waypoint-crash)
+and [duplicate player records](MAFIA_RE_X64.md#harbour-combat-during-restore).
+On 5e08534cccae, slots 290, 385 and the [chase in 200](MAFIA_RE_X64.md#saved-chase-routes)
+each ran for at least 420 ticks with native and fast readers. Paulie
+reached the target around a blocker in both Garage trials. Both Harbour
+runs restored 30 player references with no lost aims.
+
+Use [the desktop launcher](MAFIA_RE_X64.md#hf1-desktop-startup)
+beside `A1.dta` for interactive x64 testing. The original executable
+in the subdirectory stays pinned. With the CPU diagnostic
+overlapping graphics initialization, ten fresh processes reached the
+profile 4 menu in 1.38 s median, range 1.33 to 2.28 s, OS cache intact.
+The [Hf1 RAM library](MAFIA_RE_X64.md#hf1-archive-resources-in-ram)
+prepares 36,308 nonempty archive entries (2.55 GiB) in the background.
+Build 87b46f3f49ad removes the transition fades and their minimum wait.
+The normal fast launch logs the first submitted frame even for menus
+without a gameplay tick. The game still parses files and creates the scene.
+The [six-slot comparison](JOURNAL.md#december-21-raw-submission-timing)
+reduced the median for each slot by 10 to 21 percent versus the page
+reader. This measures mission entry after preparation, not time from
+desktop startup. Slot 375 took 677 ms versus 768 ms.
+
+The Hf1 x64 engine A6FDB200CD1C introduced the
+[shared loading service](MODDING.md#mission-loading-and-prepared-resources).
+It keeps the existing acceleration with no policy client. Reloadable mods
+can inspect resources and timings, request resident data, prioritize models
+and change individual parts of the loading policy. The original FPS unlock
+implementation remains scoped to retail 1.0 and 1.2. The x64 lab now runs
+a separate client using [the shared frame clock](FRAME_PACING.md).
+The default client requests uncapped play and menus. F11 toggles ownership
+and Shift+F11 toggles the counter. One game iteration uses its own elapsed
+interval. Tests at 500 us execute 2000 native updates per simulated second.
+Display throughput is measured separately. Gameplay qualification continues
+with uneven intervals, contact, vehicle, script and camera tests. See
+[the SDK contract](MODDING.md#frame-pacing-and-elapsed-time).
+
+Hf1 has a reproducible [villa exit crash](JOURNAL.md#december-22-villa-exit-and-standing-jump-crash).
+In profile 4 save 275 the scripted exit leaves a seat change pending.
+A standing jump can complete that action while the car pointer is null.
+The crash also occurs with the FPS client unloaded and load acceleration off.
+
+The [paired SDK comparison](JOURNAL.md#december-22-shared-loading-sdk)
+covered ten prepared saves and 58 fresh processes. Taking a median
+per slot first, the median time from menu selection to first submission
+changed from 89.25 to 91 ms. Input dispatch on nine playable starts
+changed from 73 to 72 ms. Check the villa and harbour again in future
+work. Their first-frame medians rose by 3 and 4 ms respectively. The
+earlier 103-save comparison below used a different control.
+
+The previous x64 engine F773A1F06A56 submitted the first completed world
+update while city blocks and eligible lightmaps continued loading.
+The [entry sweeps](MAFIA_RE_X64.md#profile-4-entry-measurements)
+covered all 103 visible saves in 60 scenes with a fresh process for
+every menu selection. The prepared runs compared both paths for each
+save, alternating which ran first. Median time from selection to first
+submission fell from 237 to 116 ms, p95 from 385 to 187 ms.
+The new path submitted earlier on all 103 saves.
+
+For the 88 saves with control on the first update the median time to
+input dispatch fell from 202.5 to 109 ms. The corresponding submission
+fell from 238 to 116.5 ms. Seven saves released control after the
+first submission. In all 95 cases both dispatch and the controlled
+frame improved. Three other saves stayed locked during observation
+and five had no player on return from restore. The engine preserves
+script locks.
+Selecting as soon as the menu and bridge were ready gave a median
+first submission of 234 ms. Background preparation takes about
+8 seconds on this machine. The game accepts selections throughout.
+
+With preparation, 45 first submissions and 38 controlled frames fit
+within five display intervals at 60 Hz. All 55 saves with streamed
+city blocks took longer. The median for a first frame in that
+group fell from 304 to 150 ms. Remaining block activations took
+a further 215 ms by median. Expect missing objects and lightmaps.
+Across the next eleven intervals the longest gap reached 46 ms after
+preparation and 80 ms on immediate selection.
+The [test receipts](JOURNAL.md#december-22-hf1-final-entry-comparison) cover
+selection from the main menu. The owner tests chapter changes in play.
+
+The earlier [prepared Hf1 resources](MAFIA_RE_X64.md#prepared-hf1-resources)
+comparison used x64 engine D3B3A0D8AEB7. The desktop launcher and
+original inner executable are unchanged. Five paired sessions per tier with nine saves
+each compared the same RAM library with and without native preparation.
+Across the 30 city restores per tier the median went from 635 to
+491 ms. The prepared tier was faster in 28 of 30 city pairs. From the
+menu into slot 375 the median went from 643 to 512 ms. Background work
+took 7.65 s median with native preparation and 6.91 s for the RAM control.
+This time is outside the mission timer. The menu and immediate loads
+remain available during preparation. See the [run order and limitations](JOURNAL.md#december-21-city-models-and-sound-at-first-submission).
+
+Before the RAM library, profile 4's 103 visible saves reached all 60 scenes with a warm cache.
+Slots 570 and 580 have no title and do not appear in the menu.
+[Time to the first submitted frame](MAFIA_RE_X64.md#hf1-transitions-to-the-first-presented-scene)
+had a median of 436 ms and a 95th percentile of 691 ms across the sweep.
+No progress frames or earlier submissions were observed. A separate
+20-load session checked repeated saves, changes to Maps and release
+of all 31,520 deferred sound copies. Coverage includes entry and early
+simulation. Mission completion remains untested.
+Paired-64 and both retail games passed submitted geometry, pixel
+restoration and live buffer checks.
+Paired-62 and both retail labs passed secondary view checks, including
+stereo targets taller than the game window. Hardware VR remains untested.
+Paired-57 and -58 checked native animations, vehicle contact and get-up.
+Paired-61 and retail 1.2/1.0 verified individual traffic-body exclusions,
+ground ray and sphere queries and the corrected get-up obstacle fixture.
+Paired-54 and -55 checked custom items and the slot 375 garage.
+Paired-51 and -53 checked the profile, statistics and Telemetry.
+Paired-49 checked mod settings, native controls, navigation and cleanup.
+Paired-47 verified real FSR 3.1.6, DLSS SR, DLAA, swapping providers,
+the final projection and cleanup. The optional local Upscaler stage
+is separate from the MML packages.
+Paired-44 exercised a visible depth effect and atmospheric fog including
+hot reload, priority and release. Paired-24 verified pedestrian
+hits and Paired-26 covered Bounce, scaling and rail transport. Both
+also passed on retail, which passed 39 checks each with host a111250b.
+Use sdk.capabilities for the available functions and events before
+selecting a mod.
+Both retail labs passed 39 live checks with host 336c8285 after the
+shared actor lifetime and order changes, including camera follow.
+They passed seven native Action checks with host 2dc341e6.
+
 Mafia10Fixes has loader `2073E4B9…` and ragdoll 0.1.73 `1DE28553…`.
 The December 15 vehicle telemetry and stock feedback update passed the
 combined SDK and telemetry suite on both retail builds, 34 checks each.
@@ -200,6 +454,16 @@ flagged the C runtime deallocator in the November 15 incident note. The current
 checker recognises that Windows UCRT name.
 
 ## Publication and artifacts
+
+- **Hf1 x64 source on main, December 22.** The [source build and installation
+  guide](HF1_QUICKSTART.md) targets Toiko Windows Ultra Hotfix 1. It includes
+  a pinned profile and instructions for independent loading and FPS clients.
+  The [v0.1 retail release](https://github.com/PashOK7/MafiaModLoader/releases/tag/v0.1)
+  remains for the retail ASI and its sidecar. Build the native x64 host
+  (`MmlEngine.dll`), launcher and matching DXVK pair from source.
+  Any future binary distribution needs a separate review of dependency
+  redistribution, clean installs, upgrades and removal. See [targeting
+  rules](MODDING.md#targeting-the-engine-ports) and [known gaps](ROADMAP.md#known-gaps).
 
 - Ragdoll 0.1.74 uses the December 5-derived contact solver with independent
   skin queries. Use host SHA-256 prefix `35703A31` with mod `FC57D31A` for the

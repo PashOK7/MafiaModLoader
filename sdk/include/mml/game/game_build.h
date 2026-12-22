@@ -228,7 +228,8 @@ struct ExeBuild {
     // thiscall(game, actor), ret 4: GameInit called, the actor ticked from then on). gameRemoveTemp
     // (RemoveTemporaryActor, ret 4) takes it out again (what ACTOR_DELETE calls; deleted in the game's next tick).
     // A car is then settled on its wheels: vehicleCalm (C_Vehicle::CalmVehicle, thiscall(vehicle, int), ret 4) with
-    // 100, after its particles byte (C_car + carParticles) is set, as the cheat car does.
+    // 100, after setting the temporary flag (historical field name carParticles). GameDone then releases
+    // the vehicle model and clears the actor frame. The creator must drop its initial reference after Init.
     uintptr_t modelCache, modelOpen, missionCreateActor, gameAddTemp, gameRemoveTemp, vehicleCalm;
     int drvCreateFrame, carParticles;
     // The game's tables (host/world.cpp; 0: not known). carDb: G_CarDatabase, {u32 count, records*}, carDbStride
@@ -361,8 +362,8 @@ struct ExeBuild {
     // hudHelpAdd, G_IndicatorsClass::MissionHelpAdd(text id) ret 4 -> ms it shows: a line of the game's help (the
     // mission's hints above the crosshair, wrapped; 2500 ms + 40 a character); hudConsoleAdd, ConsoleAddText(const char *,
     // argb) ret 8: a line of the console (bottom left); hudCompassSet, CompassSetDestination(frame) ret 4: the compass'
-    // target (a frame; null: none); hudRadarAdd, RadarAddObject(frame, argb) ret 8 and hudRadarRemove,
-    // RadarRemoveObject(frame) ret 4: a mark on the radar (the map's corner).
+    // target (a frame; null: none); hudRadarAdd, RadarAddObject(tDynamicCollObject*, argb) ret 8 and hudRadarRemove,
+    // RadarRemoveObject(tDynamicCollObject*) ret 4: a mark on the radar (the map's corner).
     uintptr_t hudHelpAdd, hudConsoleAdd, hudCompassSet, hudRadarAdd, hudRadarRemove;
     // The using objects (host/interact.cpp): what the player's Action finds on foot (doors, cars' seats, switches,
     // bodies, weapons on the ground). A registry at C_game + 0x29EC (both builds) of S_using_object* (0x38 bytes:
@@ -513,7 +514,7 @@ struct ExeBuild {
     // The city's streaming (host/render.cpp, render.set's whole_city; ROADMAP item 31a). cityCache: the game's
     // C_cache_base_block (cache.bin's blocks of buildings: its vector of blocks at +4..+8, 0x74 bytes a block, the
     // block's `active` byte at +4; +0x24 nonzero once the mission has a city cache). cacheTick: CacheTick,
-    // thiscall(cache, int dt_ms) -> char ret 4, from the game's loop: every 100 ms (or after a jump of the camera) the
+    // thiscall(cache, unsigned dt_ms) -> void ret 4, from the game's loop: every 100 ms (or after a jump of the camera) the
     // blocks within 200 m of the camera's frame (550 with the CUMDAL cheat) made active, the others put away.
     // cacheActivate: C_cache_base_block::ActivateBlock, thiscall(cache, int block) ret 4 (a pooled instance of the
     // block's model put into its sector, each object visual given a 700 ms fade-in from alpha 0 by the game's time).
@@ -582,7 +583,7 @@ struct Ls3dBuild {
     // The shared index buffers (diagnostics, `ib_watch`; 0: not known for this build). ibAlloc: thiscall(manager,
     // usage, count, handle*) -> bool, a slice of a shared buffer for the owner's 3-word handle {chunk, IB, offset};
     // the chunk keeps the handle's address. ibFree: stdcall(handle*), the slice back. ibManager: the manager (its
-    // tree of chunks: header node at +0x14, nil node ibNil); drvClose: I3D_driver::Close, stdcall(driver), which
+    // tree of chunks: header node at +0x14, nil node ibNil); drvClose: IGraph::Close, stdcall(graph), which
     // zeroes the handle of every slice still held.
     uintptr_t ibAlloc, ibFree, ibManager, ibNil, drvClose;
     // 1.2's three owner-slot stores in C_IBuffer destruction, and IGraph::Close's return from FreeAllIBuffers.
@@ -1158,10 +1159,10 @@ inline const ExeBuild *g_exe;
 inline const Ls3dBuild *g_ls3d;
 inline const ExeBuild &Exe() { return *g_exe; }
 
-struct HumanCollisionBuild { uintptr_t deactivate, activate; };
+struct HumanCollisionBuild { uintptr_t deactivate, activate, update; };
 inline HumanCollisionBuild HumanCollision() {
-    return g_exe == &kExe10 ? HumanCollisionBuild{0x4963D0,0x496430}
-                            : HumanCollisionBuild{0x575F60,0x575FC0};
+    return g_exe == &kExe10 ? HumanCollisionBuild{0x4963D0,0x496430,0x4964B0}
+                            : HumanCollisionBuild{0x575F60,0x575FC0,0x576040};
 }
 
 struct PublicPhysicsBuild {
@@ -1189,6 +1190,17 @@ inline const WeaponDebrisBuild &WeaponDebris() {
     return g_exe == &kExe10 ? v10 : v12;
 }
 inline const Ls3dBuild &Ls3d() { return *g_ls3d; }
+// I3D_singlemesh::GetVertexPos, stdcall(visual, lod), ret 8. Refreshes
+// the LOD when the joint serial changes and returns a locked POS_NORM stream.
+// LS3DF 1.0 table +0x98C38 -> +0x52610, 1.2 +0x9CC98 -> +0x54E30.
+inline unsigned SingleMeshPositionSlot() { return g_ls3d == &kLs3d10 ? 36 : 37; }
+
+// Cache reader (exe VA) and I3D_scene::FindFrame (LS3DF RVA) vary independently.
+inline uintptr_t CacheReader() { return g_exe == &kExe10 ? 0x5A7910 : 0x4013F0; }
+inline uintptr_t CacheFindReturn() { return CacheReader() + 0x2C8; }
+inline uintptr_t ProgramReader() { return g_exe == &kExe10 ? 0x5BB020 : 0x46D100; }
+inline uintptr_t ProgramFindReturn() { return ProgramReader() + 0x241; }
+inline uintptr_t SceneFindRva() { return g_ls3d == &kLs3d10 ? 0x46D50 : 0x49210; }
 
 // Functions whose first 16 bytes are the same in every build: a build is the one that has all of them at its
 // addresses. None of them is one the mod (or its developer host and core) hooks: a hook's jump over their first

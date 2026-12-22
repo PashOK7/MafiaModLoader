@@ -24,8 +24,12 @@
 #include <mutex>
 #include <wrl/client.h>
 #include "json.hpp"
+#ifdef MML_ENGINE_PORT
+#include "mml/game/mathx.h"
+#else
 #include "mml/game/game_build.h"
 #include "mml/game/game.h"
+#endif
 
 using json = nlohmann::json;
 
@@ -42,9 +46,11 @@ enum { kFmtA8R8G8B8 = 21, kFmtX8R8G8B8 = 22, kFmtR5G6B5 = 23, kFmtX1R5G5B5 = 24,
 template <class F> F Slot(void *obj, int i) { return reinterpret_cast<F>((*reinterpret_cast<void ***>(obj))[i]); }
 ULONG Release(void *o) { return Slot<ULONG(__stdcall *)(void *)>(o, kUnkRelease)(o); }
 
+#ifndef MML_ENGINE_PORT
 using PresentFn = HRESULT(__stdcall *)(void *dev, const RECT *src, const RECT *dst, HWND wnd, const void *dirty);
 PresentFn g_present;
 std::atomic<bool> g_hooked;
+#endif
 std::mutex g_mx;
 int g_nextId = 1, g_wantId = 0;   // the shot asked for (0: none)
 struct Result {
@@ -167,6 +173,18 @@ bool ReadStreamSlot(StreamSlot &slot) {
     return false;
 }
 
+bool QueryDevice9(void *device, IDirect3DDevice9 **out) {
+#ifdef MML_ENGINE_PORT
+    // DXVK's D3D8 wrapper owns the underlying D3D9 device. Its QueryInterface
+    // need not expose it. The adapter supplies the exact pair at device attach.
+    if (!device || device != RenderDevice(8)) return false;
+    *out = static_cast<IDirect3DDevice9 *>(RenderDevice(9));
+    if (*out) (*out)->AddRef();
+    return *out != nullptr;
+#else
+    return SUCCEEDED(static_cast<IUnknown *>(device)->QueryInterface(kIidDevice9, reinterpret_cast<void **>(out))) && *out;
+#endif
+}
 bool StreamPresent(void *device) {
     StreamSlot *vacant = nullptr;
     bool pending = false;
@@ -196,8 +214,7 @@ bool StreamPresent(void *device) {
             return true;
         }
     }
-    if (!g_streamDevice && FAILED(static_cast<IUnknown *>(device)->QueryInterface(
-            kIidDevice9, reinterpret_cast<void **>(g_streamDevice.GetAddressOf())))) return false;
+    if (!g_streamDevice && !QueryDevice9(device, g_streamDevice.GetAddressOf())) return false;
     ComPtr<IDirect3DSurface9> back;
     D3DSURFACE_DESC desc{};
     if (FAILED(g_streamDevice->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, back.GetAddressOf())) ||
@@ -237,7 +254,7 @@ json ShotJson(const Result &r) {
 // Through Direct3D 9 under a wrapper; false: the device is not Direct3D 9 underneath.
 bool Capture9(void *dev8, int id, int *w, int *h, std::string *err) {
     IDirect3DDevice9 *d9 = nullptr;
-    if (FAILED(static_cast<IUnknown *>(dev8)->QueryInterface(kIidDevice9, reinterpret_cast<void **>(&d9))) || !d9) return false;
+    if (!QueryDevice9(dev8, &d9)) return false;
     IDirect3DSurface9 *bb = nullptr, *rt = nullptr, *sys = nullptr;
     D3DSURFACE_DESC d{};
     HRESULT hr = d9->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb);
@@ -377,16 +394,22 @@ DWORD SafeCapture(void *dev, int id, int *w, int *h, std::string *err) {
     __except (EXCEPTION_EXECUTE_HANDLER) { return GetExceptionCode(); }
 }
 
+#ifdef MML_ENGINE_PORT
+DWORD SafePlace(void *actor, V3 *out) {
+    MmlVec3 p{};
+    if (!ActorWorldPosition(actor, &p)) return ERROR_NOT_FOUND;
+    *out = {p.x, p.y, p.z};
+    return 0;
+}
+#else
 void ReadPlace(void *actor, V3 *out) { *out = game::ActorWorldPos(actor); }
 DWORD SafePlace(void *actor, V3 *out) {
     __try { ReadPlace(actor, out); return 0; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return GetExceptionCode(); }
 }
 
-HRESULT __stdcall PresentHook(void *dev, const RECT *src, const RECT *dst, HWND wnd, const void *dirty) {
-    if (!WindowRenderReady()) return D3D_OK; // retry the failed native reset between frames before touching graphics again
-    RenderPresent(dev);   // (mods' drawing over the whole frame first: it is in the shot)
-    GammaPresent(dev);    // (gamma.cpp: the game's brightness in a window, before the shot and the showing)
+#endif
+void CapturePresent(void *dev) {
     int id = 0;
     bool crossing = false;
     V3 place{};
@@ -431,6 +454,13 @@ HRESULT __stdcall PresentHook(void *dev, const RECT *src, const RECT *dst, HWND 
         g_streamError = "Direct3D 9 stream capture failed";
         ReleaseStreamSlots();
     }
+}
+#ifndef MML_ENGINE_PORT
+HRESULT __stdcall PresentHook(void *dev, const RECT *src, const RECT *dst, HWND wnd, const void *dirty) {
+    if (!WindowRenderReady()) return D3D_OK;
+    RenderPresent(dev);
+    GammaPresent(dev);
+    CapturePresent(dev);
     ProfPresentBegin();   // (the frame's record: its end, the time Present blocks)
     if (!dst && !wnd) {   // (a full screen made a borderless window: the picture at its proportions, the bars black)
         dst = FullscreenDest();
@@ -458,8 +488,18 @@ bool EnsureHooked(std::string *err) {
     g_hooked = true;
     return true;
 }
+#else
+bool EnsureHooked(std::string *err) {
+    if (RenderDevice(8)) return true;
+    *err = "no Direct3D device yet";
+    return false;
+}
+#endif
 
 } // namespace
+#ifdef MML_ENGINE_PORT
+void EngineScreenshotPresent(void *dev) { CapturePresent(dev); }
+#endif
 
 void ScreenshotBeforeReset() {
     if (g_streamActive || g_streamDevice) {
@@ -497,6 +537,9 @@ bool ScreenshotMethod(const std::string &method, const std::string &paramsJson, 
             int interval = p.value("interval_ms", 32);
             if (interval < 16 || interval > 1000) { *reply = "interval_ms: 16..1000"; return true; }
             if (!EnsureHooked(&err)) { *reply = err; return true; }
+#ifdef MML_ENGINE_PORT
+            if (!RenderDevice(9)) { *reply = "stream capture requires Direct3D 9"; return true; }
+#endif
             std::lock_guard<std::mutex> guard(g_streamMutex);
             if (g_streamActive || g_streamDevice || g_streamOutstanding || !g_streamReady.empty()) {
                 *reply = "the previous stream must stop and drain first";

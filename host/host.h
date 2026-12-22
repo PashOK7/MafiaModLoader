@@ -113,6 +113,9 @@ bool PatchImport(HMODULE module, const char *dll, const char *fn, void *replacem
 // ---- crash reports and the main thread (crash.cpp)
 void EnsureCrashFilter();      // ours set first (chaining to what was there)
 void CrashFilterStart();       // at start: ours set, SetUnhandledExceptionFilter hooked (another's goes after ours)
+#ifdef MML_ENGINE_PORT
+void EngineCrashStop();
+#endif
 void CrashFrame();             // each frame: ours set again only without the hook; another's set, logged
 bool CrashMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok);   // crash.filter
 // The game's time scaled (game_hooks.cpp, the frame limiter's step: every system's): 0 the world stands still while
@@ -150,7 +153,9 @@ DWORD MainThread();
 // Whether this thread has a TLS vector (the TEB's ThreadLocalStoragePointer, fs:[0x2C]): a thread made with
 // NtCreateThreadEx's SkipThreadAttach (injectors, overlays: one ran in a player's game) has none, and `thread_local`
 // read on it faults at null. Code any thread may run (the crash filter, a tap's thunks) asks before using one.
+#ifndef _WIN64
 inline bool ThreadHasTls() { return __readfsdword(0x2C) != 0; }
+#endif
 
 // ---- hook chains (hooks.cpp): several owners may hook one function; owner null: the host
 bool HookAdd(MmlMod *owner, uintptr_t target, void *detour, void **original, std::string *err);
@@ -663,6 +668,7 @@ int HumanKinematic(MmlMod *mod, void *human, bool enabled);
 int HumanKinematicMove(MmlMod *mod, void *human, const MmlVec3 *world);
 void ControlActorGone(void *actor);
 void ControlKinematicModGone(MmlMod *mod);
+int VehicleWake(void *car);
 int VehicleHook(MmlMod *mod, MmlVehicleFn fn, void *user);
 int VehicleBody(void *car, MmlVehicleBody *read, const MmlVehicleBody *write);
 int VehicleKinds(MmlMod *mod, unsigned kinds);   // which vehicles the hook is told of (MML_VEHICLES_*)
@@ -675,6 +681,7 @@ int CarPullOccupant(void *human, void *car, int seat);
 int CarEntryReserved(void *human, void *car, int seat);
 int CarEntryCancel(void *human, void *car, int seat);
 bool TrafficHasCar(void *car);
+bool TrafficDriverAvailable(void *car);
 uint32_t RoadCarFlags(void *car);
 int RoadSeats(void *car, MmlRoadSeat *out, int capacity);
 void *RoadSeatOf(void *human, int *seat);
@@ -689,6 +696,7 @@ int HumanClearFallSpeed(void *human);
 int PedestrianState(void *element, MmlPedestrianState *state);
 int PedestrianSyncFramePosition(void *element, const MmlVec3 *world);
 int CarDynamics(void *car, MmlCarDynamics *state);
+int CarDriveState(void *car, MmlCarDriveState *state);
 int CarWheelContact(void *car, int wheel, MmlWheelContact *out);
 int WheelGroundMaterial(void *wheel);
 bool EnsureVehicleTelemetry(std::string *error);
@@ -754,6 +762,7 @@ int HudConsole(const std::string &utf8, uint32_t argb, std::string *err);
 int HudMarkerAdd(MmlMod *mod, const MmlHudMarker *m, std::string *err);
 bool HudMarkerSet(MmlMod *mod, int id, const MmlHudMarker *m, std::string *err);
 bool HudMarkerRemove(MmlMod *mod, int id);
+void HudPrepare();                        // update borrowed radar data before the stock indicators draw
 void HudPass();                           // (draw.cpp, each 2D pass) the markers queued where the camera puts them
 int HudGame(MmlMod *mod, int show, std::string *err);
 bool HudGameHidden();                     // (draw.cpp's hook of DrawAll) the game's HUD not to be drawn now   // the game's HUD hidden (0), shown (1), asked (-1): 1 shown, 0 hidden, -1 not known
@@ -1223,6 +1232,34 @@ void ScreenshotBeforeReset();
 bool ScreenshotMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok);
 
 // ---- bridge (bridge.cpp)
+#ifdef MML_ENGINE_PORT
+// Explicit engine callbacks in place of the retail game's hooks. See ports/engine.cpp.
+bool EngineSupportsEvent(MmlEventType type);
+bool EngineCanLoad(const std::string &dir, const std::string &id, const std::string &type,
+                   const std::string &entry, const std::string &entry64, bool gfx, std::string *err);
+std::string EngineState(uint32_t bytes, const char *last);
+bool EngineWorldReady();
+bool EngineZonesReady();
+bool EngineModelFilesReady();
+bool EngineLightsReady();
+bool EngineSavesReady();
+bool EngineSaveEvent(int operation, int profile, int slot, const char *alternate);
+bool EngineDrawReady();
+bool EngineInputReady();
+void EngineInputInstall(MmlHost &api);
+bool EngineFilesReady();
+void EngineFilesStop();
+void **FindImportSlot(HMODULE module, const char *dll, const char *fn);
+void EngineDrawPass();
+void EngineWorldInstall(MmlHost &api);
+void EngineRenderInstall(MmlHost &api);
+void EngineCameraInstall(MmlHost &api);
+void EngineCameraRemove(MmlMod *mod);
+std::string EngineRenderState();
+bool EngineWorldMethod(const std::string &method, const std::string &params, std::string *reply, bool *ok);
+void EngineConfigStop();
+void EngineBridgeStop();
+#endif
 void BridgeStart();
 void BridgeFrame();                       // run the commands waiting for the game thread
 uint64_t Frames();

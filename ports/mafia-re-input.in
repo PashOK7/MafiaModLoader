@@ -1,0 +1,33 @@
+// Added to the private game loop compilation unit, using the game's own controls.
+#include "mml/engine_input.h"
+namespace {
+int __cdecl mmlKeys(unsigned char *raw)
+{
+    if (!igraph) return 0;
+    for (int i = 1; i < 256; ++i)
+        raw[i] = igraph->TestKey((uchar)i) ? 128 : 0;
+    return 1;
+}
+int __cdecl mmlValues(float **held, float **pressed)
+{
+    int n = controls.GetValues(*held, 0);
+    return n > 0 && controls.GetValues(*pressed, CONTROLS_PRESSED) == n ? n : 0;
+}
+int __cdecl mmlBinding(int slot, unsigned short *device, unsigned short *code)
+{
+    S_control binding;
+    if (slot < 0 || slot >= controls.NumControls() || !controls.GetControl(&binding, slot)) return 0;
+    *device = binding.device;
+    *code = binding.code;
+    return 1;
+}
+}
+namespace {
+float __cdecl mmlSensitivity() { return mafiaLoadSave.GetSettings().aiming_sensitivity_x; }
+}
+void mmlBindInput()
+{
+    const MmlEngineInput api = { sizeof(MmlEngineInput), mmlKeys, mmlValues, mmlBinding,
+        MML_ENGINE_INPUT_KEYS | MML_ENGINE_INPUT_ACTIONS | MML_ENGINE_INPUT_MOUSE, mmlSensitivity };
+    mml_engine_bind_input(&api);
+}

@@ -41,6 +41,9 @@
 // under it, how often the game opened it), files.which {name}, files.read {name, game, offset, size} (any file as
 // the game reads it, or the game's own: an archive's entry by its name).
 #include "host.h"
+#if defined(MML_ENGINE_PORT) && defined(_WIN64)
+#include "engine_file_probe.h"
+#endif
 #include <algorithm>
 #include <atomic>
 #include <map>
@@ -68,6 +71,26 @@ DtaCloseFn gDtaClose;
 CreateFileAFn oCreateFileA;            // rw_data's import, as it was (null: not linked)
 thread_local const char *t_name;       // this thread's dtaOpen opens a mod's file: the name rw_data was given,
 thread_local const std::wstring *t_wide;   // and the file's wide path (CreateFileW, sharing writing and deleting)
+#ifdef MML_ENGINE_PORT
+// The two native consumers use named imports, including the x64 build.
+// Take only the reviewed slots, with all original functions known up front.
+struct FileLink {
+    void **slot = nullptr;
+    void *original = nullptr;
+    void *replacement = nullptr;
+    bool exchange(void *from, void *to) const {
+        DWORD protection{};
+        if (!slot || !from || !to || !VirtualProtect(slot, sizeof(void *), PAGE_READWRITE, &protection)) return false;
+        auto value = InterlockedCompareExchangePointer(slot, to, from);
+        DWORD ignored{};
+        if (!VirtualProtect(slot, sizeof(void *), protection, &ignored)) HWARN("files: import protection restore failed");
+        return value == from;
+    }
+};
+FileLink g_fileLinks[3]{};
+unsigned g_linked = 0;
+std::string g_assetDirLower;
+#endif
 
 struct Src {                           // one file a mod ships for a name
     std::string mod, path, acp;        // its file (UTF-8), and as rw_data's dtaOpen is given it (NameForRw)
@@ -115,6 +138,9 @@ bool GameName(const char *in, std::string *out) {
         s += (c >= 'A' && c <= 'Z') ? static_cast<char>(c + 32) : c;
     }
     if (!g_gameDirLower.empty() && s.compare(0, g_gameDirLower.size(), g_gameDirLower) == 0) s.erase(0, g_gameDirLower.size());
+#ifdef MML_ENGINE_PORT
+    else if (!g_assetDirLower.empty() && s.compare(0, g_assetDirLower.size(), g_assetDirLower) == 0) s.erase(0, g_assetDirLower.size());
+#endif
     else if ((s.size() > 1 && s[1] == ':') || s[0] == '\\') return false;   // another folder, a share
     std::vector<std::string> parts;
     size_t i = 0;
@@ -320,12 +346,14 @@ uint32_t __stdcall hkDtaOpen(const char *path, int direct) {
             return kNone;
         }
         if (!file.empty()) {
+            const auto priorName = t_name;
+            const auto priorWide = t_wide;
             t_name = acp.c_str();
             t_wide = &wide;
             uint32_t h = oDtaOpen(acp.c_str(), 0);
             DWORD code = GetLastError();
-            t_name = nullptr;
-            t_wide = nullptr;
+            t_name = priorName;
+            t_wide = priorWide;
             std::lock_guard<std::mutex> lk(g_opensMx);
             if (h != kNone) {
                 g_opens[name]++;
@@ -344,6 +372,11 @@ HANDLE WINAPI hkCreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY_A
     if (t_wide && name && !strcmp(name, t_name))   // a mod's file: by its wide path, sharing writing and deleting
         return CreateFileW(t_wide->c_str(), access, share | FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, sa,
                            disposition, flags, tmpl);
+#if defined(MML_ENGINE_PORT) && defined(_WIN64)
+    if (!t_wide && name && engineOpenRead && access == GENERIC_READ && share == FILE_SHARE_READ &&
+        !sa && disposition == OPEN_EXISTING && flags == FILE_ATTRIBUTE_NORMAL && !tmpl)
+        return engineOpenRead(name);
+#endif
     return oCreateFileA(name, access, share, sa, disposition, flags, tmpl);
 }
 
@@ -382,16 +415,63 @@ std::string Hex(const std::vector<uint8_t> &b) {
 }
 } // namespace
 
+#ifdef MML_ENGINE_PORT
+bool EngineFilesReady() { return g_linked == std::size(g_fileLinks); }
+
+void EngineFilesStop() {
+    while (g_linked) {
+        const auto &link = g_fileLinks[--g_linked];
+        if (!link.exchange(link.replacement, link.original))
+            HWARN("files: import changed since startup, left alone");
+    }
+    // Keep the original entry points valid for an in-flight call.
+    while (!g_mods.empty()) FilesModOff(std::string(g_mods.begin()->first));
+    g_pending.clear();
+}
+#endif
+
 void FilesInit() {
     g_gameDirLower = Lower(AcpPath(GameDir()));   // (the game's own names are in the system's code page)
     HMODULE rw = GetModuleHandleA("rw_data.dll");
     if (!rw) { HWARN("files: rw_data.dll is not loaded: the mods' files are not given to the game"); return; }
-    auto open = reinterpret_cast<DtaOpenFn>(GetProcAddress(rw, "_dtaOpen@8"));
-    gDtaRead = reinterpret_cast<DtaReadFn>(GetProcAddress(rw, "_dtaRead@12"));
-    gDtaSeek = reinterpret_cast<DtaSeekFn>(GetProcAddress(rw, "_dtaSeek@12"));
-    gDtaClose = reinterpret_cast<DtaCloseFn>(GetProcAddress(rw, "_dtaClose@4"));
-    std::string err;
+#if defined(MML_ENGINE_PORT) && defined(_WIN64)
+    constexpr auto openName = "dtaOpen", readName = "dtaRead", seekName = "dtaSeek", closeName = "dtaClose";
+#else
+    constexpr auto openName = "_dtaOpen@8", readName = "_dtaRead@12", seekName = "_dtaSeek@12", closeName = "_dtaClose@4";
+#endif
+    auto open = reinterpret_cast<DtaOpenFn>(GetProcAddress(rw, openName));
+    gDtaRead = reinterpret_cast<DtaReadFn>(GetProcAddress(rw, readName));
+    gDtaSeek = reinterpret_cast<DtaSeekFn>(GetProcAddress(rw, seekName));
+    gDtaClose = reinterpret_cast<DtaCloseFn>(GetProcAddress(rw, closeName));
     if (!open || !gDtaRead || !gDtaSeek || !gDtaClose) { HWARN("files: rw_data.dll's dtaOpen, dtaRead, dtaSeek, dtaClose are not found"); return; }
+#ifdef MML_ENGINE_PORT
+    if (g_linked) return;
+    auto game = GetModuleHandleW(nullptr), ls = GetModuleHandleW(L"LS3DF.dll");
+    if (!ls) { HWARN("files: missing LS3DF reader"); return; }
+    oDtaOpen = open;
+    oCreateFileA = reinterpret_cast<CreateFileAFn>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "CreateFileA"));
+    g_fileLinks[0] = {FindImportSlot(rw, "kernel32.dll", "CreateFileA"),
+                      reinterpret_cast<void *>(oCreateFileA), reinterpret_cast<void *>(hkCreateFileA)};
+    g_fileLinks[1] = {FindImportSlot(game, "rw_data.dll", openName),
+                      reinterpret_cast<void *>(open), reinterpret_cast<void *>(hkDtaOpen)};
+    g_fileLinks[2] = {FindImportSlot(ls, "rw_data.dll", openName),
+                      reinterpret_cast<void *>(open), reinterpret_cast<void *>(hkDtaOpen)};
+#ifdef _WIN64
+    const auto split = g_gameDirLower.find_last_of('\\', g_gameDirLower.size() - 2);
+    if (split != std::string::npos && g_gameDirLower.substr(split + 1) == "mafia-re-x64\\")
+        g_assetDirLower = g_gameDirLower.substr(0, split + 1);
+#endif
+    for (const auto &link : g_fileLinks) {
+        if (!link.exchange(link.original, link.replacement)) {
+            HWARN("files: missing or occupied import %u, rolling back file service", g_linked);
+            EngineFilesStop();
+            return;
+        }
+        ++g_linked;
+    }
+    gDtaOpen = hkDtaOpen;
+#else
+    std::string err;
     if (!HookAdd(nullptr, reinterpret_cast<uintptr_t>(open), reinterpret_cast<void *>(&hkDtaOpen), reinterpret_cast<void **>(&oDtaOpen), &err)) {
         HWARN("files: dtaOpen not hooked: %s", err.c_str());
         return;
@@ -401,6 +481,7 @@ void FilesInit() {
     if (PatchImport(rw, "kernel32.dll", "CreateFileA", reinterpret_cast<void *>(&hkCreateFileA), &old)) oCreateFileA = reinterpret_cast<CreateFileAFn>(old);
     else HWARN("files: rw_data.dll's CreateFileA import not found: the mods' files are given by their ANSI names (a folder "
                "the system's code page cannot spell leaves them out), and one the game holds open cannot be replaced meanwhile");
+#endif
     HLOG("files: rw_data.dll's dtaOpen hooked (the mods' files answer the game's names)");
 }
 
@@ -557,6 +638,9 @@ int64_t FilesRead(const char *name, void *buf, size_t cap, int flags) {
 bool FilesMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok) {
     if (method.compare(0, 6, "files.") != 0) return false;
     *ok = false;
+#ifdef MML_ENGINE_PORT
+    if (!EngineFilesReady()) { *reply = "no file bindings in this engine"; return true; }
+#endif
     json p;
     try { p = json::parse(paramsJson.empty() || paramsJson == "null" ? "{}" : paramsJson); } catch (...) {}
     if (!p.is_object()) p = json::object();

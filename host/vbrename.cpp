@@ -930,8 +930,8 @@ json Check() {
             if (memcmp(static_cast<uint8_t *>(p) + from, e.shadow + from, to - from) != 0) { differ++; n++; }
         }
         oUnlock[e.kind](c.buf);
-        char at[16];
-        snprintf(at, sizeof at, "0x%08X", static_cast<unsigned>(reinterpret_cast<uintptr_t>(e.game)));
+        char at[2 + 2 * sizeof(void *) + 1];
+        snprintf(at, sizeof at, "0x%p", e.game);
         if (n && bad.size() < 20)
             bad.push_back({{"buffer", at}, {"kind", e.kind ? "indices" : "vertices"}, {"copy", e.current},
                            {"pages_differ", n}, {"pages", e.pages}, {"plain_ever", e.plainEver}});
@@ -939,7 +939,67 @@ json Check() {
     return {{"buffers", buffers}, {"pages", pages}, {"pages_differ", differ}, {"unread", unread}, {"differing", bad}};
 }
 
-// ---- vb.selftest: a device of its own (a hidden window), buffers made as the game's, written, drawn, checked
+// vb.selftest draws to an isolated surface. The window only satisfies
+// CreateDevice. Never present its implicit swap chain beside the game's.
+// Check completion independently of the rename code and read actual pixels.
+struct BufferTestTarget {
+    static constexpr DWORD ink = D3DCOLOR_XRGB(59, 196, 93);
+    static constexpr UINT side = 64;
+    IDirect3DSurface9 *target = nullptr, *readback = nullptr;
+    IDirect3DQuery9 *fence = nullptr;
+    unsigned submitted = 0;
+
+    bool create(IDirect3DDevice9 *d) {
+        return SUCCEEDED(d->CreateRenderTarget(side, side, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0,
+                                               FALSE, &target, nullptr)) && target &&
+               SUCCEEDED(d->CreateOffscreenPlainSurface(side, side, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM,
+                                                         &readback, nullptr)) && readback &&
+               SUCCEEDED(d->CreateQuery(D3DQUERYTYPE_EVENT, &fence)) && fence &&
+               SUCCEEDED(d->SetRenderTarget(0, target)) &&
+               SUCCEEDED(d->SetRenderState(D3DRS_ZENABLE, FALSE)) &&
+               SUCCEEDED(d->SetRenderState(D3DRS_TEXTUREFACTOR, ink)) &&
+               SUCCEEDED(d->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1)) &&
+               SUCCEEDED(d->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TFACTOR)) &&
+               SUCCEEDED(d->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_DISABLE)) &&
+               SUCCEEDED(d->Clear(0, nullptr, D3DCLEAR_TARGET, 0, 1.f, 0));
+    }
+    void release() {
+        if (fence) fence->Release();
+        if (readback) readback->Release();
+        if (target) target->Release();
+    }
+    bool draw(IDirect3DDevice9 *d, UINT count) {
+        if (FAILED(d->BeginScene())) return false;
+        const bool ok = SUCCEEDED(d->SetFVF(D3DFVF_XYZRHW)) &&
+                        SUCCEEDED(d->DrawPrimitive(D3DPT_POINTLIST, 0, count));
+        if (FAILED(d->EndScene()) || !ok) return false;
+        ++submitted;
+        return true;
+    }
+    bool complete() {
+        if (FAILED(fence->Issue(D3DISSUE_END))) return false;
+        const auto start = GetTickCount64();
+        do {
+            const HRESULT status = fence->GetData(nullptr, 0, D3DGETDATA_FLUSH);
+            if (status != S_FALSE) return status == S_OK;
+            SwitchToThread();
+        } while (GetTickCount64() - start < 2000);
+        return false;
+    }
+    unsigned pixels(IDirect3DDevice9 *d) {
+        if (FAILED(d->GetRenderTargetData(target, readback))) return 0;
+        D3DLOCKED_RECT lock{};
+        if (FAILED(readback->LockRect(&lock, nullptr, D3DLOCK_READONLY))) return 0;
+        unsigned written = 0;
+        auto *row = static_cast<const unsigned char *>(lock.pBits);
+        for (UINT y = 0; row && y < side; ++y, row += lock.Pitch) {
+            const auto *color = reinterpret_cast<const DWORD *>(row);
+            for (UINT x = 0; x < side; ++x)
+                if (((color[x] ^ ink) & 0x00ffffff) == 0) ++written;
+        }
+        return SUCCEEDED(readback->UnlockRect()) ? written : 0;
+    }
+};
 void CheckNativeIndexRevision(IDirect3DDevice9 *d, std::vector<std::string> &bad, D3DPOOL pool, DWORD usage,
                               bool requireObserved, json &profiles) {
     IDirect3DIndexBuffer9 *ib = nullptr;
@@ -992,11 +1052,29 @@ void CheckNativeIndexRevision(IDirect3DDevice9 *d, std::vector<std::string> &bad
 std::string SelfTest() {
     json r = json::object();
     auto fail = [&](const std::string &why) { r["ok"] = false; r["error"] = why; return r.dump(-1, ' ', false, json::error_handler_t::replace); };
-    HMODULE lib = LoadLibraryW(L"d3d9.dll");
-    using Create9Fn = IDirect3D9 *(WINAPI *)(UINT);
-    auto create9 = lib ? reinterpret_cast<Create9Fn>(GetProcAddress(lib, "Direct3DCreate9")) : nullptr;
-    IDirect3D9 *d3d = create9 ? create9(D3D_SDK_VERSION) : nullptr;
-    if (!d3d) return fail("no Direct3D 9");
+    IDirect3D9 *d3d = nullptr;
+    UINT adapter = D3DADAPTER_DEFAULT;
+    if (g_installed && g_dev) {
+        // Use the parent of the active device. Creating a second factory by DLL name
+        // bypasses wrappers such as dxwrapper, whose vtables own the live hooks.
+        auto *current = static_cast<IDirect3DDevice9 *>(RenderDevice(9));
+        D3DDEVICE_CREATION_PARAMETERS cp{};
+        if (current != g_dev || FAILED(current->GetCreationParameters(&cp)) ||
+            FAILED(current->GetDirect3D(&d3d)) || !d3d) return fail("no current Direct3D 9 parent");
+        adapter = cp.AdapterOrdinal;
+        r["game_factory"] = true;
+    } else {
+#ifdef MML_ENGINE_PORT
+        HMODULE lib = GetModuleHandleW(L"MmlD3D9.dll");
+#else
+        HMODULE lib = LoadLibraryW(L"d3d9.dll"); // the stand-in has no renderer
+#endif
+        using Create9Fn = IDirect3D9 *(WINAPI *)(UINT);
+        auto create9 = lib ? reinterpret_cast<Create9Fn>(GetProcAddress(lib, "Direct3DCreate9")) : nullptr;
+        d3d = create9 ? create9(D3D_SDK_VERSION) : nullptr;
+        if (!d3d) return fail("no Direct3D 9");
+        r["game_factory"] = false;
+    }
     WNDCLASSW wc{};
     wc.lpfnWndProc = DefWindowProcW;
     wc.hInstance = GetModuleHandleW(nullptr);
@@ -1011,9 +1089,11 @@ std::string SelfTest() {
     pp.hDeviceWindow = wnd;
     pp.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
     IDirect3DDevice9 *d = nullptr;
-    HRESULT hr = d3d->CreateDevice(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, wnd, D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &d);
-    if (FAILED(hr)) hr = d3d->CreateDevice(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, wnd, D3DCREATE_SOFTWARE_VERTEXPROCESSING, &pp, &d);
+    HRESULT hr = d3d->CreateDevice(adapter, D3DDEVTYPE_HAL, wnd, D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &d);
+    if (FAILED(hr)) hr = d3d->CreateDevice(adapter, D3DDEVTYPE_HAL, wnd, D3DCREATE_SOFTWARE_VERTEXPROCESSING, &pp, &d);
+    BufferTestTarget offscreen;
     auto done = [&] {
+        offscreen.release();
         if (d) d->Release();
         d3d->Release();
         DestroyWindow(wnd);
@@ -1024,6 +1104,12 @@ std::string SelfTest() {
     const bool wasInstalled = g_installed;
     std::string why;
     if (g_installed && *reinterpret_cast<void ***>(d) != g_devVt) { done(); return fail("installed on the game's device: a test device of another kind cannot be hooked"); }
+    if (d == gameDev) { done(); return fail("test device aliases game"); }
+    if (!offscreen.create(d)) { done(); return fail("no offscreen render target, readback or event query"); }
+    Bound gameBound[kStreams];
+    std::copy_n(g_bound, kStreams, gameBound);
+    Entry *gameIb = g_boundIb;
+    IDirect3DIndexBuffer9 *gameActualIb = g_boundActualIb;
     if (!Install(d, &why)) { done(); return fail(why); }
     g_test = true;
     const Stats before = g_st;
@@ -1041,16 +1127,23 @@ std::string SelfTest() {
     for (int f = 0; f < 24 && h.e; f++) {
         void *p = nullptr;
         const uint64_t t0 = __rdtsc();
-        vb->Lock(0, 0, &p, 0);
+        if (FAILED(vb->Lock(0, 0, &p, 0)) || !p) {
+            bad.push_back("frame " + std::to_string(f) + ": vertex lock failed");
+            break;
+        }
         if ((__rdtsc() - t0) / g_tsc > 2) waited = true;
         if (p != h.e->shadow) bad.push_back("frame " + std::to_string(f) + ": the lock did not give the buffer's copy in memory");
-        // a few pages (the first frame: all of it), a byte pattern of the frame's
-        for (UINT o = 0; o < bytes; o += 4) {
+        // Keep the frame-specific bytes finite as XYZRHW coordinates.
+        // Cover the target with points and vary depth and reciprocal W.
+        for (UINT o = 0; o < bytes; o += stride) {
             const UINT page = o / kPage;
             if (f == 0 || page % 7 == static_cast<UINT>(f % 7)) {
-                const uint32_t v = (f * 2654435761u) ^ o;
-                memcpy(static_cast<uint8_t *>(p) + o, &v, 4);
-                memcpy(want.data() + o, &v, 4);
+                const UINT index = o / stride;
+                const uint32_t bits = (f * 2654435761u) ^ o;
+                const float v[] = {float(index % offscreen.side), float(index / offscreen.side % offscreen.side),
+                                   .25f + float(bits & 0xffffu) / 262144.f, 1.f + float(bits >> 16) / 65536.f};
+                memcpy(static_cast<uint8_t *>(p) + o, v, sizeof v);
+                memcpy(want.data() + o, v, sizeof v);
             }
         }
         vb->Unlock();
@@ -1073,11 +1166,7 @@ std::string SelfTest() {
         oGetStream(d, 0, &raw, &o, &s);
         if (raw != static_cast<void *>(now)) bad.push_back("frame " + std::to_string(f) + ": the device does not draw from the copy drawn now");
         if (raw) raw->Release();
-        d->BeginScene();
-        d->SetFVF(D3DFVF_XYZRHW);
-        d->DrawPrimitive(D3DPT_POINTLIST, 0, bytes / stride);
-        d->EndScene();
-        d->Present(nullptr, nullptr, nullptr, nullptr);
+        if (!offscreen.draw(d, bytes / stride)) bad.push_back("offscreen vertex draw failed");
     }
     // a state block captured with an older copy bound: its Apply binds the one drawn now
     if (h.e) {
@@ -1153,15 +1242,18 @@ std::string SelfTest() {
         IDirect3DStateBlock9 *sb = nullptr;
         d->CreateStateBlock(D3DSBT_ALL, &sb);
         void *p = nullptr;
-        vb->Lock(0, 0, &p, 0);
-        const auto beforeNested=g_st.commits;
-        void *nested=nullptr;
-        if(SUCCEEDED(vb->Lock(0,0,&nested,D3DLOCK_READONLY)))vb->Unlock();
-        else bad.push_back("the nested read-only shadow lock failed");
-        static_cast<uint8_t *>(p)[0] ^= 1;
-        want[0] ^= 1;
-        vb->Unlock();
-        if(g_st.commits!=beforeNested+1)bad.push_back("the nested read hid a writable shadow lock");
+        if (FAILED(vb->Lock(0, 0, &p, 0)) || !p) {
+            bad.push_back("outer vertex lock failed");
+        } else {
+            const auto beforeNested = g_st.commits;
+            void *nested = nullptr;
+            if (SUCCEEDED(vb->Lock(0, 0, &nested, D3DLOCK_READONLY))) vb->Unlock();
+            else bad.push_back("the nested read-only shadow lock failed");
+            static_cast<uint8_t *>(p)[0] ^= 1;
+            want[0] ^= 1;
+            vb->Unlock();
+            if (g_st.commits != beforeNested + 1) bad.push_back("the nested read hid a writable shadow lock");
+        }
         d->SetStreamSource(0, nullptr, 0, 0);
         if (sb) { sb->Apply(); sb->Release(); }
         IDirect3DVertexBuffer9 *raw = nullptr;
@@ -1175,7 +1267,10 @@ std::string SelfTest() {
     for (int f = 0; f < 6 && h.e; f++) {
         void *p = nullptr;
         const DWORD how = f == 2 ? D3DLOCK_DISCARD : 0;
-        vb->Lock(0, 0, &p, how);
+        if (FAILED(vb->Lock(0, 0, &p, how)) || !p) {
+            bad.push_back("DISCARD sequence vertex lock failed");
+            break;
+        }
         const UINT o = static_cast<UINT>(f) * 3 * kPage;
         memset(static_cast<uint8_t *>(p) + o, 0x40 + f, kPage);
         memset(want.data() + o, 0x40 + f, kPage);
@@ -1187,11 +1282,15 @@ std::string SelfTest() {
             oUnlock[0](now);
         }
         d->SetStreamSource(0, vb, 0, stride);
-        d->BeginScene();
-        d->DrawPrimitive(D3DPT_POINTLIST, 0, bytes / stride);
-        d->EndScene();
-        d->Present(nullptr, nullptr, nullptr, nullptr);
+        if (!offscreen.draw(d, bytes / stride)) bad.push_back("offscreen DISCARD draw failed");
     }
+    const bool complete = offscreen.complete();
+    const unsigned pixels = complete ? offscreen.pixels(d) : 0;
+    r["offscreen_draws"] = offscreen.submitted;
+    r["gpu_complete"] = complete;
+    r["pixels"] = pixels;
+    if (offscreen.submitted != 30 || !complete || !pixels)
+        bad.push_back("offscreen draws did not complete with the expected pixels");
     // a ring (NOOVERWRITE appends, a DISCARD at its start): written into the buffer drawn, never renamed, given back
     IDirect3DVertexBuffer9 *ring = nullptr;
     d->CreateVertexBuffer(bytes, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, D3DFVF_XYZRHW, D3DPOOL_DEFAULT, &ring, nullptr);
@@ -1199,8 +1298,11 @@ std::string SelfTest() {
     const uint64_t renamesBefore = g_st.renames;
     for (int i = 0; i < kRingGiveBack + 2 && ring; i++) {
         void *p = nullptr;
-        ring->Lock(static_cast<UINT>(i % 8) * 4096, 4096, &p, i % 8 == 0 ? D3DLOCK_DISCARD : D3DLOCK_NOOVERWRITE);
-        if (p) memset(p, i, 4096);
+        if (FAILED(ring->Lock(static_cast<UINT>(i % 8) * 4096, 4096, &p, i % 8 == 0 ? D3DLOCK_DISCARD : D3DLOCK_NOOVERWRITE)) || !p) {
+            bad.push_back("ring lock failed");
+            break;
+        }
+        memset(p, i, 4096);
         ring->Unlock();
     }
     r["ring_given_back"] = ring && !Find(ring).e;
@@ -1224,6 +1326,9 @@ std::string SelfTest() {
     g_dev = wasInstalled ? gameDev : nullptr;
     g_devVt = wasInstalled ? gameVt : g_devVt;
     done();
+    std::copy_n(gameBound, kStreams, g_bound);
+    g_boundIb = gameIb;
+    g_boundActualIb = gameActualIb;
     if (r["renames"].get<uint64_t>() == 0) bad.push_back("no copy was ever drawn in place of the buffer");
     if (!r["forgotten"].get<bool>()) bad.push_back("the buffer released was still known");
     r["errors"] = bad;

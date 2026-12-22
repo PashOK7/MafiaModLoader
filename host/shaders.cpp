@@ -14,6 +14,9 @@
 //
 // Bridge methods: shader.add, shader.remove, shader.state, shader.survey.
 #include "host.h"
+#if defined(MML_ENGINE_PORT) && defined(_WIN64)
+#include "../ports/hf1_skin.h"
+#endif
 #include "d3dmirror.h"
 #include <windows.h>
 #include <d3d9.h>
@@ -29,14 +32,14 @@
 #include "shaders_hlsli.inc"   // (kGameHlsli: sdk/include/mml/shaders/game.hlsli, made by the build)
 #include "shaders/VsSunShadow.h"
 #include "shaders/PsSunShadow.h"
+#include "mesh_layout.h"
 
 using json = nlohmann::json;
 
 namespace host {
 namespace {
 
-constexpr int kGroupMaterial = 0x04, kGroupFaces = 0x08, kMaterialFlags = 0x08, kMaterialTexture = 0x0C, kTextureName = 0x1C;
-constexpr int kEntryGroup = 0x10;
+
 
 template <class T> T At(const void *p, int off) { return *reinterpret_cast<const T *>(static_cast<const uint8_t *>(p) + off); }
 
@@ -178,8 +181,8 @@ struct SurveyDone { int id; json result; };
 std::vector<SurveyDone> g_surveys;
 
 const char *TextureName(const void *mat) {
-    const void *tex = mat ? At<const void *>(mat, kMaterialTexture) : nullptr;
-    const char *n = tex ? At<const char *>(tex, kTextureName) : nullptr;
+    const void *tex = mat ? At<const void *>(mat, MeshDrawFields().materialTexture) : nullptr;
+    const char *n = tex ? At<const char *>(tex, MeshDrawFields().textureName) : nullptr;
     return n && *n ? n : nullptr;
 }
 
@@ -317,12 +320,12 @@ void Survey(IDirect3DDevice9 *d, UINT prims) {
         if (std::find(c.textures.begin(), c.textures.end(), t) == c.textures.end()) c.textures.push_back(t);
     }
     if (g_surveyShadows && g_group.visual && c.visuals.size() < 128) {
-        char id[24]; snprintf(id, sizeof id, "0x%08X", static_cast<unsigned>(reinterpret_cast<uintptr_t>(g_group.visual)));
+        char id[24]; snprintf(id, sizeof id, "0x%p", g_group.visual);
         bool known = false;
         for (const auto &v : c.visuals) known = known || v["visual"] == id;
         if (!known) {
             const char *name = nullptr; char text[128] = {};
-            MemRead(reinterpret_cast<uintptr_t>(g_group.visual) + 0x100, &name, sizeof name);
+            name = MeshVisualName(g_group.visual);
             if (name) MemRead(reinterpret_cast<uintptr_t>(name), text, sizeof text - 1);
             D3DMATRIX world{}; d->GetTransform(D3DTS_WORLD, &world);
             c.visuals.push_back({{"visual", id}, {"name", text}, {"world", std::vector<float>(&world._11, &world._11 + 16)}});
@@ -523,6 +526,7 @@ bool MakeShadowShaders(IDirect3DDevice9 *d) {
     return true;
 }
 
+#if !defined(MML_ENGINE_PORT) || defined(_WIN64)
 // a person skinned on the GPU (skin.cpp): its vertex shader in place of the draw's vertices; the pixel shader as given
 HRESULT SkinnedDip(IDirect3DDevice9 *d, const SkinGpuDraw &s, IDirect3DVertexShader9 *vs, IDirect3DPixelShader9 *ps, D3DPRIMITIVETYPE t,
                    UINT minIndex, UINT verts, UINT start, UINT n, DipFn dip) {
@@ -536,6 +540,7 @@ HRESULT SkinnedDip(IDirect3DDevice9 *d, const SkinGpuDraw &s, IDirect3DVertexSha
     SkinGpuUnbind(d, k);
     return hr;
 }
+#endif
 
 bool ShadowDraw(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, INT base, UINT minIndex, UINT verts, UINT start, UINT n, DipFn dip, HRESULT *hr) {
     const D3dMirror &st = StateOf(d, &g_scratch);
@@ -555,10 +560,15 @@ bool ShadowDraw(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, INT base, UINT minIndex
     Constants(st, c, false, false, false);   // depth/alpha only: no lighting or shadow-map reads for a caster
     IDirect3DVertexShader9 *const oldVs = st.vs;   // (the device holds them: set back, not released)
     IDirect3DPixelShader9 *const oldPs = st.ps;
+#if defined(MML_ENGINE_PORT) && !defined(_WIN64)
+    constexpr bool skinned = false;
+    MirrorConstants(d, false, 0, c, kRegs, g_shadowVsReads);
+#else
     SkinGpuDraw skin;
     const bool skinned = SkinGpuFor(d, g_group.visual, base, &skin);
     MirrorConstants(d, false, 0, c, kRegs,
                     skinned ? ReadsOfShader(static_cast<IUnknown *>(SkinGpuShader(2))).m : g_shadowVsReads);
+#endif
     MirrorConstants(d, true, 0, c, kRegs, g_shadowPsReads);
     const bool lent = !skinned && MirrorLend(d, g_shadowVs, g_shadowPs);
     if (!lent && !skinned) {
@@ -570,9 +580,11 @@ bool ShadowDraw(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, INT base, UINT minIndex
     const DWORD zwrite = st.rs[D3DRS_ZWRITEENABLE];
     if (!zwrite) d->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);   // cutout foliage must occlude farther casters too
     if (g_surveyWanted && g_surveyShadows) Survey(d, n);
+#if !defined(MML_ENGINE_PORT) || defined(_WIN64)
     if (skinned)
         *hr = SkinnedDip(d, skin, static_cast<IDirect3DVertexShader9 *>(SkinGpuShader(2)), g_shadowPs, t, minIndex, verts, start, n, dip);
     else
+#endif
         *hr = dip(d, t, base, minIndex, verts, start, n);
     if (blend) d->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);   // (as LS3D left it: its own cache of the states holds)
     if (!zwrite) d->SetRenderState(D3DRS_ZWRITEENABLE, zwrite);
@@ -588,8 +600,12 @@ bool ShadowDraw(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, INT base, UINT minIndex
 bool Draw(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, INT base, UINT minIndex, UINT verts, UINT start, UINT n, DipFn dip, HRESULT *hr) {
     if (ShadowViewNow()) return ShadowDraw(d, t, base, minIndex, verts, start, n, dip, hr);
     if (g_surveyWanted && !g_surveyShadows && g_group.where == MML_GEOM_FRAME) Survey(d, n);
+#if defined(MML_ENGINE_PORT) && !defined(_WIN64)
+    constexpr bool skinned = false;
+#else
     SkinGpuDraw skin;
     const bool skinned = g_group.kind == 1 && SkinGpuFor(d, g_group.visual, base, &skin);
+#endif
     if (g_rules.empty() && !skinned) return false;
     MirrorCheckDraw(d);   // (d3d.mirror's check, when asked)
     const D3dMirror &st = StateOf(d, &g_scratch);
@@ -599,9 +615,14 @@ bool Draw(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, INT base, UINT minIndex, UINT
     float *const c = g_c;
     // the shaders this draw takes: the rule's; a person the GPU skins the host's skinning vertex shader (unless the
     // rule's reads the skin's inputs: MML_SHADE_SKINNED) and, without a rule's, its pixel shader; a stage left: the game's
+#if defined(MML_ENGINE_PORT) && !defined(_WIN64)
+    auto *const vsUse = r->vs;
+    auto *const psUse = r->ps;
+#else
     IDirect3DVertexShader9 *const vsUse = skinned && !(r && r->vs && (r->flags & MML_SHADE_SKINNED))
                                               ? static_cast<IDirect3DVertexShader9 *>(SkinGpuShader(0)) : r ? r->vs : nullptr;
     IDirect3DPixelShader9 *const psUse = r && r->ps ? r->ps : skinned ? static_cast<IDirect3DPixelShader9 *>(SkinGpuShader(1)) : nullptr;
+#endif
     const ShaderReads &vsR = r && vsUse == r->vs ? r->vsInfo : ReadsOfShader(vsUse);
     const ShaderReads &psR = r && psUse == r->ps ? r->psInfo : ReadsOfShader(psUse);
     // the registers to compare: the shaders' reads; only the ones a draw changes when the shaders, the state and the
@@ -653,9 +674,12 @@ bool Draw(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, INT base, UINT minIndex, UINT
         d->SetSamplerState(2, D3DSAMP_ADDRESSV, D3DTADDRESS_BORDER);
         d->SetSamplerState(2, D3DSAMP_BORDERCOLOR, 0xFFFFFFFF);
     }
-    if (skinned) {   // (a rule's vertex shader only when it reads the skin's inputs: MML_SHADE_SKINNED)
+#if !defined(MML_ENGINE_PORT) || defined(_WIN64)
+    if (skinned) {
         *hr = SkinnedDip(d, skin, vsUse, psUse, t, minIndex, verts, start, n, dip);
-    } else {
+    } else
+#endif
+    {
         VdataSaved vs{};   // (the rule's second stream: the normals, tangents and the mod's attributes)
         const bool vdata = (r->flags & MML_SHADE_VERTEX_DATA) && VdataBind(d, g_group.visual, base, verts, &vs);
         *hr = dip(d, t, base, minIndex, verts, start, n);
@@ -723,7 +747,12 @@ void Release(Rule &r) {
 } // namespace
 
 bool ShadersNeedEarlyShadow() { return !g_rules.empty() || g_surveyWanted; }
-bool ShadersWanted() { return !g_rules.empty() || g_surveyWanted || ShadowViewNow() || SkinGpuWanted(); }
+bool ShadersWanted() {
+#if !defined(MML_ENGINE_PORT) || defined(_WIN64)
+    if (SkinGpuWanted()) return true;
+#endif
+    return !g_rules.empty() || g_surveyWanted || ShadowViewNow();
+}
 
 void ShadersShadowBegin(const float backView[16]) {
     memcpy(g_shadowBack, backView, sizeof g_shadowBack);
@@ -743,9 +772,13 @@ void ShadersShadowEnd() { MirrorGiveBack(nullptr); }
 void ShadersGroupBegin(int kind, void *visual, uint8_t *entry, int where) {
     g_group = Group{};
     // (the drawing from the sun is neither the frame nor a mod's view; a person the GPU skins is drawn by it anywhere)
-    if (!where && !ShadowViewNow() && !(kind == 1 && SkinGpuWanted())) return;
-    const void *group = At<const void *>(entry, kEntryGroup);
-    const void *mat = group ? At<const void *>(group, kGroupMaterial) : nullptr;
+    if (!where && !ShadowViewNow()
+#if !defined(MML_ENGINE_PORT) || defined(_WIN64)
+        && !(kind == 1 && SkinGpuWanted())
+#endif
+    ) return;
+    const void *group = At<const void *>(entry, MeshDrawFields().entryGroup);
+    const void *mat = group ? At<const void *>(group, MeshLayout().groupMat) : nullptr;
     g_group.active = true;
     g_group.kind = kind;
     g_group.where = where;
@@ -753,15 +786,17 @@ void ShadersGroupBegin(int kind, void *visual, uint8_t *entry, int where) {
     g_group.group = group;
     g_group.material = mat;
     g_group.texture = TextureName(mat);
-    g_group.matFlags = mat ? At<uint32_t>(mat, kMaterialFlags) : 0;
-    g_group.faces = group ? At<uint32_t>(group, kGroupFaces) : 0;
+    g_group.matFlags = mat ? At<uint32_t>(mat, MeshLayout().materialFlags) : 0;
+    g_group.faces = group ? At<uint32_t>(group, MeshLayout().groupFaces) : 0;
 }
 void ShadersGroupEnd() { g_group.active = false; }
 
 bool ShadersDraw(void *dev, int type, int base, unsigned minIndex, unsigned verts, unsigned start, unsigned n, void *dip, HRESULT *hr) {
     if (!g_group.active) return false;
     bool done = false;
+#if !defined(MML_ENGINE_PORT) || defined(_WIN64)
     const long long t0 = SkinGpuTimeBegin();   // (the draws' time while the GPU skins: skin.state's gpu)
+#endif
     auto *d = static_cast<IDirect3DDevice9 *>(dev);
     __try {
         done = Draw(d, static_cast<D3DPRIMITIVETYPE>(type), base, minIndex, verts, start, n, reinterpret_cast<DipFn>(dip), hr);
@@ -770,7 +805,9 @@ bool ShadersDraw(void *dev, int type, int base, unsigned minIndex, unsigned vert
         done = false;
     }
     g_group.pass++;
+#if !defined(MML_ENGINE_PORT) || defined(_WIN64)
     SkinGpuTimeEnd(t0);
+#endif
     return done;
 }
 
@@ -783,6 +820,17 @@ int ShaderAdd(MmlMod *mod, const MmlShaderRule *in, std::string *err) {
     r->classes = in->classes;
     r->where = in->where;
     r->flags = in->flags;
+#if defined(MML_ENGINE_PORT) && defined(_WIN64)
+    if ((r->flags & MML_SHADE_SKINNED) && !EngineSkinReady()) {
+        *err = "GPU palettes are not available in this runtime";
+        return 0;
+    }
+#elif defined(MML_ENGINE_PORT)
+    if (r->flags & MML_SHADE_SKINNED) {
+        *err = "GPU palettes are not available in this runtime";
+        return 0;
+    }
+#endif
     if (in->source && *in->source) {
         std::string src = in->source;
         if (in->vs_entry && *in->vs_entry && !Compile(src, in->vs_entry, in->vs_target && *in->vs_target ? in->vs_target : "vs_3_0", &r->vsCode, err)) {

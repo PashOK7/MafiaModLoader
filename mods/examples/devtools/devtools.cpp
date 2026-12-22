@@ -23,7 +23,6 @@
 #include <deque>
 #include <string>
 #include "mml/mml.h"
-#include "mml/game/game.h"
 
 namespace {
 const MmlHost *H;
@@ -112,7 +111,7 @@ void FlyTick(float dt) {
 V g_camPos;
 float g_yaw, g_pitch;
 bool g_camOn;
-bool g_carSpace, g_haveGameTables;
+bool g_carSpace;
 int g_forwardKey, g_backKey, g_leftKey, g_rightKey, g_upKey, g_downKey;
 struct CarBasis {
     V origin, right, up, forward;
@@ -140,9 +139,8 @@ void SetLook(V d) {
 }
 void FollowKey(void *) {
     if (g_followCar) { g_followCar=nullptr; return; }
-    if (!g_haveGameTables || !Player()) return;
-    void *car=game::PlayerCar();
-    if (!car) car=game::LastCar();
+    if (!Player()) return;
+    void *car=H->player_car(M);
     CarBasis check;
     if (ReadBasis(car,&check)) g_followCar=car;
 }
@@ -344,8 +342,9 @@ MML_EXPORT uint32_t mml_mod_api(void) { return MML_API_VERSION; }
 MML_EXPORT int mml_mod_load(const MmlHost *host, MmlMod *mod) {
     H = host;
     M = mod;
-    if (!MML_HAS(host, aim_axis_scale)) return 1;
-    g_haveGameTables=game::Detect(host->module_base("LS3DF.dll"));
+    if (!MML_HAS(host, player_car) || !MML_HAS(host, aim_axis_scale) ||
+        !MML_HAS(host, human_kinematic) || !MML_HAS(host, human_kinematic_move) ||
+        !MML_HAS(host, game_camera_fov) || !MML_HAS(host, scene_wireframe)) return 1;
     g_forwardKey=host->key_code("I"); g_backKey=host->key_code("K");
     g_leftKey=host->key_code("J"); g_rightKey=host->key_code("L");
     g_upKey=host->key_code("U"); g_downKey=host->key_code("O");

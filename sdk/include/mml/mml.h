@@ -1,12 +1,12 @@
 /* MafiaModLoader: the C ABI between the loader and its mods.
  *
- * A native mod is a 32-bit DLL (C, C++, Rust, Zig... anything that exports C functions) in its own folder under
+ * A native mod is a DLL for the host architecture (x86 for retail, x86 or x64 for an engine port) in its own folder under
  * <game>\mml\mods\<id>\ with a mod.json manifest. The loader copies the DLL to a fresh file before loading it, so the
  * original can be rebuilt while the game runs; `mod.reload <id>` (bridge, MCP) unloads and loads it again.
  *
  * The contract:
  * - Every call into a mod happens on the game thread, unless a function says otherwise.
- * - MmlHost only grows: new members are added at its end; `size` tells which exist (MML_HAS(host, member)).
+ * - MmlHost grows at the end. Use MML_HAS(host, member) before using an optional function.
  * - What a mod registers (hooks, event handlers, commands, services) is removed by the loader when the mod unloads:
  *   a mod never leaves a pointer into its own code behind.
  * - Memory functions never fault: they return 0 when an address cannot be read or written.
@@ -34,8 +34,8 @@
 #endif
 #define MML_EXPORT MML_EXTERN_C __declspec(dllexport)
 
-/* Whether a host table has a member (the table only grows; an older loader has a smaller one). */
-#define MML_HAS(table, member) ((size_t)(table)->size >= offsetof(MmlHost, member) + sizeof((table)->member))
+/* Always check the size first. Engine ports can omit a function within the supported range. */
+#define MML_HAS(table, member) ((size_t)(table)->size >= offsetof(MmlHost, member) + sizeof((table)->member) && (table)->member != 0)
 
 #ifdef __cplusplus
 extern "C" {
@@ -490,6 +490,16 @@ typedef struct MmlCarDynamics {
     float mass;
 } MmlCarDynamics;
 
+/* A single sample from the car's driveline. gear is selected, gear_effective
+ * is the ratio currently engaged (-1 reverse, 0 neutral). Steering in radians,
+ * left negative. Fuel in litres, speed in m/s, engine_health and clutch 0..1. */
+typedef struct MmlCarDriveState {
+    uint32_t size;
+    int engine_on, gear, gear_effective, gear_max;
+    float rpm, rpm_max, speed, fuel, fuel_tank, engine_health;
+    float steer_angle, steer_wanted, steer_max, clutch;
+} MmlCarDriveState;
+
 typedef enum MmlWheelContactFlags {
     MML_WHEEL_GROUNDED = 1u,
     MML_WHEEL_TOUCHED = 2u,      /* suspension at its compression stop (legacy name) */
@@ -842,6 +852,21 @@ typedef struct MmlMidContext {
     uint32_t eflags;
     uint32_t eip;
 } MmlMidContext;
+
+/* Native AMD64 hook_mid supplies this whole record. The callback still
+ * receives &context.low, which is the unchanged Win32 ABI prefix. Cast
+ * the pointer to MmlMidContext64 * only in a native x64 callback.
+ * rsp is the interrupted stack pointer, read only. rip initially names
+ * the intercepted instruction. Changing it bypasses the rest of the
+ * chain. Changes to low fields preserve the upper half when the matching
+ * 64-bit field was left alone. Prefer the full-width fields on AMD64.
+ * x87, SSE and enabled AVX vector state survive calls into the mod. */
+typedef struct MmlMidContext64 {
+    MmlMidContext low;
+    uint64_t r15, r14, r13, r12, r11, r10, r9, r8;
+    uint64_t rdi, rsi, rbp, rsp, rbx, rdx, rcx, rax;
+    uint64_t rflags, rip;
+} MmlMidContext64;
 typedef void (*MmlMidFn)(MmlMidContext *ctx, void *user);
 
 /* The upscaler (gfx_upscale): called at each frame of the mission's world before the passes, with the frame whose
@@ -1595,12 +1620,72 @@ typedef void (*MmlEventFn)(const MmlEvent *ev, void *user);
  * Returns 0 on success. Commands run on the game thread. */
 typedef int (*MmlCommandFn)(const char *args_json, MmlReply *reply, void *user);
 
+/* Optional loading service. Each bit is independently owned. A set bit
+ * in disabled opts out of that optimization. Zero tunables select defaults. */
+#define MML_LOAD_BLOCKS      0x0001u
+#define MML_LOAD_LIGHTMAPS   0x0002u
+#define MML_LOAD_MODELS      0x0004u /* refill prepared models and textures */
+#define MML_LOAD_STOCK       0x0008u /* refill the allocation pool */
+#define MML_LOAD_PRESENT     0x0010u
+#define MML_LOAD_CLOCK       0x0020u /* startup ticks while scripts own input */
+#define MML_LOAD_PLACEMENTS  0x0040u
+#define MML_LOAD_VEHICLES    0x0080u
+#define MML_LOAD_SKIDS       0x0100u
+#define MML_LOAD_COMMANDS    0x0200u
+#define MML_LOAD_FACES       0x0400u
+#define MML_LOAD_SPATIAL     0x0800u
+#define MML_LOAD_HIDE_PROGRESS 0x1000u /* hold the previous frame during a load, preserve native captures */
+typedef struct MmlLoadingPolicy {
+    uint32_t size, mask, disabled;
+    float near_m, step_m;
+    uint32_t block_us, light_us, model_menu_us, model_play_us;
+    uint32_t stock_start_us, stock_menu_us, stock_play_us;
+} MmlLoadingPolicy;
+
+typedef struct MmlLoadingState {
+    uint32_t size, supported, owned, claimed;
+    MmlLoadingPolicy policy; /* effective for the next request */
+    uint32_t active_disabled, preparing, ram_ready, catalog_stage;
+    uint64_t ram_bytes, read_bytes;
+    uint32_t ram_files, ram_reads, reads, samples, music, cities, scenes;
+    uint32_t model_count, model_ready, model_pending, textures, stock;
+    uint32_t models_used, actors_used, textures_used, allocations_used;
+    uint32_t placements_used, templates_used, commands_used, marks_saved;
+    uint32_t first_tick, control_tick, frames, locked_ticks, combined;
+    double first_ms, control_ms, controlled_frame_ms;
+    uint32_t blocks_initial, blocks_loaded, blocks_pending, block_batches;
+    uint32_t lights_queued, lights_loaded, lights_pending, lights_retired, lights_failed;
+} MmlLoadingState;
+
+typedef struct MmlLoadingModel {
+    uint32_t size, ready, pending;
+    char path[512]; /* UTF-8, copied. No native object escapes the pool. */
+} MmlLoadingModel;
+
+/* One native loop per frame. A provider can support either loop.
+ * A nonzero cap is in frames per real second (20..10000). Zero removes
+ * the wait. Per-loop stall clamps and game time scaling still apply. */
+#define MML_PACE_GAME 0x01u
+#define MML_PACE_MENU 0x02u
+typedef struct MmlPacingPolicy {
+    uint32_t size, loops, max_fps, reserved; /* reserved must be zero */
+} MmlPacingPolicy;
+
+typedef struct MmlPacingState {
+    uint32_t size, supported, owned, generation;
+    MmlPacingPolicy policy; /* loops=0 while no mod owns the clock */
+    uint32_t loop, active, step_ms, duration_ns; /* before cutscene scaling, step_ms may be zero */
+    float frame_ms, fps, steps_per_second, carry_ms; /* fractional frame and retained timer fraction */
+    uint64_t frames, sub_ms_frames, steps, elapsed_ms; /* cumulative across both loops */
+    uint64_t actor_steps, small_rotations; /* native movement and rotation corrections */
+} MmlPacingState;
+
 typedef struct MmlHost {
     uint32_t size;          /* sizeof(MmlHost) as the loader built it */
     uint32_t api_version;   /* MML_API_VERSION of the loader */
 
     /* ---- identity */
-    const char *(*game_build)(void);             /* "1.2", "1.0", or "unknown" (the loader still runs: no game hooks) */
+    const char *(*game_build)(void);             /* "1.2", "1.0", "mafia-re-x86", "mafia-re-x64" or "unknown" */
     const char *(*game_dir)(void);               /* the game's folder, with a trailing backslash */
     const char *(*mod_id)(const MmlMod *mod);
     const char *(*mod_dir)(const MmlMod *mod);   /* the mod's folder (its manifest, its files), trailing backslash */
@@ -1874,7 +1959,8 @@ typedef struct MmlHost {
     /* ---- questions to the world: the game's own collision tests (both builds; docs/MODDING.md "Questions to the
      * world"). `what`: MML_WORLD_STATIC (buildings, the ground, fences, poles), MML_WORLD_MOVING (people, cars,
      * doors: the game's moving objects), both; MML_WORLD_NO_PEOPLE, MML_WORLD_NO_CARS leave those out. `ignore`:
-     * an actor whose own objects are passed (the shooter's, the player's), or NULL. 1: hit, filled; 0: nothing (or no
+     * an actor whose own objects are passed, an individual traffic pedestrian element, or NULL. A pedestrian
+     * excludes only its own primitive, even when others share its owner. 1: hit, filled; 0: nothing (or no
      * mission). Called on the game thread (any event of the mod's, a command). */
     int (*world_ray)(MmlMod *mod, const float from[3], const float to[3], uint32_t what, void *ignore, MmlHit *hit);
     /* a sphere of `radius` moved from `from` to `to`: where it stops (hit->pos: its centre there), what it touched */
@@ -2495,7 +2581,9 @@ typedef struct MmlHost {
     int (*vehicle_support_hook)(MmlMod *mod, MmlVehicleSupportFn fn, void *user);
     /* As actor_meshes, with explicit visibility selection. HIDDEN_ROOT traverses an actor model whose root
      * is switched off (the player car can be hidden by its camera). Child visibility and nested model
-     * exclusions still apply. No visibility state is changed. Unknown flags return -1. Game thread. */
+     * exclusions still apply. SKINNED also returns the current LOD 0 positions and normals of CPU-skinned
+     * SNGM and SMMR visuals. Unavailable streams are omitted. No visibility state is changed.
+     * Unknown flags return -1. Game thread. */
     int (*actor_meshes_ex)(MmlMod *mod, void *actor, uint32_t flags, MmlMeshPiece *out, int max);
     /* A main-world camera provider, one per owner. The bridge's camera.set has precedence, then providers
      * in descending priority (ties newest registration first), then the legacy camera_override slot.
@@ -2701,9 +2789,33 @@ typedef struct MmlHost {
     int (*ffb_mute)(MmlMod *mod, int enabled);
     int (*ffb_state)(MmlMod *mod, MmlFfbState *out);
     int (*ffb_device)(MmlMod *mod, int joystick_index, MmlFfbDevice *out);
+    /* Game thread. Set out->size. The stopped engine reports zero RPM. */
+    int (*car_drive_state)(MmlMod *mod, void *car, MmlCarDriveState *out);
+    /* Let a resting car reach the next native physics step. Does not change
+     * its pose, velocities, inputs or step owner. Game thread, 0 on failure. */
+    int (*vehicle_wake)(MmlMod *mod, void *car);
+    /* Game thread. Current car, or the last car tracked by the game's
+     * speedometer when on foot. Borrowed actor, NULL if unavailable. */
+    void *(*player_car)(MmlMod *mod);
+    /* Game thread. Check each member with MML_HAS. Set size on input/output.
+     * 1 on success. A policy replaces this owner's claims atomically.
+     * NULL releases them. A read copies an exact resident range (count=0
+     * queries length). Model indices are local to the current catalog. */
+    int (*loading_state)(MmlMod *mod, MmlLoadingState *out);
+    int (*loading_policy)(MmlMod *mod, const MmlLoadingPolicy *policy);
+    int (*loading_read)(MmlMod *mod, const char *path, uint32_t offset, void *dst, uint32_t count, uint32_t *length);
+    int (*loading_model)(MmlMod *mod, uint32_t index, MmlLoadingModel *out);
+    int (*loading_prioritize)(MmlMod *mod, const char *path);
+    /* Optional, game thread, 1 on success. Set size first. Any live mod
+     * may sample. One owner may set or replace the policy. NULL releases
+     * this caller's claim. Unload and fault release it automatically.
+     * MML_EVENT_FRAME follows display, MML_EVENT_MISSION_TICK follows play. */
+    int (*pacing_state)(MmlMod *mod, MmlPacingState *out);
+    int (*pacing_policy)(MmlMod *mod, const MmlPacingPolicy *policy);
 } MmlHost;
 
 #define MML_ACTOR_MESH_HIDDEN_ROOT 0x1u
+#define MML_ACTOR_MESH_SKINNED    0x2u
 /* bullet_shape(NULL, MML_BULLET_EXTERNAL_SHAPE) lets projectile_trace supply the corpse's surface. */
 #define MML_BULLET_EXTERNAL_SHAPE (-1)
 

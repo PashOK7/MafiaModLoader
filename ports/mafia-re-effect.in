@@ -1,0 +1,24 @@
+// The native call can return by multiple paths, including early exits.
+// Copy shotgun direction before scatter. Explosion takes position by reference.
+class MmlAfterEffect {
+    MmlEngineEffect data;
+    const S_vector *position;
+public:
+    MmlAfterEffect(int kind, void *source, const S_vector *p, const S_vector *d,
+                   float damage, float range, int count) : position(p) {
+        data.kind = kind;
+        data.actor = source;
+        data.dir[0] = d ? d->x : 0;
+        data.dir[1] = d ? d->y : 0;
+        data.dir[2] = d ? d->z : 0;
+        data.damage = damage;
+        data.range = range;
+        data.count = count;
+    }
+    ~MmlAfterEffect() {
+        data.pos[0] = position ? position->x : 0;
+        data.pos[1] = position ? position->y : 0;
+        data.pos[2] = position ? position->z : 0;
+        mml_engine_effect(&data);
+    }
+};

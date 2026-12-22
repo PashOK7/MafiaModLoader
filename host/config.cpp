@@ -443,6 +443,27 @@ bool Tend(const std::string &id, Config &c, DWORD now, LONGLONG nowMs) {
 }
 } // namespace
 
+#ifdef MML_ENGINE_PORT
+// The engine can unload its runtime while the process still exists. Do
+// not leave outstanding directory I/O writing into the host's buffers.
+void EngineConfigStop() {
+    for (auto &[key, watch] : g_watches) {
+        if (watch->handle != INVALID_HANDLE_VALUE) {
+            if (watch->pending) {
+                DWORD bytes;
+                CancelIoEx(watch->handle, &watch->ov);
+                GetOverlappedResult(watch->handle, &watch->ov, &bytes, TRUE);
+            }
+            CloseHandle(watch->handle);
+        }
+        delete watch;
+    }
+    g_watches.clear();
+    g_configs.clear();
+    g_dataDirs.clear();
+}
+#endif
+
 void ConfigFrame() {
     DWORD now = GetTickCount();
     LONGLONG nowMs = NowMs();

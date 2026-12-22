@@ -1,0 +1,26 @@
+MmlEngineHit event;
+    event.human = this;
+    event.attacker = act;
+    event.type = type;
+    event.part = part;
+    event.was_alive = 0;
+    event.damage = damage;
+    event.dir[0] = sourceDir.x;
+    event.dir[1] = sourceDir.y;
+    event.dir[2] = sourceDir.z;
+    event.pos[0] = sourcePos.x;
+    event.pos[1] = sourcePos.y;
+    event.pos[2] = sourcePos.z;
+    int decision = mml_engine_human_hit(&event, 0);
+    if (decision < 0) return false;
+    struct MmlAfterHit {
+        MmlEngineHit *hit;
+        MmlAfterHit(MmlEngineHit *p) : hit(p) {}
+        ~MmlAfterHit() { if (hit) mml_engine_human_hit(hit, 1); }
+    } notify(decision > 0 ? &event : NULL);
+    type = event.type;
+    part = event.part;
+    act = (C_actor *)event.attacker;
+    damage = event.damage;
+    const S_vector dir(event.dir[0], event.dir[1], event.dir[2]);
+    const S_vector pos(event.pos[0], event.pos[1], event.pos[2]);

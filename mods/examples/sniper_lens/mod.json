@@ -5,7 +5,9 @@
   "type": "native",
   "entry": "sniper_lens.dll",
   "enabled": false,
-  "builds": ["1.2", "1.0"],
+  "builds": ["1.2", "1.0", "mafia-re-x64"],
+  "requires_sdk": ["scope_lens_set", "scope_lens_state", "config_number", "command", "reply_append", "subscribe"],
+  "requires_events": ["CONFIG_CHANGED"],
   "load_order": 100,
   "depends": [],
   "settings": {

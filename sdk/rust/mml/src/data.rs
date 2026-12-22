@@ -142,6 +142,57 @@ unsafe extern "C-unwind" fn on_file<F: FnMut(&str, &str) -> bool>(name: *const c
 }
 
 impl Host {
+    /// Game thread. Sample the display and simulation clocks independently.
+    pub fn pacing_state(&self) -> Option<sys::MmlPacingState> {
+        let mut out: sys::MmlPacingState = unsafe { core::mem::zeroed() };
+        out.size = core::mem::size_of_val(&out) as u32;
+        (unsafe { host_fn!(self, pacing_state)?(self.module, &mut out) } != 0).then_some(out)
+    }
+    /// Claim the clock or change this mod's policy. None releases it.
+    pub fn pacing_policy(&self, policy: Option<&sys::MmlPacingPolicy>) -> bool {
+        let Some(set) = host_fn!(self, pacing_policy) else { return false };
+        let mut p = policy.copied();
+        if let Some(fields) = &mut p {
+            fields.size = core::mem::size_of_val(fields) as u32;
+        }
+        unsafe { set(self.module, p.as_ref().map_or(ptr::null(), |v| v)) != 0 }
+    }
+    /// Game thread. A copy of the active loading service and latest entry measurements.
+    pub fn loading_state(&self) -> Option<sys::MmlLoadingState> {
+        let mut out: sys::MmlLoadingState = unsafe { core::mem::zeroed() };
+        out.size = core::mem::size_of_val(&out) as u32;
+        (unsafe { host_fn!(self, loading_state)?(self.module, &mut out) } != 0).then_some(out)
+    }
+    /// Atomically replace this mod's claims. None releases all of them.
+    pub fn loading_policy(&self, policy: Option<&sys::MmlLoadingPolicy>) -> bool {
+        let Some(set) = host_fn!(self, loading_policy) else { return false };
+        let mut p = policy.copied();
+        if let Some(fields) = &mut p {
+            fields.size = core::mem::size_of_val(fields) as u32;
+        }
+        unsafe { set(self.module, p.as_ref().map_or(ptr::null(), |v| v)) != 0 }
+    }
+    /// Copy an exact resident range. Returns the file length, also for an empty slice.
+    pub fn loading_read(&self, path: &str, offset: u32, dst: &mut [u8]) -> Option<u32> {
+        let name = cstring(path);
+        let count = u32::try_from(dst.len()).ok()?;
+        let mut length = 0;
+        let ok = unsafe { host_fn!(self, loading_read)?(self.module, name.as_ptr(), offset,
+            dst.as_mut_ptr().cast(), count, &mut length) };
+        (ok != 0).then_some(length)
+    }
+    /// Current catalog entry, including ready and pending flags.
+    pub fn loading_model(&self, index: u32) -> Option<sys::MmlLoadingModel> {
+        let mut out: sys::MmlLoadingModel = unsafe { core::mem::zeroed() };
+        out.size = core::mem::size_of_val(&out) as u32;
+        (unsafe { host_fn!(self, loading_model)?(self.module, index, &mut out) } != 0).then_some(out)
+    }
+    /// Prioritize an eligible pending model without taking ownership of it.
+    pub fn loading_prioritize(&self, path: &str) -> bool {
+        let Some(request) = host_fn!(self, loading_prioritize) else { return false };
+        unsafe { request(self.module, cstring(path).as_ptr()) != 0 }
+    }
+
     // ---- a mod's own files in the game
     /// A game file answered from a file of the mod's choosing (absolute, or relative to the mod's folder); None:
     /// taken back
@@ -269,5 +320,81 @@ impl Host {
     }
     pub fn save_get_json<T: serde::de::DeserializeOwned>(&self, scope: i32, key: &str) -> Option<T> {
         serde_json::from_slice(&self.save_get(scope, key)?).ok()
+    }
+}
+
+#[cfg(test)]
+mod loading_tests {
+    use super::*;
+    use core::mem::{offset_of, size_of, zeroed};
+
+    #[test]
+    fn optional_display_clock() {
+        unsafe extern "C" fn stats(_: *mut sys::MmlMod, out: *mut sys::MmlPacingState) -> i32 {
+            (*out).frames = 1u64 << 36;
+            ((*out).size as usize == size_of::<sys::MmlPacingState>()) as i32
+        }
+        unsafe extern "C" fn set(_: *mut sys::MmlMod, p: *const sys::MmlPacingPolicy) -> i32 {
+            (p.is_null() || ((*p).size as usize == size_of::<sys::MmlPacingPolicy>()
+                && (*p).loops == sys::MML_PACE_GAME && (*p).max_fps == 144)) as i32
+        }
+        let mut table: sys::MmlHost = unsafe { zeroed() };
+        table.pacing_state = Some(stats);
+        table.pacing_policy = Some(set);
+        table.size = offset_of!(sys::MmlHost, pacing_state) as u32;
+        let old = Host { raw: &table, module: ptr::null_mut() };
+        assert!(old.pacing_state().is_none() && !old.pacing_policy(None));
+        table.size = size_of::<sys::MmlHost>() as u32;
+        let host = Host { raw: &table, module: ptr::null_mut() };
+        assert_eq!(host.pacing_state().unwrap().frames, 1u64 << 36);
+        let p = sys::MmlPacingPolicy { size: 0, loops: sys::MML_PACE_GAME, max_fps: 144, reserved: 0 };
+        assert!(host.pacing_policy(Some(&p)) && host.pacing_policy(None));
+    }
+
+    unsafe extern "C" fn snapshot(_: *mut sys::MmlMod, out: *mut sys::MmlLoadingState) -> i32 {
+        (*out).ram_bytes = 5u64 << 30;
+        ((*out).size as usize == size_of::<sys::MmlLoadingState>()) as i32
+    }
+
+    unsafe extern "C" fn claim(_: *mut sys::MmlMod, p: *const sys::MmlLoadingPolicy) -> i32 {
+        (p.is_null() || ((*p).size as usize == size_of::<sys::MmlLoadingPolicy>()
+            && (*p).mask == sys::MML_LOAD_BLOCKS)) as i32
+    }
+
+    unsafe extern "C" fn read(_: *mut sys::MmlMod, _: *const c_char, offset: u32,
+                              dst: *mut c_void, count: u32, length: *mut u32) -> i32 {
+        let bytes = b"ready";
+        if offset > 5 || count > 5 - offset { return 0; }
+        ptr::copy_nonoverlapping(bytes.as_ptr().add(offset as usize), dst.cast(), count as usize);
+        *length = 5;
+        1
+    }
+
+    #[test]
+    fn optional_loading_members_and_ranges() {
+        // All function slots are nullable. Simulate an older, shorter table
+        // with working callbacks just past its advertised end.
+        let mut table: sys::MmlHost = unsafe { zeroed() };
+        table.size = offset_of!(sys::MmlHost, loading_state) as u32;
+        table.loading_state = Some(snapshot);
+        table.loading_policy = Some(claim);
+        table.loading_read = Some(read);
+        let old = Host { raw: &table, module: ptr::null_mut() };
+        assert!(old.loading_state().is_none());
+        assert!(!old.loading_policy(None));
+        assert_eq!(old.loading_read("file", 0, &mut []), None);
+        table.size = size_of::<sys::MmlHost>() as u32;
+        let host = Host { raw: &table, module: ptr::null_mut() };
+        assert_eq!(host.loading_state().unwrap().ram_bytes, 5u64 << 30);
+        let mut p: sys::MmlLoadingPolicy = unsafe { zeroed() };
+        p.mask = sys::MML_LOAD_BLOCKS;
+        assert!(host.loading_policy(Some(&p)) && host.loading_policy(None));
+        assert_eq!(host.loading_read("file", 0, &mut []), Some(5));
+        let mut buf = [0; 3];
+        assert_eq!(host.loading_read("file", 2, &mut buf), Some(5));
+        assert_eq!(&buf, b"ady");
+        assert_eq!(host.loading_read("file", u32::MAX, &mut buf), None);
+        assert!(host.loading_model(0).is_none());
+        assert!(!host.loading_prioritize("model"));
     }
 }

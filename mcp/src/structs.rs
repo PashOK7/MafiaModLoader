@@ -536,8 +536,20 @@ mod tests {
         let p = st.placed(h, 0);
         assert!(p.iter().any(|(o, f, _)| *o == 0x644 && f.name == "health"));
         assert!(p.iter().any(|(o, f, owner)| *o == 0x68 && f.name == "frame" && *owner == "C_actor"));
-        // the inventory is embedded, its items' size known
-        assert_eq!(st.elem_size(&parse_ty("G_Inventory").0, 1), Some(0xE0));
+        // The flag at +E0 and the alignment padding still belong to the inventory.
+        let inventory = st.find("G_Inventory").unwrap();
+        let flag = inventory.fields.iter().find(|f| f.name == "report_to_console").unwrap();
+        let field = h.fields.iter().find(|f| f.name == "inventory").unwrap();
+        let mission = st.find("C_mission").unwrap();
+        let name = mission.fields.iter().find(|f| f.name == "name").unwrap();
+        for build in 0..2 {
+            let size = st.elem_size(&parse_ty("G_Inventory").0, build).unwrap();
+            assert_eq!(flag.off[build], Some(0xE0));
+            assert!(size > flag.off[build].unwrap());
+            assert_eq!(field.off[build].unwrap() + size, 0x564);
+            assert_eq!(name.off[build], Some(0x68));
+            assert_eq!(name.ty, "str");
+        }
         // C_Vehicle in 1.0 is 1.2's + 0x7C past its start (game_build.h)
         let v = st.find("C_Vehicle").expect("C_Vehicle");
         let speed = v.fields.iter().find(|f| f.name == "speed").expect("speed");

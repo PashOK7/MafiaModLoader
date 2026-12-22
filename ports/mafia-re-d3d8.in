@@ -1,0 +1,33 @@
+// Win32 has native frame callbacks in the source build. Keep their clock
+// and device lifetime even when drawing through the private DXVK renderer.
+// Only borrow D3D9 for a device made by this matching factory.
+typedef void *(__cdecl *MmlBorrowFn)(IDirect3DDevice8 *);
+static MmlBorrowFn mmlBorrow;
+static long __cdecl mmlNativePresent(void *ctx)
+{
+    return ((IDirect3DDevice8 *)ctx)->Present(NULL, NULL, NULL, NULL);
+}
+static IDirect3D8 *MmlFactory()
+{
+    typedef IDirect3D8 *(WINAPI *Factory)(UINT);
+    static HMODULE adapter = NULL;
+    mmlBorrow = NULL;
+    if (!adapter) {
+        WCHAR path[MAX_PATH];
+        const WCHAR suffix[] = L"mml\\runtime\\mafia-re-x86\\MmlD3D8.dll";
+        DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH);
+        if (!n || n >= MAX_PATH) return NULL;
+        while (n && path[n - 1] != '\\') --n;
+        if (!n || n + sizeof suffix / sizeof *suffix > MAX_PATH) return NULL;
+        memcpy(path + n, suffix, sizeof suffix);
+        // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32
+        adapter = LoadLibraryExW(path, NULL, 0x900);
+    }
+    if (!adapter) return NULL;
+    Factory create = (Factory)GetProcAddress(adapter, "Direct3DCreate8");
+    MmlBorrowFn borrow = (MmlBorrowFn)GetProcAddress(adapter, "MmlBorrowD3D9");
+    if (!create || !borrow) return NULL;
+    IDirect3D8 *factory = create(D3D_SDK_VERSION);
+    if (factory) mmlBorrow = borrow;
+    return factory;
+}

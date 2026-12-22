@@ -31,23 +31,83 @@
 #include <cstring>
 #include <vector>
 #include "json.hpp"
+#include "mml/engine_world.h"
+#ifdef MML_ENGINE_PORT
+#include "../ports/scene.h"
+#include "../ports/recovery.h"
+#include "../ports/services.h"
+#else
 #include "mml/game/game_build.h"
 #include "mml/game/game.h"
+#endif
 
 using json = nlohmann::json;
 
 namespace host {
 namespace {
 
-constexpr int kStaticGrid = 0x284, kDynamicGrid = 0x28C, kExclArray = 0x2B8, kExclCount = 0x2BC, kExclThird = 0x2B0;
-constexpr int kObjOwner = 0x44, kObjClasses = 8;
+// All graph pointers have native alignment. The grid headers and
+// primitive flags keep their 32-bit representation on both widths.
+struct Triangle {
+    unsigned flags;
+    const float *corners[3];
+    float plane[4];
+};
+struct Moving {
+    unsigned flags;
+    void *frame;
+    unsigned classes;
+    void *cell;
+    float sphere[4], cylinder, low[3], high[3];
+    const float *matrix, *inverse;
+    void *owner;
+};
+static_assert(offsetof(Triangle, plane) == 4 * sizeof(void *));
+static_assert(offsetof(Moving, owner) == (sizeof(void *) == 8 ? 0x60 : 0x44));
+static_assert(offsetof(Moving, matrix) == (sizeof(void *) == 8 ? 0x50 : 0x3c));
+constexpr int kCells = sizeof(void *) == 8 ? 0x38 : 0x2c;
+constexpr int kCellBegin = sizeof(void *) == 8 ? 8 : 12; // VC6 vector carries the allocator
 
-using LineFn = void *(__thiscall *)(void *coll, const V3 *from, const V3 *delta, V3 *hit, V3 *normal, uint32_t moving, uint32_t stat);
-using SweepFn = void *(__stdcall *)(const V3 *from, const V3 *delta, float radius, V3 *at, V3 *normal, uint32_t moving, uint32_t stat);
-using ExcludeFn = void(__thiscall *)(void *coll, void *objects, int count, int third);
+template<class T> T &Field(void *at, size_t offset) {
+    return *reinterpret_cast<T *>(static_cast<uint8_t *>(at) + offset);
+}
+#ifdef MML_ENGINE_PORT
+const MmlEngineCollision &Binding() { return *engine::world.collision; }
+bool Known() { return EngineCollisionReady(); }
+bool InWorld() { return engine::ready(); }
+void *PlayerActor() { return engine::player(); }
+V3 ActorPoint(void *a) {
+    MmlVec3 p{};
+    ActorWorldPosition(a, &p);
+    return {p.x, p.y, p.z};
+}
+#else
+using LineFn = void *(__thiscall *)(void *, const float *, const float *, float *, float *, uint32_t, uint32_t);
+using SweepFn = void *(__stdcall *)(const float *, const float *, float, float *, float *, uint32_t, uint32_t);
+using ExcludeFn = void(__thiscall *)(void *, void *, unsigned, void *);
 
-uint8_t *Coll() { return static_cast<uint8_t *>(game::Collision()); }
 bool Known() { return game::g_exe && game::Exe().testLineAll && game::Exe().collExclude && game::Exe().sphereSweep; }
+bool InWorld() { return game::g_exe && game::Mission(); }
+void *PlayerActor() { return game::Player(); }
+V3 ActorPoint(void *a) { return game::ActorWorldPos(a); }
+const MmlEngineCollision &Binding() {
+    static const MmlEngineCollision c{
+        sizeof(MmlEngineCollision), game::Collision(), 0x284, 0x28c, 0x2b0, 0x2b8, 0x2bc,
+        [](void *self, const float *from, const float *d, float *at, float *n, unsigned m, unsigned s) {
+            return reinterpret_cast<LineFn>(game::Exe().testLineAll)(self, from, d, at, n, m, s);
+        },
+        [](void *, const float *from, const float *d, float r, float *at, float *n, unsigned m, unsigned s) {
+            return reinterpret_cast<SweepFn>(game::Exe().sphereSweep)(from, d, r, at, n, m, s);
+        },
+        [](void *self, void *array, unsigned count, void *callback) {
+            reinterpret_cast<ExcludeFn>(game::Exe().collExclude)(self, array, count, callback);
+        },
+        reinterpret_cast<const void *>(game::Exe().materials),
+        reinterpret_cast<const unsigned *>(game::Exe().materialCount)
+    };
+    return c;
+}
+#endif
 
 uintptr_t g_faultAt;
 int Note(EXCEPTION_POINTERS *e) {
@@ -59,16 +119,16 @@ template <class F> DWORD Guarded(F &f) {
 }
 
 // The grids, or null (no mission: no collision loaded).
-uint8_t *StaticGrid() { return game::at<uint8_t *>(Coll(), kStaticGrid); }
-uint8_t *DynamicGrid() { return game::at<uint8_t *>(Coll(), kDynamicGrid); }
+uint8_t *StaticGrid() { return Field<uint8_t *>(Binding().self, Binding().level); }
+uint8_t *DynamicGrid() { return Field<uint8_t *>(Binding().self, Binding().dynamic_grid); }
 
 // Each moving object whose cell overlaps [lo, hi] (one cell further out: objects are filed by their centre).
 template <class F> void EachMoving(const V3 &lo, const V3 &hi, F f) {
     uint8_t *grid = DynamicGrid();
     if (!grid) return;
     const float *hdr = reinterpret_cast<const float *>(grid);
-    uint32_t nx = game::at<uint32_t>(grid, 0x10), nz = game::at<uint32_t>(grid, 0x14);
-    uint32_t **cells = game::at<uint32_t **>(grid, 0x18);
+    uint32_t nx = Field<uint32_t>(grid, 0x10), nz = Field<uint32_t>(grid, 0x14);
+    uint32_t **cells = Field<uint32_t **>(grid, 0x18);
     if (!cells || !nx || !nz || !(hdr[2] > 0) || !(hdr[3] > 0) || nx > 4096 || nz > 4096) return;
     int x0 = std::max(0, static_cast<int>(std::floor((lo.x - hdr[0]) / hdr[2])) - 1);
     int x1 = std::min(static_cast<int>(nx) - 1, static_cast<int>(std::floor((hi.x - hdr[0]) / hdr[2])) + 1);
@@ -78,7 +138,8 @@ template <class F> void EachMoving(const V3 &lo, const V3 &hi, F f) {
         for (int x = x0; x <= x1; x++) {
             uint32_t *cell = cells[nx * z + x];
             if (!cell) continue;
-            uint32_t **b = reinterpret_cast<uint32_t **>(cell[3]), **e = reinterpret_cast<uint32_t **>(cell[4]);
+            auto **b = Field<uint32_t **>(cell, kCellBegin);
+            auto **e = Field<uint32_t **>(cell, kCellBegin + sizeof(void *));
             if (!b || e < b || e - b > 100000) continue;
             for (uint32_t **it = b; it < e; it++)
                 if (*it) f(*it);
@@ -90,8 +151,8 @@ template <class F> void EachStatic(const V3 &lo, const V3 &hi, F f) {
     uint8_t *grid = StaticGrid();
     if (!grid) return;
     const float *hdr = reinterpret_cast<const float *>(grid);
-    uint32_t nx = game::at<uint32_t>(grid, 0x18), nz = game::at<uint32_t>(grid, 0x1C);
-    uint32_t **cells = game::at<uint32_t **>(grid, 0x2C);
+    uint32_t nx = Field<uint32_t>(grid, 0x18), nz = Field<uint32_t>(grid, 0x1C);
+    uint32_t **cells = Field<uint32_t **>(grid, kCells);
     if (!cells || !nx || !nz || !(hdr[4] > 0) || !(hdr[5] > 0) || nx > 4096 || nz > 4096) return;
     int x0 = std::max(0, static_cast<int>(std::floor((lo.x - hdr[0]) / hdr[4])));
     int x1 = std::min(static_cast<int>(nx) - 1, static_cast<int>(std::floor((hi.x - hdr[0]) / hdr[4])));
@@ -103,7 +164,7 @@ template <class F> void EachStatic(const V3 &lo, const V3 &hi, F f) {
             uint32_t *cell = cells[nx * z + x];
             if (!cell) continue;
             uint32_t n = cell[0];
-            uint32_t **prims = reinterpret_cast<uint32_t **>(cell[1]);
+            auto **prims = Field<uint32_t **>(cell, sizeof(void *));
             if (!prims || n > 200000) continue;
             for (uint32_t i = 0; i < n; i++) if (prims[i]) seen.push_back(prims[i]);
         }
@@ -120,28 +181,40 @@ uint32_t StaticMask(uint32_t what) { return what & MML_WORLD_STATIC ? 0u : 0xFFF
 
 // The moving objects an actor owns, near it.
 void OwnedObjects(void *actor, std::vector<void *> *out) {
-    V3 c = game::ActorWorldPos(actor);
+    // A traffic element is not a C_actor. Its primitive is embedded in the
+    // element and owned by the traffic manager, shared by other walkers.
+    // Looking up the element's "actor frame" reads a position as a pointer.
+    if (PedestrianKnown(actor)) {
+#ifdef MML_ENGINE_PORT
+        if (!EngineRecoveryReady()) return;
+        const auto offset = engine::recovery.collision;
+#else
+        constexpr unsigned offset = 0xC4; // same object as for get-up and hit exclusions
+#endif
+        out->push_back(static_cast<unsigned char *>(actor) + offset);
+        return;
+    }
+    V3 c = ActorPoint(actor);
     EachMoving(c - V3{12, 12, 12}, c + V3{12, 12, 12}, [&](uint32_t *o) {
-        if (game::at<void *>(o, kObjOwner) == actor && out->size() < 64 && std::find(out->begin(), out->end(), o) == out->end()) out->push_back(o);
+        if (reinterpret_cast<const Moving *>(o)->owner == actor && out->size() < 64 && std::find(out->begin(), out->end(), o) == out->end()) out->push_back(o);
     });
 }
 
 // A test with an actor's objects passed: the exclusion list set the game's way and put back after (each step
 // guarded on its own, so a fault in the test still puts the list back).
-struct Exclusion { void *array; uint32_t count, third; bool on; };
+struct Exclusion { void *array; unsigned count; void *callback; bool on; };
 void SetExclusion(std::vector<void *> &objs, Exclusion *saved) {
-    uint8_t *c = Coll();
-    saved->array = game::at<void *>(c, kExclArray);
-    saved->count = game::at<uint32_t>(c, kExclCount);
-    saved->third = game::at<uint32_t>(c, kExclThird);
-    reinterpret_cast<ExcludeFn>(game::Exe().collExclude)(c, objs.data(), static_cast<int>(objs.size()), 0);
+    const auto &c = Binding();
+    saved->array = Field<void *>(c.self, c.owners);
+    saved->count = Field<unsigned>(c.self, c.count);
+    saved->callback = Field<void *>(c.self, c.callback);
     saved->on = true;
+    c.exclude(c.self, objs.data(), static_cast<unsigned>(objs.size()), nullptr);
 }
 void PutExclusionBack(const Exclusion &saved) {
-    uint8_t *c = Coll();
-    reinterpret_cast<ExcludeFn>(game::Exe().collExclude)(c, saved.array, static_cast<int>(saved.count), static_cast<int>(saved.third));
-    // (a null array makes the count 0: the count as it was)
-    if (!saved.array) game::at<uint32_t>(c, kExclCount) = saved.count;
+    const auto &c = Binding();
+    c.exclude(c.self, saved.array, saved.count, saved.callback);
+    if (!saved.array) Field<unsigned>(c.self, c.count) = saved.count;
 }
 // test() run with `ignore`'s objects passed; a fault anywhere: its code, the list put back.
 template <class F> DWORD Excluding(void *ignore, F test) {
@@ -152,7 +225,13 @@ template <class F> DWORD Excluding(void *ignore, F test) {
         if (DWORD ex = Guarded(own)) return ex;
         if (!objs.empty()) {
             auto set = [&]() { SetExclusion(objs, &saved); };
-            if (DWORD ex = Guarded(set)) return ex;
+            if (DWORD ex = Guarded(set)) {
+                if (saved.on) {
+                    auto back = [&]() { PutExclusionBack(saved); };
+                    Guarded(back);
+                }
+                return ex;
+            }
         }
     }
     DWORD ex = Guarded(test);
@@ -174,32 +253,33 @@ void Fill(const uint32_t *prim, const V3 &from, const V3 &to, const V3 &at, cons
     hit->flags = prim[0];
     hit->prim = prim;
     if (IsMoving(prim[0])) {
-        hit->actor = game::at<void *>(const_cast<uint32_t *>(prim), kObjOwner);
-        hit->classes = prim[kObjClasses / 4];
+        const auto *object = reinterpret_cast<const Moving *>(prim);
+        hit->actor = object->owner;
+        hit->classes = object->classes;
     }
 }
 
 int Ray(const V3 &from, const V3 &to, uint32_t what, void *ignore, MmlHit *hit, std::string *why) {
     if (!Known()) { *why = "this build's collision tests are not known"; return 0; }
-    if (!game::Mission() || !StaticGrid()) { *why = "no mission (no collision loaded)"; return 0; }
+    if (!InWorld() || !StaticGrid()) { *why = "no mission (no collision loaded)"; return 0; }
     int r = 0;
     auto f = [&]() {
         V3 delta = to - from, at{}, n{};
-        void *p = reinterpret_cast<LineFn>(game::Exe().testLineAll)(Coll(), &from, &delta, &at, &n, MovingMask(what), StaticMask(what));
+        void *p = Binding().line(Binding().self, &from.x, &delta.x, &at.x, &n.x, MovingMask(what), StaticMask(what));
         if (p) { Fill(static_cast<const uint32_t *>(p), from, to, at, n, hit); r = 1; }
     };
-    if (Excluding(ignore, f)) { *why = "the ray faulted (" + DescribeAddress(g_faultAt) + ")"; return 0; }
+    if (Excluding(what & MML_WORLD_MOVING ? ignore : nullptr, f)) { *why = "the ray faulted (" + DescribeAddress(g_faultAt) + ")"; return 0; }
     return r;
 }
 
 int Sweep(const V3 &from, const V3 &to, float radius, uint32_t what, void *ignore, MmlHit *hit, std::string *why) {
     if (!Known()) { *why = "this build's collision tests are not known"; return 0; }
-    if (!game::Mission() || !StaticGrid()) { *why = "no mission (no collision loaded)"; return 0; }
+    if (!InWorld() || !StaticGrid()) { *why = "no mission (no collision loaded)"; return 0; }
     if (!(radius > 0.001f) || radius > 50) { *why = "radius: 0.001 to 50 metres"; return 0; }
     int r = 0;
     auto f = [&]() {
         V3 delta = to - from, at{}, n{};
-        void *p = reinterpret_cast<SweepFn>(game::Exe().sphereSweep)(&from, &delta, radius, &at, &n, MovingMask(what), StaticMask(what));
+        void *p = Binding().sphere(Binding().self, &from.x, &delta.x, radius, &at.x, &n.x, MovingMask(what), StaticMask(what));
         if (p) {
             Fill(static_cast<const uint32_t *>(p), from, to, at, n, hit);
             float l = std::sqrt(Dot(n, n));
@@ -207,10 +287,11 @@ int Sweep(const V3 &from, const V3 &to, float radius, uint32_t what, void *ignor
             r = 1;
         }
     };
-    if (Excluding(ignore, f)) { *why = "the sweep faulted (" + DescribeAddress(g_faultAt) + ")"; return 0; }
+    if (Excluding(what & MML_WORLD_MOVING ? ignore : nullptr, f)) { *why = "the sweep faulted (" + DescribeAddress(g_faultAt) + ")"; return 0; }
     return r;
 }
 
+#ifndef MML_ENGINE_PORT
 struct Near { void *actor; float d; };
 int NearActors(const V3 &at, float radius, int type, std::vector<Near> *out) {
     if (!game::g_exe || !game::Mission()) return 0;
@@ -236,6 +317,7 @@ int NearActors(const V3 &at, float radius, int type, std::vector<Near> *out) {
     return static_cast<int>(out->size());
 }
 
+#endif
 void SetAxes(MmlShape *s, const float *m) {
     for (int i = 0; i < 3; i++) {
         V3 r{m[i * 4], m[i * 4 + 1], m[i * 4 + 2]};
@@ -259,53 +341,65 @@ void BoxShape(MmlShape *s, const float *m, const float *mn, const float *mx) {
 
 // A static primitive as a shape; false: a kind not known.
 bool StaticShape(const uint32_t *pr, MmlShape *s) {
-    const float *f = reinterpret_cast<const float *>(pr);
     std::memset(s, 0, sizeof *s);
     s->flags = pr[0];
     s->prim = pr;
     unsigned type = pr[0] & 0xFF;
     if (type >= 1 && type <= 7) {
-        const float *v[3] = {reinterpret_cast<const float *>(pr[1]), reinterpret_cast<const float *>(pr[2]), reinterpret_cast<const float *>(pr[3])};
+        const auto *tri = reinterpret_cast<const Triangle *>(pr);
+        const auto *v = tri->corners;
         if (!v[0] || !v[1] || !v[2]) return false;
         s->kind = MML_SHAPE_TRIANGLE;
         for (int k = 0; k < 3; k++) for (int i = 0; i < 3; i++) s->corner[k][i] = v[k][i];
-        V3 n{-f[4], -f[5], -f[6]};   // (stored into the solid)
+        V3 n{-tri->plane[0], -tri->plane[1], -tri->plane[2]};   // (stored into the solid)
         float l = std::sqrt(Dot(n, n));
         if (l > 1e-9f) n = n * (1.0f / l);
         s->normal[0] = n.x; s->normal[1] = n.y; s->normal[2] = n.z;
         return true;
     }
+    // The primitive header holds flags and one aligned native pointer.
+    const auto *f = reinterpret_cast<const float *>(reinterpret_cast<const uint8_t *>(pr) + 2 * sizeof(void *));
     switch (type) {
-    case 0x80: BoxShape(s, f + 14, f + 8, f + 11); return true;
+    case 0x80: BoxShape(s, f + 12, f + 6, f + 9); return true;
     case 0x81: {
         s->kind = MML_SHAPE_BOX;
-        for (int i = 0; i < 3; i++) { s->center[i] = (f[2 + i] + f[5 + i]) * 0.5f; s->half[i] = (f[5 + i] - f[2 + i]) * 0.5f; s->axes[i * 4] = 1; }
+        for (int i = 0; i < 3; i++) { s->center[i] = (f[i] + f[3 + i]) * 0.5f; s->half[i] = (f[3 + i] - f[i]) * 0.5f; s->axes[i * 4] = 1; }
         return true;
     }
-    case 0x82: s->kind = MML_SHAPE_SPHERE; s->center[0] = f[2]; s->center[1] = f[3]; s->center[2] = f[4]; s->half[0] = f[5]; return true;
-    case 0x83: BoxShape(s, f + 8, f + 2, f + 5); return true;
-    case 0x84: s->kind = MML_SHAPE_POLE; s->center[0] = f[2]; s->center[2] = f[3]; s->half[0] = f[4]; return true;
+    case 0x82:
+        s->kind = MML_SHAPE_SPHERE;
+        std::copy_n(f, 3, s->center);
+        s->half[0] = f[3];
+        return true;
+    case 0x83: BoxShape(s, f + 6, f, f + 3); return true;
+    case 0x84:
+        s->kind = MML_SHAPE_POLE;
+        s->center[0] = f[0];
+        s->center[2] = f[1];
+        s->half[0] = f[2];
+        return true;
     }
     return false;
 }
 
 bool MovingShape(const uint32_t *o, MmlShape *s) {
-    const float *f = reinterpret_cast<const float *>(o);
+    const auto *object = reinterpret_cast<const Moving *>(o);
     std::memset(s, 0, sizeof *s);
     s->flags = o[0];
-    s->classes = o[2];
+    s->classes = object->classes;
     s->prim = o;
-    s->actor = reinterpret_cast<void *>(o[17]);
+    s->actor = object->owner;
     unsigned type = o[0] & 0xFF;
     if (type == 0x40) {
-        const float *m = reinterpret_cast<const float *>(o[15]);
+        const float *m = object->matrix;
         if (!m) return false;
-        BoxShape(s, m, f + 9, f + 12);
+        BoxShape(s, m, object->low, object->high);
         return true;
     }
     if (type == 0x42 || type == 0x44) {
         s->kind = MML_SHAPE_SPHERE;
-        s->center[0] = f[4]; s->center[1] = f[5]; s->center[2] = f[6]; s->half[0] = f[7];
+        std::copy_n(object->sphere, 3, s->center);
+        s->half[0] = object->sphere[3];
         return true;
     }
     return false;
@@ -342,7 +436,7 @@ bool Overlaps(const MmlShape &s, const V3 &lo, const V3 &hi) {
 }
 
 int Shapes(const V3 &lo, const V3 &hi, uint32_t what, MmlShape *out, int max) {
-    if (!game::g_exe || !game::Mission() || !StaticGrid()) return 0;
+    if (!Known() || !InWorld() || !StaticGrid()) return 0;
     int n = 0;
     auto f = [&]() {
         MmlShape s;
@@ -356,7 +450,7 @@ int Shapes(const V3 &lo, const V3 &hi, uint32_t what, MmlShape *out, int max) {
             uint32_t mask = what & (MML_WORLD_NO_PEOPLE | MML_WORLD_NO_CARS);
             std::vector<const uint32_t *> seen;
             EachMoving(lo, hi, [&](uint32_t *o) {
-                if ((o[2] & mask) || std::find(seen.begin(), seen.end(), o) != seen.end()) return;
+                if ((reinterpret_cast<const Moving *>(o)->classes & mask) || std::find(seen.begin(), seen.end(), o) != seen.end()) return;
                 seen.push_back(o);
                 if (!MovingShape(o, &s) || !Overlaps(s, lo, hi)) return;
                 if (n < max && out) out[n] = s;
@@ -369,9 +463,14 @@ int Shapes(const V3 &lo, const V3 &hi, uint32_t what, MmlShape *out, int max) {
 }
 
 // ---- the bridge
+std::string HexFlags(uint32_t flags) {
+    char b[11];
+    snprintf(b, sizeof b, "0x%08X", flags);
+    return b;
+}
 std::string HexOf(const void *p) {
-    char b[16];
-    snprintf(b, sizeof b, "0x%08X", static_cast<unsigned>(reinterpret_cast<uintptr_t>(p)));
+    char b[2 * sizeof(void *) + 3];
+    snprintf(b, sizeof b, "0x%0*llX", static_cast<int>(2 * sizeof(void *)), static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(p)));
     return b;
 }
 json Arr(const V3 &v) { return json::array({std::round(v.x * 1000) / 1000, std::round(v.y * 1000) / 1000, std::round(v.z * 1000) / 1000}); }
@@ -382,8 +481,13 @@ V3 Vec(const json &v) { return V3{v[0].get<float>(), v[1].get<float>(), v[2].get
 std::string ActorName(void *a) {
     std::string out;
     auto f = [&]() {
+#ifdef MML_ENGINE_PORT
+        void *fr = ActorFrame(a);
+        const char *n = fr ? engine::world.name(fr) : nullptr;
+#else
         void *fr = game::at<void *>(a, game::kActorFrame);
         const char *n = fr ? game::at<const char *>(fr, game::kFrameName) : nullptr;
+#endif
         if (n) out.assign(n, strnlen(n, 64));
     };
     if (Guarded(f)) out.clear();
@@ -406,11 +510,11 @@ json HitJson(const MmlHit &h, const V3 &from) {
     V3 p{h.pos[0], h.pos[1], h.pos[2]};
     V3 d = p - from;
     json j = {{"hit", true}, {"pos", Arr(p)}, {"normal", Arr3(h.normal)}, {"distance", std::round(std::sqrt(Dot(d, d)) * 1000) / 1000},
-              {"fraction", std::round(h.fraction * 10000) / 10000}, {"kind", KindName(h.flags)}, {"flags", HexOf(reinterpret_cast<void *>(static_cast<uintptr_t>(h.flags)))},
+              {"fraction", std::round(h.fraction * 10000) / 10000}, {"kind", KindName(h.flags)}, {"flags", HexFlags(h.flags)},
               {"prim", HexOf(h.prim)}};
     if (h.actor) {
         j["actor"] = HexOf(h.actor);
-        j["classes"] = HexOf(reinterpret_cast<void *>(static_cast<uintptr_t>(h.classes)));
+        j["classes"] = HexFlags(h.classes);
         std::string n = ActorName(h.actor);
         if (!n.empty()) j["name"] = n;
     } else {
@@ -435,7 +539,7 @@ bool Point(const json &v, float lift, V3 *out, void **actor, std::string *err) {
     void *a = nullptr;
     if (!ParseActor(v.get<std::string>(), &a, err)) return false;
     if (actor) *actor = a;
-    *out = game::ActorWorldPos(a) + V3{0, lift, 0};
+    *out = ActorPoint(a) + V3{0, lift, 0};
     return true;
 }
 
@@ -454,7 +558,7 @@ bool Ends(const json &p, V3 *from, V3 *to, void **ignore, std::string *err) {
         *from = V3{o[0], o[1], o[2]};
         dir = V3{d[0], d[1], d[2]};
         haveDir = true;
-        if (!p.contains("ignore")) *ignore = game::Player();   // (the player's own body in front of the camera)
+        if (!p.contains("ignore")) *ignore = PlayerActor();   // (the player's own body in front of the camera)
     } else {
         void *a = nullptr;
         if (!Point(f, 1.5f, from, &a, err)) { *err = "from: " + *err; return false; }
@@ -478,6 +582,15 @@ bool Ends(const json &p, V3 *from, V3 *to, void **ignore, std::string *err) {
 }
 
 } // namespace
+
+#ifdef MML_ENGINE_PORT
+bool EngineCollisionReady() {
+    const auto *c = engine::world.collision;
+    return c && c->size >= sizeof(*c) && c->self && c->level && c->dynamic_grid &&
+        c->callback && c->owners && c->count && c->line && c->sphere && c->exclude &&
+        c->materials && c->material_count;
+}
+#endif
 
 // The water under a point: rays down the static world, from 2 m above it, each one going on below the face the last
 // one met, until a face of a water surface (31 deep, 44 shallow; materials.def: what the game's walk and its cars
@@ -526,12 +639,14 @@ int WorldSweep(const float from[3], const float to[3], float radius, uint32_t wh
     if (r) *hit = h;
     return r;
 }
+#ifndef MML_ENGINE_PORT
 int WorldNear(const float at[3], float radius, int type, void **out, int max) {
     std::vector<Near> list;
     int n = NearActors(V3{at[0], at[1], at[2]}, radius, type, &list);
     for (int i = 0; i < n && i < max && out; i++) out[i] = list[i].actor;
     return n;
 }
+#endif
 int WorldShapes(const float lo[3], const float hi[3], uint32_t what, MmlShape *out, int max) {
     return Shapes(V3{lo[0], lo[1], lo[2]}, V3{hi[0], hi[1], hi[2]}, what, out, std::max(0, max));
 }
@@ -540,7 +655,7 @@ int WorldShapes(const float lo[3], const float hi[3], uint32_t what, MmlShape *o
 // kMaterialSize), a record's name its first 0x20 bytes (Czech, Windows-1250). Kept once read, for the block the
 // game holds (it reads the file once, at its start); nullptr out of the table or an empty name.
 namespace {
-uint32_t g_matTable;
+uintptr_t g_matTable;
 std::vector<std::string> g_matNames;
 // The table's names are its makers' Czech in Windows-1250 in every build and language ("Chodník", "Dřevo 30%"; seen
 // in the 1.2 lab, where the system's code page 1251 made them "Chodnнk"): read in that code page, not the system's.
@@ -554,14 +669,21 @@ std::string CzechUtf8(const char *text) {
 }
 } // namespace
 const char *MaterialName(int id) {
-    if (!game::g_exe || !game::Exe().materials || !game::Exe().materialCount || id < 0) return nullptr;
-    uint32_t table = 0, count = 0;
-    if (!MemRead(game::Exe().materials, &table, 4) || !MemRead(game::Exe().materialCount, &count, 4) || !table || !count || count > 256) return nullptr;
+    if (!Known() || id < 0) return nullptr;
+    const auto &c = Binding();
+    uintptr_t table = 0;
+    unsigned count = 0;
+    if (!c.materials || !c.material_count || !MemRead(reinterpret_cast<uintptr_t>(c.materials), &table, sizeof table) ||
+        !MemRead(reinterpret_cast<uintptr_t>(c.material_count), &count, sizeof count) || !table || !count || count > 256) return nullptr;
+    constexpr unsigned nameSize = 0x20, stride = 0x170;
+#ifndef MML_ENGINE_PORT
+    static_assert(nameSize == game::kMaterialName && stride == game::kMaterialSize);
+#endif
     if (table != g_matTable || g_matNames.size() != count) {
         g_matNames.clear();
         for (uint32_t i = 0; i < count; i++) {
-            char name[game::kMaterialName + 1] = {};
-            MemRead(table + i * game::kMaterialSize, name, game::kMaterialName);
+            char name[nameSize + 1] = {};
+            MemRead(table + i * stride, name, nameSize);
             g_matNames.push_back(CzechUtf8(name));
         }
         g_matTable = table;
@@ -571,6 +693,9 @@ const char *MaterialName(int id) {
 }
 
 bool CollideMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok) {
+#ifdef MML_ENGINE_PORT
+    if (method == "world.near") return false; // handled by the engine's actor service
+#endif
     if (method != "world.ray" && method != "world.sweep" && method != "world.ground" && method != "world.near" && method != "world.shapes" &&
         method != "world.water" && method != "world.materials")
         return false;
@@ -616,7 +741,7 @@ bool CollideMethod(const std::string &method, const std::string &paramsJson, std
             V3 at{};
             json a = p.contains("at") ? p["at"] : json("player");
             if (!Point(a, 0, &at, nullptr, &err)) { *reply = "at: " + err; return true; }
-            if (!Known() || !game::Mission() || !StaticGrid()) { *reply = "world.water: no mission (no collision loaded)"; return true; }
+            if (!Known() || !InWorld() || !StaticGrid()) { *reply = "world.water: no mission (no collision loaded)"; return true; }
             MmlWater w{};
             w.size = sizeof w;
             float f[3] = {at.x, at.y, at.z};
@@ -625,6 +750,7 @@ bool CollideMethod(const std::string &method, const std::string &paramsJson, std
                 *reply = dump({{"water", true}, {"at", Arr(at)}, {"height", std::round(w.height * 1000) / 1000}, {"surface", w.surface},
                                {"deep", w.surface == 31}, {"depth", std::round(w.depth * 1000) / 1000}, {"covered", w.covered != 0},
                                {"below", std::round((w.height - at.y) * 1000) / 1000}, {"prim", HexOf(w.prim)}});
+#ifndef MML_ENGINE_PORT
         } else if (method == "world.near") {
             V3 at{};
             json a = p.contains("at") ? p["at"] : json("player");
@@ -641,6 +767,7 @@ bool CollideMethod(const std::string &method, const std::string &paramsJson, std
                 arr.push_back(j);
             }
             *reply = dump({{"count", list.size()}, {"at", Arr(at)}, {"actors", arr}});
+#endif
         } else if (method == "world.shapes") {
             V3 lo{}, hi{};
             if (p.contains("lo") && p.contains("hi") && IsVec(p["lo"]) && IsVec(p["hi"])) {
@@ -665,13 +792,13 @@ bool CollideMethod(const std::string &method, const std::string &paramsJson, std
                 std::string k = std::string(s.actor ? "moving " : "") + names[s.kind < 5 ? s.kind : 0];
                 kinds[k] = kinds.value(k, 0) + 1;
                 if (static_cast<int>(list.size()) >= max) continue;
-                json j = {{"kind", k}, {"flags", HexOf(reinterpret_cast<void *>(static_cast<uintptr_t>(s.flags)))}};
+                json j = {{"kind", k}, {"flags", HexFlags(s.flags)}};
                 if (s.kind == MML_SHAPE_TRIANGLE) {
                     if (native_triangles && !s.actor) {
                         auto exact_vector = [](const float *v) { return json::array({v[0], v[1], v[2]}); };
                         j["corners"] = {exact_vector(s.corner[0]), exact_vector(s.corner[1]), exact_vector(s.corner[2])};
                         j["normal"] = exact_vector(s.normal);
-                        const float *plane = reinterpret_cast<const float *>(s.prim) + 4;
+                        const float *plane = reinterpret_cast<const Triangle *>(s.prim)->plane;
                         j["plane"] = {plane[0], plane[1], plane[2], plane[3]};
                     } else {
                         j["corners"] = {Arr3(s.corner[0]), Arr3(s.corner[1]), Arr3(s.corner[2])};
@@ -682,7 +809,7 @@ bool CollideMethod(const std::string &method, const std::string &paramsJson, std
                 if (s.kind == MML_SHAPE_SPHERE || s.kind == MML_SHAPE_POLE) j["radius"] = std::round(s.half[0] * 1000) / 1000;
                 if (s.actor) {
                     j["actor"] = HexOf(s.actor);
-                    j["classes"] = HexOf(reinterpret_cast<void *>(static_cast<uintptr_t>(s.classes)));
+                    j["classes"] = HexFlags(s.classes);
                 } else {
                     j["surface"] = s.flags >> 24;
                     if (const char *name = MaterialName(static_cast<int>(s.flags >> 24))) j["material"] = name;
@@ -695,7 +822,7 @@ bool CollideMethod(const std::string &method, const std::string &paramsJson, std
             for (int id = 0; id < 256; id++)
                 if (const char *name = MaterialName(id)) list.push_back({{"id", id}, {"name", name}});
             json out = {{"materials", list}};
-            if (list.empty()) out["why"] = game::g_exe && game::Exe().materials ? "the game has not read tables\\materials.def yet" : "this build's table is not known";
+            if (list.empty()) out["why"] = Known() && Binding().materials ? "the game has not read tables\\materials.def yet" : "this build's table is not known";
             *reply = dump(out);
         }
         *ok = true;

@@ -10,6 +10,7 @@
 #include <cstring>
 #include <string>
 #include "mml/mml.h"
+#include "../getup_clearance.h"
 #include "mml/game/game.h"
 #include "mml/atmosphere.h"
 extern "C" int kit_atmosphere_c(const MmlHost *, MmlMod *, const MmlAtmosphereSettings *);
@@ -599,22 +600,7 @@ int PedestrianDodge(const char *json, MmlReply *reply, void *getUpFixture) {
     if (getUp && behind) {
         const V3 sweptEnd = before + V3{0, .6f, 0};
         const V3 nextStep = along * .055f;
-        const V3 side{dir.x, 0, dir.z};
-        const V3 diagonal = Norm(along + side);
-        const MmlVec3 angled{diagonal.x, 0, diagonal.z};
-        hitCar = false;
-        for (float lateral : {-2.6f, -2.35f, -2.1f, 2.1f, 2.35f, 2.6f}) {
-            for (float longitudinal : {-1.3f, -1.05f, -.8f, -.55f, -.3f, -.05f, .2f}) {
-                const V3 trial = origin + along * longitudinal + side * lateral;
-                const MmlVec3 placement{trial.x, at.y, trial.z};
-                if (!H->actor_teleport(M, car, &placement, &angled)) continue;
-                V3 nextHit{}, nextNormal{};
-                hitCar = carHit(sweep(&start, &delta, .5f, &hit, &normal, 2, 0)) &&
-                    !carHit(sweep(&sweptEnd, &nextStep, .5f, &nextHit, &nextNormal, 2, 0));
-                if (hitCar) break;
-            }
-            if (hitCar) break;
-        }
+        hitCar = PlaceGetUpCar(H, M, car, &start.x, &sweptEnd.x, &nextStep.x, &hit.x);
     }
     for (int i = 0; i < (ahead ? 6 : 1); ++i) tick(ped, 16);
     const V3 after = pos;

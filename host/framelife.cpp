@@ -17,28 +17,37 @@
 #include <unordered_map>
 #include <vector>
 #include "json.hpp"
+#ifdef MML_ENGINE_PORT
+#include "../ports/scene.h"
+#include "../ports/services.h"
+#else
 #include "mml/game/game_build.h"
+#endif
 
 using json = nlohmann::json;
 
 namespace host {
 namespace {
 
-constexpr int kRefCount = 4;
+constexpr int kRefCount = sizeof(void *);
 
 struct Watch { MmlMod *mod; MmlFrameGoneFn fn; void *user; };   // mod null, fn null: the bridge's (an event)
 CRITICAL_SECTION g_lock;
 bool g_lockMade;
 std::unordered_map<void *, std::vector<Watch>> g_watch;
 volatile LONG g_count;      // frames watched (read without the lock: the hooks' fast way out)
+#ifndef MML_ENGINE_PORT
 bool g_hooked;
+#endif
 std::string g_why = "not needed yet (nothing watched)";
 unsigned g_told, g_faults;
 
+#ifndef MML_ENGINE_PORT
 using ReleaseFn = unsigned long(__stdcall *)(void *self);
 ReleaseFn oFrameRelease, oMeshRelease;
 using DestroyFn = void(__thiscall *)(void *self);
 DestroyFn oFrameDestroy;
+#endif
 
 struct Lock {
     Lock() { EnterCriticalSection(&g_lock); }
@@ -52,9 +61,13 @@ void CallGone(void *p) {
 }
 
 std::string Hex(const void *p) {
+#ifdef MML_ENGINE_PORT
+    return engine::hex(const_cast<void *>(p));
+#else
     char b[16];
     snprintf(b, sizeof b, "0x%08X", static_cast<unsigned>(reinterpret_cast<uintptr_t>(p)));
     return b;
+#endif
 }
 
 // the last reference going: the frame's watchers told (and forgotten) before LS3D frees it
@@ -86,6 +99,13 @@ void Going(void *self, bool destroying = false) {
     }
 }
 
+#ifdef MML_ENGINE_PORT
+bool Ensure(std::string *err) {
+    if (EngineLifetimeReady()) return true;
+    *err = "engine does not report frame and mesh lifetimes";
+    return false;
+}
+#else
 unsigned long __stdcall hkFrameRelease(void *self) {
     Going(self);
     return oFrameRelease(self);
@@ -124,6 +144,7 @@ bool Ensure(std::string *err) {
     return true;
 }
 
+#endif
 bool Readable(const void *p) {
     MEMORY_BASIC_INFORMATION mi{};
     return p && VirtualQuery(p, &mi, sizeof mi) && mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD));
@@ -131,7 +152,13 @@ bool Readable(const void *p) {
 
 } // namespace
 
+#ifdef MML_ENGINE_PORT
+void EngineLifetimeEnd(void *object) { Going(object, true); }
+#endif
 void FrameLifeInit() {
+#ifdef MML_ENGINE_PORT
+    if (EngineLifetimeReady()) g_why = "native callbacks";
+#endif
     if (!g_lockMade) { InitializeCriticalSection(&g_lock); g_lockMade = true; }
 }
 
@@ -149,7 +176,12 @@ int FrameWatch(MmlMod *mod, void *frame, MmlFrameGoneFn fn, void *user, bool bri
         InterlockedExchange(&g_count, static_cast<LONG>(g_watch.size()));
         return 1;
     }
-    if (!Readable(frame) || !Readable(static_cast<uint8_t *>(frame) + kRefCount)) { *err = "not a readable object"; return 0; }
+    // The scene walker registers freshly enumerated, native LS3D objects.
+    // Avoid two VirtualQuery calls per node on the first city walk.
+    if (mod != kLoaderOwner && (!Readable(frame) || !Readable(static_cast<uint8_t *>(frame) + kRefCount))) {
+        *err = "not a readable object";
+        return 0;
+    }
     if (!Ensure(err)) return 0;
     Lock l;
     auto &v = g_watch[frame];
@@ -180,22 +212,28 @@ bool FrameLifeMethod(const std::string &method, const std::string &paramsJson, s
     try {
         if (method == "frames.watched") {
             json list = json::array();
+            const auto limit = p.value("limit", UINT_MAX);
+            const bool bridge = p.value("bridge", false);
+            size_t total = 0;
             {
                 Lock l;
                 for (const auto &e : g_watch) {
+                    if (bridge && std::none_of(e.second.begin(), e.second.end(), [](const Watch &w) { return !w.fn; })) continue;
+                    if (++total > limit) continue;
                     json who = json::array();
                     for (const Watch &w : e.second) who.push_back(w.fn ? ModIdOf(w.mod) : "bridge");
                     list.push_back({{"frame", Hex(e.first)}, {"by", who}});
                 }
             }
-            *reply = dump({{"frames", list}, {"release", g_why}, {"told", g_told}, {"faults", g_faults}});
+            *reply = dump({{"frames", list}, {"total", total}, {"release", g_why}, {"told", g_told}, {"faults", g_faults}});
             *ok = true;
             return true;
         }
         std::string f = p.value("frame", "");
         char *end = nullptr;
-        void *frame = reinterpret_cast<void *>(static_cast<uintptr_t>(strtoul(f.c_str(), &end, 16)));
-        if (f.empty() || (end && *end) || !frame) { *reply = "frame.watch: frame: an address (\"0x...\")"; return true; }
+        auto raw = strtoull(f.c_str(), &end, 16);
+        void *frame = reinterpret_cast<void *>(static_cast<uintptr_t>(raw));
+        if (f.empty() || (end && *end) || raw > UINTPTR_MAX || !frame) { *reply = "frame.watch: frame: an address (\"0x...\")"; return true; }
         if (p.value("clear", false)) {
             Lock l;
             auto it = g_watch.find(frame);
@@ -210,8 +248,15 @@ bool FrameLifeMethod(const std::string &method, const std::string &paramsJson, s
             return true;
         }
         std::string err;
+        LONG refs = 0;
+        if (raw > UINTPTR_MAX - kRefCount - sizeof(refs) || !Readable(frame) ||
+            !Readable(static_cast<uint8_t *>(frame) + kRefCount) ||
+            !MemRead(static_cast<uintptr_t>(raw) + kRefCount, &refs, sizeof(refs))) {
+            *reply = "frame.watch: not a readable object";
+            return true;
+        }
         if (!FrameWatch(nullptr, frame, nullptr, nullptr, true, &err)) { *reply = "frame.watch: " + err; return true; }
-        *reply = dump({{"frame", Hex(frame)}, {"watched", true}, {"refs", *reinterpret_cast<volatile LONG *>(static_cast<uint8_t *>(frame) + kRefCount)}});
+        *reply = dump({{"frame", Hex(frame)}, {"watched", true}, {"refs", refs}});
         *ok = true;
     } catch (const json::exception &e) {
         *reply = e.what();

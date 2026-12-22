@@ -1,12 +1,14 @@
 {
   "id": "antialiasing",
   "name": "Upscaler",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "type": "native",
   "entry": "antialiasing.dll",
   "entry64": "x64/antialiasing.dll",
   "enabled": false,
-  "builds": ["1.2", "1.0"],
+  "builds": ["1.2", "1.0", "mafia-re-x86", "mafia-re-x64"],
+  "requires_sdk": ["channel_open", "channel_read", "channel_write", "channel_wait", "command", "config_number", "config_json", "config_set", "config_string", "gfx_pass", "gfx_pass_remove", "gfx_motion", "gfx_upscale", "gfx_shared_fence", "gfx_shared_texture", "gfx_state", "gfx_jitter", "gfx_show", "hotkey", "hud_console", "mission_state", "reply_append", "subscribe"],
+  "requires_events": ["CONFIG_CHANGED", "MISSION_LOADED", "MISSION_CLOSE", "DEVICE_RESET_END", "RENDER_END"],
   "gfx": true,
   "settings": {
     "title": "Upscaler",
@@ -37,6 +39,43 @@
           {"value": 1, "label": "2x"},
           {"value": 2, "label": "3x"},
           {"value": 3, "label": "4x"}
+        ]}
+      ]},
+      {"title": "DLSS Picture", "controls": [
+        {"key": "intensity", "label": "Intensity", "min": 0, "max": 1, "step": 0.05},
+        {"key": "tone", "label": "Local tone", "min": 0, "max": 1, "step": 0.05},
+        {"key": "structure", "label": "Local structure", "min": 0, "max": 1, "step": 0.05},
+        {"key": "model", "label": "NR model", "options": [
+          {"value": 0, "label": "A"}, {"value": 1, "label": "B"}, {"value": 2, "label": "C"}
+        ]},
+        {"key": "auto_mask", "label": "People's mask", "kind": "check"},
+        {"key": "skin", "label": "People's structure", "min": 0, "max": 1, "step": 0.05},
+        {"key": "sky", "label": "On the sky", "min": 0, "max": 1, "step": 0.05}
+      ]},
+      {"title": "DLSS Compare", "controls": [
+        {"key": "split", "label": "Split screen", "kind": "check"},
+        {"key": "split_at", "label": "Split at", "min": 0.05, "max": 0.95, "step": 0.05}
+      ]},
+      {"title": "DLSS Advanced", "controls": [
+        {"key": "preset", "label": "NR preset", "options": [
+          {"value": 0, "label": "Default"}, {"value": 1, "label": "A"},
+          {"value": 2, "label": "B"}, {"value": 3, "label": "C"}
+        ]},
+        {"key": "sr_preset", "label": "SR preset", "options": [
+          {"value": 0, "label": "Default"}, {"value": 10, "label": "J"},
+          {"value": 11, "label": "K"}, {"value": 12, "label": "L"}, {"value": 13, "label": "M"}
+        ]},
+        {"key": "jitter_sign", "label": "Jitter", "options": [
+          {"value": -1, "label": "Normal"}, {"value": 1, "label": "Flipped"}
+        ]},
+        {"key": "fg_stand_in", "label": "Frame generation stand-in (any GPU)", "kind": "check"},
+        {"key": "wait_ms", "label": "Wait at most", "min": 10, "max": 2000, "step": 10, "unit": "ms"},
+        {"key": "messages", "label": "Messages", "kind": "check"},
+        {"key": "debug", "label": "Show", "options": [
+          {"value": 0, "label": "Picture"}, {"value": 1, "label": "Motion"},
+          {"value": 2, "label": "Depth"}, {"value": 3, "label": "Mask"},
+          {"value": 4, "label": "Round trip"}, {"value": 5, "label": "Motion check"},
+          {"value": 6, "label": "Still check"}
         ]}
       ]}
     ]

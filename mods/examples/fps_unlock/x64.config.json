@@ -1,0 +1,8 @@
+{
+  "enabled": true,
+  "max_fps": 0,
+  "menu": true,
+  "show": false,
+  "hotkey": "F11",
+  "show_hotkey": "Shift+F11"
+}

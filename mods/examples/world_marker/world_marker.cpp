@@ -6,8 +6,8 @@
 // camera at that moment: the mod only sets its own world matrix. The loader keeps the game's device state around
 // the event (every state, the render target, the depth buffer), so the mod sets what it needs and leaves it.
 //
-// Direct3D 9 (render_device(9)): the game on Direct3D 9 through a wrapper (dxwrapper's d3d8to9, as in the labs). On
-// plain Direct3D 8 the mod says so and draws nothing.
+// Draw directly through Direct3D 9 when a wrapper provides it, or use the game's
+// native Direct3D 8 fixed-function pipeline. No game layout or address is used.
 //
 // Commands: world_marker.status (frames drawn, the camera, where the marker is), world_marker.at {x, y, z} (a fixed
 // point; {} follows the player again). Settings (config.json): the colour, the height over the player, the size.
@@ -17,8 +17,6 @@
 #include <cstdio>
 #include <string>
 #include "mml/mml.h"
-#include "mml/game/game_build.h"
-#include "mml/game/game.h"
 
 namespace {
 const MmlHost *H;
@@ -29,9 +27,9 @@ struct Settings {
     float height = 2.6f, size = 0.35f, beam = 40.0f;
 } S;
 bool g_fixed;
-V3 g_at;
+MmlVec3 g_at;
 unsigned g_drawn, g_noD3d9, g_inViews;
-V3 g_lastPos;
+MmlVec3 g_lastPos;
 MmlRenderCamera g_cam;
 
 uint32_t ParseColor(const char *s, uint32_t def) {
@@ -76,15 +74,36 @@ int Build(Vertex *v, float r, float beam, uint32_t argb) {
     return n;
 }
 
-void Draw(IDirect3DDevice9 *d, const V3 &pos, float angle) {
+// The SDK does not require the old D3D8 headers. Only these D3D8 slots
+// differ from the D3D9 drawing path. No COM pointer is stored after the event.
+struct Device8 {
+    void *device;
+    template<unsigned Index, class... Args> HRESULT call(Args... args) {
+        using Fn = HRESULT (WINAPI *)(void *, Args...);
+        return reinterpret_cast<Fn>((*static_cast<void ***>(device))[Index])(device, args...);
+    }
+    HRESULT SetTransform(D3DTRANSFORMSTATETYPE type, const D3DMATRIX *matrix) { return call<37>(type, matrix); }
+    HRESULT SetRenderState(D3DRENDERSTATETYPE type, DWORD v) { return call<50>(type, v); }
+    HRESULT SetTexture(DWORD stage, void *texture) { return call<61>(stage, texture); }
+    HRESULT SetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE type, DWORD v) { return call<63>(stage, type, v); }
+    HRESULT DrawPrimitiveUP(D3DPRIMITIVETYPE type, UINT count, const void *v, UINT stride) {
+        return call<72>(type, count, v, stride);
+    }
+};
+bool fixedFunction(Device8 *d) {
+    return SUCCEEDED(d->call<76>(DWORD(D3DFVF_XYZ | D3DFVF_DIFFUSE))) && SUCCEEDED(d->call<88>(DWORD(0)));
+}
+bool fixedFunction(IDirect3DDevice9 *d) {
+    return SUCCEEDED(d->SetVertexShader(nullptr)) && SUCCEEDED(d->SetPixelShader(nullptr)) &&
+           SUCCEEDED(d->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE));
+}
+
+template<class Device> bool Draw(Device *d, const MmlVec3 &pos, float angle) {
     D3DMATRIX world = {};
     float c = std::cos(angle), s = std::sin(angle);
     world._11 = c; world._13 = -s; world._22 = 1; world._31 = s; world._33 = c; world._44 = 1;
     world._41 = pos.x; world._42 = pos.y; world._43 = pos.z;
-    d->SetTransform(D3DTS_WORLD, &world);
-    d->SetVertexShader(nullptr);
-    d->SetPixelShader(nullptr);
-    d->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE);
+    if (FAILED(d->SetTransform(D3DTS_WORLD, &world)) || !fixedFunction(d)) return false;
     d->SetTexture(0, nullptr);
     d->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
     d->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
@@ -103,20 +122,24 @@ void Draw(IDirect3DDevice9 *d, const V3 &pos, float angle) {
     Vertex v[36];
     int n = Build(v, S.size, S.beam, S.color);
     d->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
-    d->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 8, v, sizeof(Vertex));             // the diamond: in the depth buffer
+    if (FAILED(d->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 8, v, sizeof(Vertex)))) return false;
     d->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
-    d->DrawPrimitiveUP(D3DPT_TRIANGLELIST, (n - 24) / 3, v + 24, sizeof(Vertex));   // the beam: see-through
+    return SUCCEEDED(d->DrawPrimitiveUP(D3DPT_TRIANGLELIST, (n - 24) / 3, v + 24, sizeof(Vertex)));
 }
 
-bool Where(V3 *pos) {
+bool Where(MmlVec3 *pos) {
     if (g_fixed) { *pos = g_at; return true; }
     // a mission's world with the player in it: not while it loads, nor the main menu's (its scene is a world too)
     int state = H->mission_state();
     if ((state != MML_MISSION_RUNNING && state != MML_MISSION_PAUSED) || !strcmp(H->mission_name(), "00menu")) return false;
-    void *p = game::Player();
+    void *p = H->human_player(M);
     if (!p) return false;
-    void *at = game::PlayerCar() ? game::PlayerCar() : p;
-    *pos = game::ActorWorldPos(at) + V3{0, S.height + (at != p ? 0.6f : 0.0f), 0};
+    MmlHumanMotionState motion{sizeof motion};
+    MmlActorState car{sizeof car};
+    const bool driving = H->human_motion_state(M, p, 0, &motion) && motion.vehicle &&
+                         H->actor_state(M, motion.vehicle, &car) && car.kind == MML_ACTOR_CAR;
+    if (!H->actor_world_position(M, driving ? motion.vehicle : p, pos)) return false;
+    pos->y += S.height + (driving ? 0.6f : 0.0f);
     return true;
 }
 
@@ -127,10 +150,16 @@ void OnEvent(const MmlEvent *ev, void *) {
     bool view = ev->type == MML_EVENT_VIEW_WORLD;
     if (!view && (ev->type != MML_EVENT_RENDER_WORLD || !MML_EVENT_HAS(ev, world) || !ev->world)) return;
     auto *d = static_cast<IDirect3DDevice9 *>(H->render_device(9));
-    if (!d) { g_noD3d9++; return; }
-    V3 pos;
+    MmlVec3 pos;
     if (!Where(&pos)) return;
-    Draw(d, pos, static_cast<float>(GetTickCount() % 4000) / 4000.0f * 6.2831853f);
+    float angle = static_cast<float>(GetTickCount() % 4000) / 4000.0f * 6.2831853f;
+    if (d) {
+        if (!Draw(d, pos, angle)) return;
+    } else {
+        ++g_noD3d9;
+        Device8 native{H->render_device(8)};
+        if (!native.device || !Draw(&native, pos, angle)) return;
+    }
     if (view) { g_inViews++; return; }
     g_cam.size = sizeof g_cam;
     H->render_camera(&g_cam);
@@ -167,14 +196,10 @@ int At(const char *args, MmlReply *r, void *) {
 MML_EXPORT int mml_mod_load(const MmlHost *host, MmlMod *mod) {
     H = host;
     M = mod;
-    if (!MML_HAS(H, render_camera)) return 1;   // a loader without the render events
-    // game.h's helpers (the player) read the build's addresses: found once here (both builds)
-    if (!game::Detect(H->module_base("LS3DF.dll"))) {
-        H->log(M, MML_LOG_ERROR, "not a build of the game whose addresses are known");
-        return 2;
-    }
+    if (!MML_HAS(H, render_camera) || !MML_HAS(H, render_device) || !MML_HAS(H, human_player) ||
+        !MML_HAS(H, human_motion_state) || !MML_HAS(H, actor_state) || !MML_HAS(H, actor_world_position)) return 1;
     ReadSettings();
-    H->subscribe(M, MML_EVENT_RENDER_WORLD, OnEvent, nullptr);
+    if (!H->subscribe(M, MML_EVENT_RENDER_WORLD, OnEvent, nullptr)) return 2;
     if (MML_HAS(H, scene_view)) H->subscribe(M, MML_EVENT_VIEW_WORLD, OnEvent, nullptr);
     H->subscribe(M, MML_EVENT_CONFIG_CHANGED, OnEvent, nullptr);
     H->command(M, "status", "frames drawn, the camera, where the marker is", Status, nullptr);

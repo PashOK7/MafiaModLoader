@@ -1,0 +1,5 @@
+# Build helpers and Hf1 profile validation on Windows with Python 3.10+.
+capstone==5.0.7
+pefile==2024.8.26
+meson==1.12.1
+ninja>=1.11,<2

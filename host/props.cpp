@@ -29,8 +29,17 @@
 #include <unordered_map>
 #include <vector>
 #include "json.hpp"
+#ifdef MML_ENGINE_PORT
+#include "../ports/scene.h"
+#include "../ports/services.h"
+#ifdef _WIN64
+#include "../ports/hf1_prop_dynamics.h"
+#endif
+#else
 #include "mml/game/game_build.h"
 #include "mml/game/game.h"
+#include "prop_walk.h"
+#endif
 
 using json = nlohmann::json;
 
@@ -80,6 +89,11 @@ unsigned g_made;
 struct PhysicsProvider { MmlMod *owner; MmlPropPhysicsFn fn; void *user; uint32_t flags; };
 PhysicsProvider g_provider{};
 bool g_inProvider;
+#ifdef MML_ENGINE_PORT
+bool Known() { return EnginePropsReady(); }
+bool AnimKnown() { return Known(); }
+bool PhysKnown() { return EnginePropBodiesReady(); }
+#else
 std::unordered_map<void *, void *> g_nativeProps;  // native physical actor to its adopted frame
 std::unordered_map<void *, std::vector<std::pair<void *, int>>> g_physicsShadowModes;
 std::unordered_map<void *, ULONGLONG> g_magazines;
@@ -133,6 +147,7 @@ int SuppressPhysicsShadowReceivers(void *root) {
     if (saved.empty()) g_physicsShadowModes.erase(root);
     return 1;
 }
+#endif
 
 int CallProvider(MmlPropPhysicsRequest request) {
     if (!g_provider.fn || g_inProvider) return 0;
@@ -152,10 +167,15 @@ int CallProvider(MmlPropPhysicsRequest request) {
 void ReleaseExternal(Prop &p) {
     if (!p.external) return;
     p.external = false;
+#ifndef MML_ENGINE_PORT
     RestorePhysicsShadowModes(p.frame);
+#elif defined(_WIN64)
+    dynamics::restoreShadows(p.frame);
+#endif
     CallProvider({sizeof(MmlPropPhysicsRequest), MML_PROP_PHYSICS_REMOVE, p.frame});
 }
 
+#ifndef MML_ENGINE_PORT
 const game::ExeBuild &E() { return game::Exe(); }
 bool Known() { return game::g_exe && E().modelCache && E().modelOpen && E().i3dDriver && E().frameSetPos && E().sceneMoved; }
 bool AnimKnown() { return game::g_exe && E().animCache && E().animOpen && E().missionAddAnim && E().missionDelAnim; }
@@ -170,40 +190,7 @@ using WalkFn = void *(__fastcall *)(void *, void *, const V3 *, const V3 *, V3 *
 using WalkSphereFn = void *(__fastcall *)(void *, void *, const V3 *, const V3 *, float, V3 *, V3 *, uint32_t, uint32_t);
 WalkFn g_originalWalk;
 WalkSphereFn g_originalWalkSphere;
-struct WalkScope {
-    void *player;
-    V3 approach;
-    MmlPropWalkContact contacts[10];   // TestPanak2: at most ten iterations of three spheres
-    unsigned count = 0;
-    float nearest = FLT_MAX;
-    MmlPropWalkContact selected{};
-
-    float Closing(const MmlPropWalkContact &hit) const {
-        return -(approach.x * hit.normal.x + approach.z * hit.normal.z);
-    }
-    void Candidate(unsigned sphere, float distance, const MmlPropWalkContact *hit) {
-        if (sphere == 0) { nearest = FLT_MAX; selected = {}; }
-        if (distance < nearest) {
-            nearest = distance;
-            selected = hit ? *hit : MmlPropWalkContact{};
-        }
-        // A subsequent iteration can finish on the floor. Report every
-        // selected prop plane that constrained this move, once per frame.
-        if (sphere != 2 || !selected.frame) return;
-        for (unsigned i = 0; i < count; ++i) {
-            if (contacts[i].frame != selected.frame) continue;
-            if (Closing(selected) > Closing(contacts[i])) contacts[i] = selected;
-            return;
-        }
-        if (count < std::size(contacts)) contacts[count++] = selected;
-    }
-};
 WalkScope *g_walkScope;
-
-// C_human retains the selected primitive as its ground/contact identity
-// after the call. This ownerless surface header is stable for the process.
-// It is never registered in a native grid or used as a collision shape.
-uint32_t g_walkSurface = 5; // triangle, default material, no dynamic owner
 
 void *__fastcall WalkSphere(void *self, void *reg, const V3 *from, const V3 *delta, float radius,
                              V3 *centre, V3 *normal, uint32_t moving, uint32_t stat) {
@@ -218,27 +205,8 @@ void *__fastcall WalkSphere(void *self, void *reg, const V3 *from, const V3 *del
         case 0x195: sphere = 2; break;
         default: return native;
     }
-    const float lengthSq = Dot(*delta, *delta);
     auto &distanceSq = *reinterpret_cast<float *>(exe.humanSlideDistanceSq);
-    const float nativeDistance = native ? distanceSq : FLT_MAX;
-    const float limit = native && lengthSq > 0.f ? std::sqrt(std::clamp(nativeDistance / lengthSq, 0.f, 1.f)) : 1.f;
-    MmlPropWalkContact hit{g_walkScope->player, {from->x,from->y,from->z},
-                           {delta->x,delta->y,delta->z}, radius, limit};
-    MmlPropPhysicsRequest request{sizeof request, MML_PROP_PHYSICS_WALK_SWEEP};
-    request.walk = &hit;
-    if (lengthSq > 0.f && CallProvider(request) == 1 && hit.frame && hit.fraction >= 0.f && hit.fraction < limit) {
-        const V3 n{hit.normal.x,hit.normal.y,hit.normal.z};
-        const float normalSq = Dot(n, n);
-        if (normalSq > .99f && normalSq < 1.01f && Dot(*delta, n) < 0.f) {
-            *centre = *from + *delta * hit.fraction;
-            *normal = n;
-            distanceSq = lengthSq * hit.fraction * hit.fraction;
-            g_walkScope->Candidate(sphere, distanceSq, &hit);
-            return &g_walkSurface;
-        }
-    }
-    g_walkScope->Candidate(sphere, nativeDistance, nullptr);
-    return native;
+    return g_walkScope->sweep(sphere, native, distanceSq, from, delta, radius, centre, normal, CallProvider);
 }
 
 void *__fastcall WalkPlayer(void *human, void *reg, const V3 *from, const V3 *delta, V3 *out) {
@@ -251,12 +219,7 @@ void *__fastcall WalkPlayer(void *human, void *reg, const V3 *from, const V3 *de
     g_walkScope = &scope;
     __try { result = g_originalWalk(human, reg, from, delta, out); }
     __finally { g_walkScope = nullptr; }
-    for (unsigned i = 0; i < scope.count; ++i) {
-        auto &hit = scope.contacts[i];
-        MmlPropPhysicsRequest request{sizeof request, MML_PROP_PHYSICS_WALK_TOUCH, hit.frame};
-        request.walk = &hit;
-        CallProvider(request);
-    }
+    scope.notify(CallProvider);
     return result;
 }
 
@@ -400,6 +363,7 @@ void *NativePropActor(void *frame) {
     return nullptr;
 }
 
+#endif
 using AnimOpenFn = int(__fastcall *)(uintptr_t cache, void *edx, const char *file, void **set, int, int);
 using SetAnimationFn = int(__stdcall *)(void *model, void *set, int channel, float weight, int mode);
 using StopAnimationFn = int(__stdcall *)(void *model, int channel);
@@ -447,7 +411,17 @@ void Decompose(const float *m, V3 *pos, Q *rot, V3 *scale) {
 }
 
 // The frame's local transform written as the game's setters write it, then the frame updated.
-void WriteLocal(void *f, const V3 *pos, const Q *rot, const V3 *scale) {
+#ifdef MML_ENGINE_PORT
+bool WriteLocal(void *f, const V3 *pos, const Q *rot, const V3 *scale) {
+    return engine::placeFrame(f, pos, rot, scale);
+}
+void *MissionScene() { return engine::ready() ? engine::world.scene() : nullptr; }
+void IntoWorld(void *f) { engine::world.resources->sector(f); }
+void *ParentInChain(void *f) { return engine::world.parent(f); }
+const char *FrameLabel(void *f) { return engine::world.name(f); }
+void *FindFrame(void *model, const char *name) { return engine::world.frames->find(model, name); }
+#else
+bool WriteLocal(void *f, const V3 *pos, const Q *rot, const V3 *scale) {
     if (rot) {
         float n = std::sqrt(rot->w * rot->w + rot->x * rot->x + rot->y * rot->y + rot->z * rot->z);
         if (n > 1e-9f) game::SetLocalRotation(f, Q{rot->w / n, rot->x / n, rot->y / n, rot->z / n});   // (SetRot's flags)
@@ -460,6 +434,7 @@ void WriteLocal(void *f, const V3 *pos, const Q *rot, const V3 *scale) {
     }
     if (pos) reinterpret_cast<SetPosFn>(E().frameSetPos)(f, nullptr, pos);
     reinterpret_cast<UpdateFn>(Vt(f, kVtUpdate))(f);
+    return true;
 }
 
 void *MissionScene() {
@@ -469,37 +444,68 @@ void *MissionScene() {
 // Into the world: linked into the sector at its place (as a spawned actor's frame is).
 void IntoWorld(void *f) { reinterpret_cast<SceneMovedFn>(E().sceneMoved)(MissionScene(), nullptr, f); }
 
+void *ParentInChain(void *f) { return game::at<void *>(f, game::kFrameParent); }
+const char *FrameLabel(void *f) { return game::at<const char *>(f, game::kFrameName); }
+void *FindFrame(void *model, const char *name) { return game::FindChild(model, name); }
+#endif
+
 bool InChain(void *frame, void *of) {
-    for (int i = 0; frame && i < 64; i++, frame = game::at<void *>(frame, game::kFrameParent)) if (frame == of) return true;
+    for (int i = 0; frame && i < 64; i++, frame = ParentInChain(frame)) if (frame == of) return true;
     return false;
 }
 
 std::string HexOf(const void *p) {
-    char b[16];
-    snprintf(b, sizeof b, "0x%08X", static_cast<unsigned>(reinterpret_cast<uintptr_t>(p)));
+    char b[2 * sizeof(void *) + 3];
+    snprintf(b, sizeof b, "0x%0*llX", static_cast<int>(2 * sizeof(void *)), static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(p)));
     return b;
 }
 
 } // namespace
 
+#ifdef MML_ENGINE_PORT
+bool EnginePropsReady() {
+    const auto &w = engine::world;
+    const auto *r = w.resources;
+    return w.scene && w.parent && w.frames && w.frames->size >= sizeof(*w.frames) &&
+        w.frames->access && w.frames->update && w.frames->find && r && r->size >= offsetof(MmlEngineResources, create_show) &&
+        r->create && r->model && r->animation && r->animate && r->sector;
+}
+bool EnginePropBodiesReady() {
+    const auto *api = engine::world.prop_bodies;
+    const auto *factory = engine::world.factory;
+    return EnginePropsReady() && engine::combatReady() && factory && factory->size >= sizeof(*factory) &&
+           factory->remove && api && api->size >= sizeof(*api) && api->create && api->push &&
+           api->save_pose && api->no_shadow;
+}
+#endif
+
 void *PropCreate(MmlMod *mod, const char *model, void *parent, const float *pos, const float *rot, float scale, std::string *err) {
+    if (g_inProvider) { *err = "cannot change the prop collection from a physics callback"; return nullptr; }
     if (!Known()) { *err = "making props is not known for this build"; return nullptr; }
-    if (!game::Mission() || !MissionScene()) { *err = "no mission loaded"; return nullptr; }
+    if (!MissionScene()) { *err = "no mission loaded"; return nullptr; }
     if (!model || !*model) { *err = "model: a file of the game's models (\"2tommy.i3d\", \"crate.i3d\"...)"; return nullptr; }
     std::string file = model;
     if (file.find('.') == std::string::npos) file += ".i3d";
+#ifndef MML_ENGINE_PORT
     void *driver = *reinterpret_cast<void **>(E().i3dDriver);
     if (!driver) { *err = "no I3D driver"; return nullptr; }
+#endif
     void *frame = nullptr;
     int opened = -1;
     auto open = [&] {
+#ifdef MML_ENGINE_PORT
+        const auto *r = engine::world.resources;
+        frame = r->create(kFrameModel);
+        if (frame) opened = r->model(frame, file.c_str());
+#else
         frame = reinterpret_cast<CreateFrameFn>(Vt(driver, E().drvCreateFrame))(driver, kFrameModel);
         if (frame) opened = reinterpret_cast<OpenFn>(E().modelOpen)(E().modelCache, nullptr, frame, file.c_str(), 0, 0, 0, 0);
+#endif
     };
-    if (Guarded(open)) { *err = "opening the model faulted"; return nullptr; }
+    auto release = [&] { if (frame) reinterpret_cast<ReleaseFn>(Vt(frame, kVtRelease))(frame); };
+    if (Guarded(open)) { Guarded(release); *err = "opening the model faulted"; return nullptr; }
     if (!frame) { *err = "the driver made no frame"; return nullptr; }
     if (opened != 0) {
-        auto release = [&] { reinterpret_cast<ReleaseFn>(Vt(frame, kVtRelease))(frame); };
         Guarded(release);
         *err = "no model \"" + file + "\" (the game's models\\ folder and archives, or a mod's files\\models\\)";
         return nullptr;
@@ -511,13 +517,20 @@ void *PropCreate(MmlMod *mod, const char *model, void *parent, const float *pos,
     V3 p = pos ? V3{pos[0], pos[1], pos[2]} : V3{0, 0, 0};
     Q q = rot ? Q{rot[0], rot[1], rot[2], rot[3]} : Q{1, 0, 0, 0};
     V3 s{scale > 0 ? scale : 1, scale > 0 ? scale : 1, scale > 0 ? scale : 1};
+    bool placed = false;
     auto place = [&] {
         reinterpret_cast<SetNameFn>(Vt(frame, kVtSetName))(frame, name.c_str());
         if (parent) reinterpret_cast<LinkToFn>(Vt(frame, kVtLinkTo))(frame, parent, 0);
-        WriteLocal(frame, &p, &q, &s);
-        if (!parent) IntoWorld(frame);
+        placed = WriteLocal(frame, &p, &q, &s);
+        if (placed && !parent) IntoWorld(frame);
     };
-    if (Guarded(place)) { *err = "placing it faulted (the parent is not a frame?)"; return nullptr; }
+    if (Guarded(place) || !placed) {
+        auto unlink = [&] { reinterpret_cast<LinkToFn>(Vt(frame, kVtLinkTo))(frame, nullptr, 0); };
+        Guarded(unlink);
+        Guarded(release);
+        *err = "could not place model (check the transform and parent frame)";
+        return nullptr;
+    }
     g_props.push_back({frame, mod, file, parent, true});
     return frame;
 }
@@ -528,6 +541,7 @@ void SavePlacement(void *actor, void *frame, bool unlink);
 }
 
 bool PropPlace(void *prop, const float *pos, const float *rot, float scale, std::string *err) {
+    if (g_inProvider) { *err = "cannot change the prop collection from a physics callback"; return false; }
     Prop *pr = Find(prop);
     if (!pr) { *err = "not a prop (props.list)"; return false; }
     V3 p = pos ? V3{pos[0], pos[1], pos[2]} : V3{};
@@ -538,26 +552,30 @@ bool PropPlace(void *prop, const float *pos, const float *rot, float scale, std:
     MmlPropPhysics again = pr->want ? pr->wantP : pr->physP;
     for (float &v : again.velocity) v = 0;
     if (physical) PropPhysics(prop, nullptr, err);
+    bool placed = false;
     auto f = [&] {
-        WriteLocal(prop, pos ? &p : nullptr, rot ? &q : nullptr, scale > 0 ? &s : nullptr);
-        if (!pr->parent && pos) IntoWorld(prop);   // (it may have moved into another room)
+        placed = WriteLocal(prop, pos ? &p : nullptr, rot ? &q : nullptr, scale > 0 ? &s : nullptr);
+        if (placed && !pr->parent && pos) IntoWorld(prop);   // (it may have moved into another room)
     };
-    if (Guarded(f)) { *err = "placing it faulted"; return false; }
+    if (Guarded(f) || !placed) { *err = "placing it faulted"; return false; }
     if (pr->physGone) SavePlacement(pr->physGone, prop, false);   // (where the actor going leaves it: here)
     if (physical && !PropPhysics(prop, &again, err)) return false;
     return true;
 }
 
 bool PropAttach(void *prop, void *parent, bool keepWorld, std::string *err) {
+    if (g_inProvider) { *err = "cannot change the prop collection from a physics callback"; return false; }
     Prop *pr = Find(prop);
     if (!pr) { *err = "not a prop (props.list)"; return false; }
-    if (parent && InChain(parent, prop)) { *err = "the parent is the prop or below it"; return false; }
+    bool cycle = false;
+    auto check = [&] { cycle = parent && InChain(parent, prop); };
+    if (Guarded(check) || cycle) { *err = "the parent is invalid, the prop or below it"; return false; }
     if (parent && (pr->phys || pr->want || pr->external)) PropPhysics(prop, nullptr, err);
     auto f = [&] {
         float w[16], pw[16], pinv[16], local[16];
-        memcpy(w, game::WorldMatrix(prop), sizeof w);
+        if (!FrameWorld(prop, w)) { *err = "cannot read model matrix"; return; }
         if (parent) {
-            memcpy(pw, game::WorldMatrix(parent), sizeof pw);
+            if (!FrameWorld(parent, pw)) { *err = "cannot read parent matrix"; return; }
             if (!InverseAffine(pw, pinv)) { *err = "the parent's matrix cannot be inverted"; return; }
             Mul(w, pinv, local);
         } else {
@@ -574,6 +592,7 @@ bool PropAttach(void *prop, void *parent, bool keepWorld, std::string *err) {
         }
         if (!parent) IntoWorld(prop);
         pr->parent = parent;
+        if (pr->physGone) SavePlacement(pr->physGone, prop, false);
     };
     if (Guarded(f)) { *err = "attaching it faulted (the parent is not a frame?)"; return false; }
     return err->empty();
@@ -593,24 +612,40 @@ int PropAnimPlay(void *prop, const char *anim, uint32_t flags, float weight, std
     Prop *pr = Find(prop);
     if (!pr) { *err = "not a prop (props.list)"; return -1; }
     if (!AnimKnown()) { *err = "a model's animations are not known for this build"; return -1; }
+#ifdef MML_ENGINE_PORT
+    if (!MissionScene()) { *err = "no mission loaded"; return -1; }
+#else
     void *mission = game::Mission();
     if (!mission) { *err = "no mission loaded"; return -1; }
+#endif
     if (!anim || !*anim) { *err = "anim: a file of anims\\ (\"walk1.i3d\"...)"; return -1; }
     std::string file = anim;
     if (file.find('.') == std::string::npos) file += ".i3d";
     void *set = nullptr;
     int length = 0;
     auto f = [&] {
+#ifdef MML_ENGINE_PORT
+        set = engine::world.resources->animation(file.c_str());
+#else
         reinterpret_cast<AnimOpenFn>(E().animOpen)(E().animCache, nullptr, file.c_str(), &set, 0, 0);
+#endif
         if (!set) return;
         length = reinterpret_cast<SetLengthFn>(Vt(set, 0x08))(set);
         reinterpret_cast<SetAnimationFn>(Vt(prop, kVtSetAnimation))(prop, set, 0, weight > 0 ? weight : 1.0f,
                                                                     (flags & MML_PROP_ANIM_LOOP) ? kModeLoop : kModeOnce);
+#ifdef MML_ENGINE_PORT
+        if (!pr->animListed) engine::world.resources->animate(prop, 1);
+#else
         if (!pr->animListed) reinterpret_cast<AddAnimFn>(E().missionAddAnim)(mission, nullptr, prop, 1);
+#endif
         pr->animListed = true;
-        reinterpret_cast<SetReleaseFn>(Vt(set, 0))(set);   // (the model took a reference of its own)
     };
-    if (Guarded(f)) { *err = "playing it faulted"; return -1; }
+    const auto fault = Guarded(f);
+    if (set) {
+        auto release = [&] { reinterpret_cast<SetReleaseFn>(Vt(set, 0))(set); };
+        Guarded(release);
+    }
+    if (fault) { *err = "playing it faulted"; return -1; }
     if (!set) { *err = "no animation \"" + file + "\" (anims\\ in the archives, or a mod's files\\anims\\)"; return 0; }
     pr->anim = file;
     pr->loop = (flags & MML_PROP_ANIM_LOOP) != 0;
@@ -621,10 +656,16 @@ namespace {
 void AnimUnlist(Prop &p) {
     if (!p.animListed) return;
     p.animListed = false;
+#ifndef MML_ENGINE_PORT
     void *mission = game::Mission();
+#endif
     auto f = [&] {
         reinterpret_cast<StopAnimationFn>(Vt(p.frame, kVtStopAnimation))(p.frame, 0);
+#ifdef MML_ENGINE_PORT
+        engine::world.resources->animate(p.frame, 0);
+#else
         if (mission) reinterpret_cast<DelAnimFn>(E().missionDelAnim)(mission, nullptr, p.frame);
+#endif
     };
     Guarded(f);
 }
@@ -645,6 +686,15 @@ int PropAnimState(void *prop, MmlPropAnim *out) {
     snprintf(a.anim, sizeof a.anim, "%s", pr->anim.c_str());
     a.loop = pr->loop ? 1 : 0;
     auto f = [&] {
+#ifdef MML_ENGINE_PORT
+        if (pr->anim.empty()) return;
+        // GetAnimationSet, AnimIsOn, GetAnimTime, GetAnimBlend for channel zero.
+        void *set = reinterpret_cast<void *(__stdcall *)(void *, int)>(Vt(prop, 25 * 4))(prop, 0);
+        if (!set) return;
+        a.playing = reinterpret_cast<bool(__stdcall *)(void *, int)>(Vt(prop, 34 * 4))(prop, 0);
+        a.time_ms = reinterpret_cast<int(__stdcall *)(void *, int)>(Vt(prop, 31 * 4))(prop, 0);
+        a.weight = reinterpret_cast<float(__stdcall *)(void *, int)>(Vt(prop, 29 * 4))(prop, 0);
+#else
         uint8_t *ch = game::at<uint8_t *>(prop, kModelAnims);
         if (!ch || pr->anim.empty()) return;
         void *set = *reinterpret_cast<void **>(ch + kChanSet);
@@ -652,6 +702,7 @@ int PropAnimState(void *prop, MmlPropAnim *out) {
         a.playing = ch[kChanOn] ? 1 : 0;
         a.time_ms = *reinterpret_cast<int *>(ch + kChanTime);
         a.weight = *reinterpret_cast<float *>(ch + kChanWeight);
+#endif
         a.length_ms = reinterpret_cast<SetLengthFn>(Vt(set, 0x08))(set);
     };
     Guarded(f);
@@ -663,6 +714,14 @@ int PropAnimState(void *prop, MmlPropAnim *out) {
 namespace {
 void *MakePhysics(void *frame, const MmlPropPhysics &p, std::string *err) {
     void *phys = nullptr;
+#ifdef MML_ENGINE_PORT
+    auto create = [&] {
+        phys = engine::world.prop_bodies->create(frame, std::max(1.0f, p.mass), p.velocity);
+    };
+    if (Guarded(create)) { *err = "making the physical object faulted"; return nullptr; }
+    if (!phys) *err = "the game refused the physical object";
+    return phys;
+#else
     bool inited = false;
     auto f = [&] {
         void *mem = reinterpret_cast<GameNewFn>(E().gameNew)(static_cast<size_t>(E().physSize));
@@ -683,17 +742,23 @@ void *MakePhysics(void *frame, const MmlPropPhysics &p, std::string *err) {
     if (!phys) { *err = "the game made no physical object"; return nullptr; }
     if (!inited) { *err = "the physical object refused the frame (another actor's?)"; return nullptr; }
     return phys;
+#endif
 }
 // What the actor's GameDone gives the frame when it goes: where the frame is now (in its parent now), or, for a prop
 // being removed, no parent at all.
 void SavePlacement(void *actor, void *frame, bool unlink) {
     auto f = [&] {
+#ifdef MML_ENGINE_PORT
+        (void)frame;
+        engine::world.prop_bodies->save_pose(actor, unlink);
+#else
         V3 pos, scale;
         Q rot;
         Decompose(reinterpret_cast<const float *>(reinterpret_cast<uint8_t *>(frame) + kFrameLocal), &pos, &rot, &scale);
         game::at<V3>(actor, kActorPlacePos) = pos;
         game::at<Q>(actor, kActorPlaceRot) = rot;
         game::at<void *>(actor, kActorPlaceParent) = unlink ? nullptr : game::at<void *>(frame, game::kFrameParent);
+#endif
     };
     Guarded(f);
 }
@@ -702,7 +767,11 @@ void TakePhysicsOut(Prop &p) {
     if (!p.phys) return;
     void *phys = p.phys;
     SavePlacement(phys, p.frame, false);   // (it stays where it lies)
+#ifdef MML_ENGINE_PORT
+    auto f = [&] { engine::world.factory->remove(phys); };
+#else
     auto f = [&] { reinterpret_cast<ThisPtrFn>(E().gameRemoveTemp)(game::Game(), nullptr, phys); };
+#endif
     Guarded(f);
     p.physGone = phys;   // (deleted at the game's next tick: PropsActorGone)
     p.phys = nullptr;
@@ -719,7 +788,13 @@ bool PropPhysics(void *prop, const MmlPropPhysics *p, std::string *err) {
         return true;
     }
     if (pr->parent) { *err = "the prop is attached to a frame: only a prop in the world can be physical"; return false; }
+    if (!std::isfinite(p->mass) || !std::isfinite(p->velocity[0]) || !std::isfinite(p->velocity[1]) ||
+        !std::isfinite(p->velocity[2])) { *err = "invalid mass or velocity"; return false; }
+#ifdef MML_ENGINE_PORT
+    if (!MissionScene() || !engine::world.game()) { *err = "no mission loaded"; return false; }
+#else
     if (!game::Mission() || !game::Game()) { *err = "no mission loaded"; return false; }
+#endif
     TakePhysicsOut(*pr);
     if (pr->physGone) {   // (the one before is still there: made once it is destroyed)
         pr->want = true;
@@ -752,12 +827,18 @@ bool PropPush(void *prop, const float impulse[3], const float *at, std::string *
         if (!FrameWorld(prop, w)) { *err = "no place"; return false; }
         a = {w[12], w[13], w[14]};
     }
+    if (!std::isfinite(Dot(i, i)) || !std::isfinite(Dot(a, a))) { *err = "invalid impulse or point"; return false; }
     if (pr->external) {
         if (CallProvider({sizeof(MmlPropPhysicsRequest), MML_PROP_PHYSICS_IMPULSE, prop, {}, {i.x,i.y,i.z}, {a.x,a.y,a.z}}) == 1) return true;
         *err = "the prop physics provider refused the impulse";
         return false;
     }
+#ifdef MML_ENGINE_PORT
+    const float point[] = {a.x, a.y, a.z};
+    auto f = [&] { engine::world.prop_bodies->push(pr->phys, impulse, point); };
+#else
     auto f = [&] { reinterpret_cast<ImpulseFn>(E().physImpulse)(pr->phys, nullptr, &i, &a); };
+#endif
     if (Guarded(f)) { *err = "the impulse faulted"; return false; }
     return true;
 }
@@ -768,16 +849,35 @@ void *PropBody(void *prop) {
 }
 
 int PropDisableShadowReceivers(MmlMod *mod, void *prop) {
+#ifdef MML_ENGINE_PORT
+    auto *pr = Find(prop);
+#ifdef _WIN64
+    if (g_provider.owner == mod && ((pr && pr->external) || dynamics::actorFor(prop)))
+        return dynamics::suppressShadows(prop);
+#endif
+    if (!PhysKnown() || !pr || pr->mod != mod) return 0;
+    auto apply = [&] { engine::world.prop_bodies->no_shadow(prop); };
+#else
     if (!game::g_exe || !E().noShadowFrame) return 0;
     Prop *pr = Find(prop);
     if (g_provider.owner == mod && ((pr && pr->external) || NativePropActor(prop)))
         return SuppressPhysicsShadowReceivers(prop);
     if (!pr || pr->mod != mod) return 0;
     auto apply = [&] { game::DisableFrameShadowReceivers(prop); };
+#endif
     return Guarded(apply) ? 0 : 1;
 }
 
+#if !defined(MML_ENGINE_PORT) || defined(_WIN64)
 namespace {
+bool DebrisProvider() { return g_provider.fn && (g_provider.flags & MML_PROP_PHYSICS_DEBRIS); }
+
+#ifdef MML_ENGINE_PORT
+void *NativePropActor(void *frame) { return dynamics::actorFor(frame); }
+bool PlayPropImpact(bool cartridge, int group, const V3 &point, const V3 &normal) {
+    return dynamics::impact(cartridge, group, point, normal);
+}
+#else
 using CartridgeTickFn = void(__fastcall *)(void *, void *, unsigned);
 using InvalidateFn = void(__fastcall *)(void *, void *, void *, int);
 using ConstructImpactFn = char(__fastcall *)(void *, void *, void *, int);
@@ -788,7 +888,6 @@ void *g_rigidImpactVoices[8]{};
 constexpr ULONGLONG kMagazineLifetimeMs = 45000;
 constexpr size_t kMagazineLimit = 24;
 
-bool DebrisProvider() { return g_provider.fn && (g_provider.flags & MML_PROP_PHYSICS_DEBRIS); }
 
 bool PlayPropImpact(bool cartridge, int group, const V3 &point, const V3 &normal) {
     void *scene = MissionScene();
@@ -840,6 +939,8 @@ bool PlayPropImpact(bool cartridge, int group, const V3 &point, const V3 &normal
     return !Guarded(play) && played;
 }
 
+#endif
+
 void *MakeCartridge(MmlMod *mod, int variant, V3 point, V3 velocity) {
     std::string err;
     void *frame = PropCreate(mod, variant ? "2nabojniceb.i3d" : "2nabojnice.i3d",
@@ -861,6 +962,7 @@ void *MakeCartridge(MmlMod *mod, int variant, V3 point, V3 velocity) {
     return frame;
 }
 
+#ifndef MML_ENGINE_PORT
 bool TransferCartridge(void *engine, void *actor, void *nativeFrame) {
     const V3 point = game::at<V3>(actor, 0x24);
     V3 velocity = game::at<V3>(actor, 0x70) * game::at<float>(actor, 0x7C);
@@ -961,14 +1063,17 @@ bool InstallWeaponDebris() {
     return false;
 }
 
+#endif
+
 void MaintainDebris() {
-    const auto now = GetTickCount64();
     std::vector<void *> orphaned;
     for (const Prop &p : g_props)
         if (p.cartridge >= 0 && !p.external) orphaned.push_back(p.frame);
     std::string err;
     for (void *frame : orphaned) PropRemove(frame, &err);
 
+#ifndef MML_ENGINE_PORT
+    const auto now = GetTickCount64();
     for (auto it = g_magazines.begin(); it != g_magazines.end();) {
         if (it->second + kMagazineLifetimeMs > now && g_magazines.size() <= kMagazineLimit) {
             ++it;
@@ -981,8 +1086,43 @@ void MaintainDebris() {
             reinterpret_cast<ThisPtrFn>(E().gameRemoveTemp)(game::Game(), nullptr, actor);
         }
     }
+#endif
 }
 }  // namespace
+
+#ifdef MML_ENGINE_PORT
+namespace dynamics {
+unsigned flags() { return g_provider.fn && ModAlive(g_provider.owner) ? g_provider.flags : 0; }
+int dispatch(MmlPropPhysicsRequest request) {
+    if (request.op == MML_PROP_PHYSICS_WALK_SWEEP) {
+        if (CallProvider(request) != 1 || !request.walk || !controlled(request.walk->frame)) return 0;
+        return engine::finite(request.walk->point);
+    }
+    return CallProvider(request);
+}
+bool managed(void *frame) {
+    // A script can make its own actor on a bridge-created prop. Only skip
+    // bodies already simulated by one of the SDK's own backends.
+    auto *p = Find(frame);
+    return p && (p->phys || p->physGone || p->external || p->want);
+}
+bool controlled(void *frame) {
+    if (!frame) return false;
+    if (auto *p = Find(frame); p && p->external) return true;
+    int group{};
+    return actorFor(frame) || DroppedItemImpactGroup(g_provider.owner, frame, &group);
+}
+bool eject(int variant, const V3 &point, const V3 &velocity, void *nativeFrame) {
+    if (!nativeFrame || !std::isfinite(Dot(point, point)) || !std::isfinite(Dot(velocity, velocity))) return false;
+    void *frame = MakeCartridge(nullptr, variant, point, velocity);
+    if (!frame) return false;
+    if (FrameSetOn(nativeFrame, false)) return true;
+    std::string err;
+    PropRemove(frame, &err);
+    return false;
+}
+} // namespace dynamics
+#endif
 
 int PropSpawnCasings(MmlMod *mod, const MmlVec3 *positions, int count) {
     if (GetCurrentThreadId() != MainThread() || g_inProvider || !DebrisProvider() ||
@@ -1025,7 +1165,11 @@ int PropPhysicsContact(MmlMod *mod, void *frame, const MmlVec3 *point, const Mml
     int group = kDefaultRigidImpact;
     if (!p || !p->external) {
         if (void *actor = NativePropActor(frame)) {
+#ifdef MML_ENGINE_PORT
+            const int native = dynamics::soundGroup(actor);
+#else
             const int native = game::at<int>(actor, game::PublicPhysics().impactGroup);
+#endif
             if (native >= 0) group = native;
         } else if (!DroppedItemImpactGroup(mod, frame, &group)) {
             return 0;
@@ -1036,9 +1180,17 @@ int PropPhysicsContact(MmlMod *mod, void *frame, const MmlVec3 *point, const Mml
     return 1;
 }
 
+#endif
+
 void PropsFrame() {
+#if !defined(MML_ENGINE_PORT) || defined(_WIN64)
     MaintainDebris();
+#ifdef MML_ENGINE_PORT
+    dynamics::stepFrame();
+#else
     NativePropsFrame();
+#endif
+#endif
     for (Prop &p : g_props) {
         if (!p.want || p.physGone) continue;
         p.want = false;
@@ -1064,6 +1216,7 @@ void Unmake(Prop &p) {
 } // namespace
 
 bool PropRemove(void *prop, std::string *err) {
+    if (g_inProvider) { *err = "cannot change the prop collection from a physics callback"; return false; }
     auto it = std::find_if(g_props.begin(), g_props.end(), [&](const Prop &p) { return p.frame == prop; });
     if (it == g_props.end()) { *err = "not a prop (props.list)"; return false; }
     // (its children props first go into the world where they are)
@@ -1078,7 +1231,11 @@ bool PropRemove(void *prop, std::string *err) {
 void PropsModGone(MmlMod *mod) {
     if (g_provider.owner == mod) {
         g_provider = {};
+#ifndef MML_ENGINE_PORT
         ClearNativePhysics(true);
+#elif defined(_WIN64)
+        dynamics::clear(true);
+#endif
         for (auto &p : g_props) ReleaseExternal(p);
     }
     std::vector<void *> mine;
@@ -1088,11 +1245,18 @@ void PropsModGone(MmlMod *mod) {
 }
 int PropPhysicsProvider(MmlMod *mod, MmlPropPhysicsFn fn, void *user, uint32_t flags) {
     if (GetCurrentThreadId() != MainThread() || g_inProvider || (g_provider.owner && g_provider.owner != mod)) return 0;
+#if defined(MML_ENGINE_PORT) && defined(_WIN64)
+    if (!PhysKnown() || !dynamics::install(flags)) return 0;
+    dynamics::clear(true);
+#elif defined(MML_ENGINE_PORT)
+    if (!PhysKnown() || flags) return 0;
+#else
     if ((flags & ~(MML_PROP_PHYSICS_NATIVE | MML_PROP_PHYSICS_DEBRIS | MML_PROP_PHYSICS_WALK)) ||
         ((flags & MML_PROP_PHYSICS_WALK) && !InstallWalkPhysics()) ||
         ((flags & MML_PROP_PHYSICS_NATIVE) && !InstallNativePhysics()) ||
         ((flags & MML_PROP_PHYSICS_DEBRIS) && !InstallWeaponDebris())) return 0;
     ClearNativePhysics(true);
+#endif
     for (auto &p : g_props) ReleaseExternal(p);
     g_provider = fn ? PhysicsProvider{mod, fn, user, flags} : PhysicsProvider{};
     return 1;
@@ -1101,41 +1265,66 @@ int PropPhysicsProvider(MmlMod *mod, MmlPropPhysicsFn fn, void *user, uint32_t f
 int PropPhysicsPose(MmlMod *mod, void *prop, const MmlVec3 *position, const float rotation[4]) {
     if (GetCurrentThreadId() != MainThread() || g_provider.owner != mod || !position || !rotation) return 0;
     auto *p = Find(prop);
+#if defined(MML_ENGINE_PORT) && !defined(_WIN64)
+    if (!p || !p->external) return 0;
+#else
     void *native = NativePropActor(prop);
     if ((!p || !p->external) && !native) return 0;
+#endif
     MmlVec3 local;
+#ifdef MML_ENGINE_PORT
+    if (!engine::localPoint(prop, position, &local)) return 0;
+#else
     if (!FrameWorldToParent(prop, position, &local)) return 0;
+#endif
     Q q{rotation[0], rotation[1], rotation[2], rotation[3]};
     const float len = std::hypot(std::hypot(q.w, q.x), std::hypot(q.y, q.z));
     if (!std::isfinite(len) || len < 1e-6f) return 0;
     float desired[16], parent[16];
     q = {q.w/len,q.x/len,q.y/len,q.z/len};
     QuatMatrix(q, desired);
-    if (void *f = FrameParent(prop); f && FrameWorld(f, parent))
+    if (void *f = ParentInChain(prop); f && FrameWorld(f, parent))
         q = QuatOf(M3::FromWorld(desired) * M3::FromWorld(parent).T());
+#ifdef MML_ENGINE_PORT
+    const V3 pos{local.x, local.y, local.z};
+    if (!engine::placeFrame(prop, &pos, &q, nullptr)) return 0;
+#else
     const float localRotation[] = {q.w,q.x,q.y,q.z};
     if (!FrameLocalWrite(prop, &local, localRotation) || !FrameRefresh(prop, false)) return 0;
+#endif
+    bool refreshed = true;
     auto move = [&] {
         IntoWorld(prop);
+#ifndef MML_ENGINE_PORT
         if (native) reinterpret_cast<NativeRefresh>(game::PublicPhysics().refresh)(native, nullptr);
+#elif defined(_WIN64)
+        if (native) refreshed = dynamics::refresh(native);
+#endif
     };
-    return Guarded(move) == 0;
+    return Guarded(move) == 0 && refreshed;
 }
+#if !defined(MML_ENGINE_PORT) || defined(_WIN64)
 int PropPhysicsMotion(MmlMod *mod, void *frame, const MmlVec3 *linear, const MmlVec3 *angular) {
     if (GetCurrentThreadId() != MainThread() || g_provider.owner != mod || !linear || !angular) return 0;
     void *native = NativePropActor(frame);
     if (!native) return 0;
     const auto finite = [](MmlVec3 value) { return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z); };
     if (!finite(*linear) || !finite(*angular)) return 0;
+#ifdef MML_ENGINE_PORT
+    return dynamics::motion(native, *linear, *angular);
+#else
     const auto &layout = game::PublicPhysics();
     auto write = [&] {
         game::at<V3>(native, layout.linear) = {linear->x,linear->y,linear->z};
         game::at<V3>(native, layout.angular) = {angular->x,angular->y,angular->z};
     };
     return Guarded(write) == 0;
+#endif
 }
+#endif
 void PropsMissionClose() {   // (before the mission's world goes: the props unlinked and released; the physical objects
                              // go with the mission's actors, each releasing its own reference)
+#ifndef MML_ENGINE_PORT
     ClearNativePhysics(false);
     for (void *&voice : g_rigidImpactVoices) {
         if (!voice) continue;
@@ -1149,6 +1338,9 @@ void PropsMissionClose() {   // (before the mission's world goes: the props unli
     }
     g_magazines.clear();
     g_cartridgeEjections.clear();
+#elif defined(_WIN64)
+    dynamics::reset();
+#endif
     for (Prop &p : g_props) {
         if (p.phys) p.physGone = p.phys;   // (the mission deletes its temporary actors itself)
         p.phys = nullptr;
@@ -1157,16 +1349,27 @@ void PropsMissionClose() {   // (before the mission's world goes: the props unli
     g_props.clear();
 }
 void PropsActorGone(void *actor) {   // (its destructor, before the game's: props on it go into the world)
+#ifdef MML_ENGINE_PORT
+#ifdef _WIN64
+    dynamics::forget(actor);
+#endif
+    if (g_props.empty() || !actor) return;
+#else
     g_magazines.erase(actor);
     g_cartridgeEjections.erase(actor);
     if (auto native = g_nativeProps.extract(actor); !native.empty()) ReleaseNativePhysics(actor, native.mapped(), false);
+#endif
     bool ours = false;
     for (Prop &p : g_props) {
         if (p.physGone == actor) { p.physGone = nullptr; ours = true; }
         if (p.phys == actor) { p.phys = nullptr; ours = true; }   // (the game destroyed it: the prop stays where it lies)
     }
+#ifdef MML_ENGINE_PORT
+    void *model = engine::world.frame(actor);
+#else
     if (ours) return;   // (its frame is the prop's: what hangs on it stays)
     void *model = game::at<void *>(actor, game::kActorFrame);
+#endif
     if (!model) return;
     for (Prop &p : g_props)
         if (p.parent && InChain(p.parent, model)) {
@@ -1175,6 +1378,7 @@ void PropsActorGone(void *actor) {   // (its destructor, before the game's: prop
         }
 }
 
+#ifndef MML_ENGINE_PORT
 void *ActorFrame(void *actor) {
     void *f = nullptr;
     auto g = [&] {
@@ -1193,6 +1397,7 @@ int FrameWorld(void *frame, float out[16]) {
     if (!frame || !game::g_exe || Guarded(g)) return 0;
     return ok ? 1 : 0;
 }
+#endif
 
 namespace {
 bool IsVec(const json &v) { return v.is_array() && v.size() == 3 && v[0].is_number() && v[1].is_number() && v[2].is_number(); }
@@ -1216,7 +1421,7 @@ bool Parent(const json &p, void **out, std::string *err) {
     if (p.contains("bone") && p["bone"].is_string()) {
         std::string b = p["bone"].get<std::string>();
         void *f = nullptr;
-        auto g = [&] { f = game::FindChild(model, b.c_str()); };
+        auto g = [&] { f = FindFrame(model, b.c_str()); };
         Guarded(g);
         if (!f) { *err = "bone: no frame \"" + b + "\" in its model"; return false; }
         *out = f;
@@ -1254,7 +1459,7 @@ json PropJson(const Prop &p) {
     }
     auto name = [&](void *f) -> std::string {
         std::string s;
-        auto g = [&] { const char *n = game::at<const char *>(f, game::kFrameName); if (n) s.assign(n, strnlen(n, 64)); };
+        auto g = [&] { const char *n = FrameLabel(f); if (n) s.assign(n, strnlen(n, 64)); };
         Guarded(g);
         return s;
     };
@@ -1275,6 +1480,9 @@ json PropJson(const Prop &p) {
 } // namespace
 
 bool PropsMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok) {
+#ifdef MML_ENGINE_PORT
+    if ((method == "prop.physics" || method == "prop.push") && !PhysKnown()) return false;
+#endif
     if (method != "props.list" && method != "prop.create" && method != "prop.place" && method != "prop.attach" && method != "prop.show" &&
         method != "prop.remove" && method != "prop.anim" && method != "prop.physics" && method != "prop.push")
         return false;

@@ -26,7 +26,9 @@ json EventsSince(const json &p, std::string *err);   // (events.cpp)
 namespace {
 LPTOP_LEVEL_EXCEPTION_FILTER g_prevFilter;
 volatile LONG g_crashing;
+#ifndef MML_ENGINE_PORT
 DWORD g_mainTid;
+#endif
 
 bool ModuleOf(const void *addr, char *name, int cap, uintptr_t *rva) {
     HMODULE m = nullptr;
@@ -66,6 +68,7 @@ DWORD WINAPI WriteReport(void *arg) {
     j["mission"] = {{"name", MissionName()}, {"state", MissionState()}};
     j["mods"] = json::parse(ModsList(), nullptr, false);
     j["log"] = LogTail(60);
+#ifndef MML_ENGINE_PORT
     GatherFinal();   // (the other parts' last lines into mml.log: gather.cpp)
     std::string taps = tap::Command("list");
     json shown = json::array();
@@ -73,6 +76,7 @@ DWORD WINAPI WriteReport(void *arg) {
         if (taps.find("tap " + std::to_string(i) + " ") != std::string::npos) shown.push_back(tap::Command("show " + std::to_string(i) + " 8"));
     }
     j["taps"] = shown;
+#endif
     std::string err;
     uint64_t last = EventsSince(json{{"seq", 0}, {"limit", 1}}, &err).value("latest", static_cast<uint64_t>(0));
     j["events"] = EventsSince(json{{"seq", last > 40 ? last - 40 : 0}}, &err)["events"];
@@ -120,7 +124,12 @@ bool AddWindow(uintptr_t a, uint32_t before, uint32_t after) {
 void CollectRanges(const CONTEXT *c) {
     g_rangeN = g_rangeAt = 0;
     g_rangeBytes = 0;
+#ifdef _WIN64
+    const uintptr_t regs[] = {c->Rax, c->Rbx, c->Rcx, c->Rdx, c->Rsi, c->Rdi, c->Rbp,
+                              c->R8, c->R9, c->R10, c->R11, c->R12, c->R13, c->R14, c->R15};
+#else
     const uintptr_t regs[] = {c->Eax, c->Ebx, c->Ecx, c->Edx, c->Esi, c->Edi, c->Ebp};
+#endif
     for (uintptr_t r : regs) AddWindow(r, 0x400, 0x1000);
     // the pointers the objects hold: one level more (the registers' objects first), then one more, smaller
     struct Level { uint32_t before, after; } levels[] = {{0x40, 0x400}, {0x10, 0x100}};
@@ -130,8 +139,9 @@ void CollectRanges(const CONTEXT *c) {
         for (int i = from; i < to; i++) {
             const Range r = g_ranges[i];
             __try {
-                for (uintptr_t a = (r.base + 3) & ~uintptr_t(3); a + 4 <= r.base + r.size; a += 4) {
-                    const uintptr_t p = *reinterpret_cast<const uint32_t *>(a);
+                constexpr uintptr_t step = sizeof(uintptr_t);
+                for (uintptr_t a = (r.base + step - 1) & ~(step - 1); a + step <= r.base + r.size; a += step) {
+                    const uintptr_t p = *reinterpret_cast<const uintptr_t *>(a);
                     if (p >= 0x10000 && (p & 3) == 0) AddWindow(p, l.before, l.after);
                 }
             } __except (EXCEPTION_EXECUTE_HANDLER) {}
@@ -146,7 +156,7 @@ bool KeepsGlobals(const wchar_t *path) {
     if (!path) return false;
     const wchar_t *name = wcsrchr(path, L'\\');
     name = name ? name + 1 : path;
-    for (const wchar_t *keep : {L"game.exe", L"ls3df.dll", L"rw_data.dll", L"ijoy.dll", L"mafiamodloader.asi"})
+    for (const wchar_t *keep : {L"game.exe", L"ls3df.dll", L"rw_data.dll", L"ijoy.dll", L"mafiamodloader.asi", L"mmlengine.dll"})
         if (!_wcsicmp(name, keep)) return true;
     for (const wchar_t *p = path; *p; p++)
         if (!_wcsnicmp(p, L"\\mml\\", 5)) return true;
@@ -192,18 +202,28 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS *ep) {
             av ? (er->ExceptionInformation[0] ? ", write" : ", read") : "");
         if (av) Log(MML_LOG_ERROR, "crash", "address %p", reinterpret_cast<void *>(er->ExceptionInformation[1]));
         const CONTEXT *c = ep->ContextRecord;
+#ifdef _WIN64
+        Log(MML_LOG_ERROR, "crash", "rax %016llX rbx %016llX rcx %016llX rdx %016llX rsi %016llX rdi %016llX rbp %016llX rsp %016llX",
+            c->Rax, c->Rbx, c->Rcx, c->Rdx, c->Rsi, c->Rdi, c->Rbp, c->Rsp);
+#else
         Log(MML_LOG_ERROR, "crash", "eax %08X ebx %08X ecx %08X edx %08X esi %08X edi %08X ebp %08X esp %08X",
             static_cast<unsigned>(c->Eax), static_cast<unsigned>(c->Ebx), static_cast<unsigned>(c->Ecx),
             static_cast<unsigned>(c->Edx), static_cast<unsigned>(c->Esi), static_cast<unsigned>(c->Edi),
             static_cast<unsigned>(c->Ebp), static_cast<unsigned>(c->Esp));
+#endif
         // (an allocation that failed for want of address space shows here as little free and a small largest piece)
         AddressSpace as = AddressSpaceNow();
         Log(MML_LOG_ERROR, "crash", "address space: %u MB free of %u (the largest piece %u MB)%s", as.freeMb, as.totalMb, as.largestMb,
             as.largeAddressAware ? "" : ", Game.exe not Large Address Aware");
+#ifdef MML_ENGINE_PORT
+        uintptr_t pcs[32];
+        const int npc = StackOf(c, pcs, 32);
+#else
         StackCall calls[64];
         const int ncalls = StackCallsOf(c, true, calls, 64);
         uintptr_t pcs[32];
         const int npc = LikelyFrames(c->Eip, calls, ncalls, pcs, 32);
+#endif
         for (int i = 0; i < npc; i++) Log(MML_LOG_ERROR, "crash", "  %s %s", i ? "from" : "at  ", Frame(pcs[i]).c_str());
         std::string dir = MmlDir() + "crash\\";
         MakeDir(dir);
@@ -216,7 +236,7 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS *ep) {
         auto write = dbghelp ? reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dbghelp, "MiniDumpWriteDump")) : nullptr;
         HANDLE f = PathCreateFile(file, GENERIC_WRITE, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL);
         if (write && f != INVALID_HANDLE_VALUE) {
-            struct { DWORD tid; EXCEPTION_POINTERS *ep; BOOL client; } info = {GetCurrentThreadId(), ep, FALSE};
+            MINIDUMP_EXCEPTION_INFORMATION info = {GetCurrentThreadId(), ep, FALSE};
             // WithDataSegs 0x1 | WithHandleData 0x4 | WithUnloadedModules 0x20 | WithIndirectlyReferencedMemory 0x40 |
             // WithProcessThreadData 0x100 | WithFullMemoryInfo 0x800 (every region's state) | WithThreadInfo 0x1000,
             // and the ranges the callback gives; WithPrivateReadWriteMemory 0x200 (the heaps whole) on MML_FULL_DUMP
@@ -252,7 +272,7 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS *ep) {
         char code[16];
         snprintf(code, sizeof code, "%08X", static_cast<unsigned>(er->ExceptionCode));
         rep->head = {{"exception", code}, {"at", Frame(reinterpret_cast<uintptr_t>(er->ExceptionAddress))},
-                     {"thread", GetCurrentThreadId()}, {"main_thread", GetCurrentThreadId() == g_mainTid},
+                     {"thread", GetCurrentThreadId()}, {"main_thread", GetCurrentThreadId() == MainThread()},
                      {"address_space", {{"total_mb", as.totalMb}, {"free_mb", as.freeMb}, {"largest_mb", as.largestMb},
                                         {"large_address_aware", as.largeAddressAware}}}};
         if (av) rep->head["access"] = {{"kind", er->ExceptionInformation[0] == 1 ? "write" : er->ExceptionInformation[0] == 8 ? "execute" : "read"},
@@ -260,6 +280,7 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS *ep) {
         json stack = json::array();
         for (int i = 0; i < npc; i++) stack.push_back(Frame(pcs[i]));
         rep->head["stack"] = stack;
+#ifndef MML_ENGINE_PORT
         // every call found, with its call's target ("frame": walked by the frame pointers, certain; null: an indirect
         // call): MCP keeps those whose call leads to the frame below and names them
         json all = json::array();
@@ -268,6 +289,7 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS *ep) {
             all.push_back({DescribeAddress(calls[i].ret), t == kCallWalked ? json("frame") : t ? json(DescribeAddress(t)) : json(nullptr)});
         }
         rep->head["calls"] = all;
+#endif
         HANDLE th = CreateThread(nullptr, 0, WriteReport, rep, 0, nullptr);
         if (th) {
             DWORD w = WaitForSingleObject(th, 4000);
@@ -280,6 +302,40 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS *ep) {
     return r;
 }
 
+#ifdef MML_ENGINE_PORT
+bool filterInstalled;
+} // namespace
+
+// An embedded host owns no process-wide hooks. Chain the previous
+// exception handler for the duration of this session and restore it only
+// when we are still on top. Never leave a pointer to an unloaded DLL.
+void CrashFilterStart() {
+    if (filterInstalled) return;
+    g_prevFilter = SetUnhandledExceptionFilter(CrashFilter);
+    filterInstalled = true;
+}
+
+void EngineCrashStop() {
+    if (!filterInstalled) return;
+    auto current = SetUnhandledExceptionFilter(g_prevFilter);
+    if (current != CrashFilter) SetUnhandledExceptionFilter(current);
+    filterInstalled = false;
+}
+
+bool CrashMethod(const std::string &method, const std::string &params, std::string *reply, bool *ok) {
+    if (method != "crash.filter") return false;
+    auto j = json::parse(params.empty() ? "null" : params, nullptr, false);
+    if (j.contains("every_frame")) {
+        *ok = false;
+        *reply = "the embedded filter is installed once per session";
+        return true;
+    }
+    *reply = json{{"installed", filterInstalled}, {"hooked", false}, {"every_frame", false},
+                  {"chained_to", g_prevFilter ? json(DescribeAddress(reinterpret_cast<uintptr_t>(g_prevFilter))) : json(nullptr)}}.dump(-1, ' ', false, json::error_handler_t::replace);
+    *ok = true;
+    return true;
+}
+#else
 // Ours kept first. The game's runtime, a wrapper or an overlay may set a filter of its own at any time; ours must run
 // first and chain to it. SetUnhandledExceptionFilter is hooked (KernelBase's: kernel32's jumps there): a filter set by
 // another goes after ours, and its caller is given what came before it (what it would chain to); ours stays set.
@@ -359,36 +415,45 @@ bool CrashMethod(const std::string &method, const std::string &paramsJson, std::
 
 void SetMainThread(DWORD tid) { g_mainTid = tid; }
 DWORD MainThread() { return g_mainTid; }
+#endif
 
 // Samples the main thread a few times (suspend, read its registers, resume); the last sample's raw stack values that
 // point into loaded code follow. Nothing that could need a lock the suspended thread may hold (the log, the loader
 // lock) runs while it is suspended; addresses are turned into module+offset afterwards.
 std::string Where() {
-    HANDLE t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, g_mainTid);
+    HANDLE t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, MainThread());
     if (!t) return "where: cannot open the main thread";
     std::string out;
     std::vector<uintptr_t> stack;
+    stack.reserve(4096);
     for (int sample = 0; sample < 5; sample++) {
         if (sample) Sleep(100);
         if (SuspendThread(t) == static_cast<DWORD>(-1)) { CloseHandle(t); return "where: SuspendThread failed"; }
         CONTEXT c{};
         c.ContextFlags = CONTEXT_FULL;
         BOOL ok = GetThreadContext(t, &c);
+#ifdef _WIN64
+        const uintptr_t ip = c.Rip, sp0 = c.Rsp;
+        constexpr const char *ipName = "rip", *spName = "rsp";
+#else
+        const uintptr_t ip = c.Eip, sp0 = c.Esp;
+        constexpr const char *ipName = "eip", *spName = "esp";
+#endif
         if (ok && sample == 4) {
-            uintptr_t sp = c.Esp;
+            uintptr_t sp = sp0;
             MEMORY_BASIC_INFORMATION mi;
             if (VirtualQuery(reinterpret_cast<const void *>(sp), &mi, sizeof mi) && mi.State == MEM_COMMIT) {
                 uintptr_t end = reinterpret_cast<uintptr_t>(mi.BaseAddress) + mi.RegionSize;
-                for (; sp + 4 <= end && stack.size() < 4096; sp += 4) stack.push_back(*reinterpret_cast<const uintptr_t *>(sp));
+                for (; sp + sizeof(uintptr_t) <= end && stack.size() < 4096; sp += sizeof(uintptr_t)) stack.push_back(*reinterpret_cast<const uintptr_t *>(sp));
             }
         }
         ResumeThread(t);
         if (!ok) { CloseHandle(t); return "where: GetThreadContext failed"; }
         char name[64] = "?";
         uintptr_t rva = 0;
-        ModuleOf(reinterpret_cast<const void *>(c.Eip), name, sizeof name, &rva);
+        ModuleOf(reinterpret_cast<const void *>(ip), name, sizeof name, &rva);
         char line[160];
-        snprintf(line, sizeof line, "sample %d: eip %s+0x%X esp %08X\n", sample, name, static_cast<unsigned>(rva), static_cast<unsigned>(c.Esp));
+        snprintf(line, sizeof line, "sample %d: %s %s+0x%X %s %p\n", sample, ipName, name, static_cast<unsigned>(rva), spName, reinterpret_cast<void *>(sp0));
         out += line;
     }
     CloseHandle(t);
@@ -398,10 +463,10 @@ std::string Where() {
         uintptr_t rva;
         if (!IsCode(stack[i]) || !ModuleOf(reinterpret_cast<const void *>(stack[i]), name, sizeof name, &rva)) continue;
         bool own = !_stricmp(name, "Game.exe") || !_stricmp(name, "LS3DF.dll") || !_stricmp(name, "MafiaModLoader.asi") ||
-                   !_strnicmp(name, "mod_", 4);
+                   !_stricmp(name, "MmlEngine.dll") || !_strnicmp(name, "mod_", 4);
         if (found >= 24 && !own) continue;
         char line[160];
-        snprintf(line, sizeof line, "  [esp+%04X] %s+0x%X\n", static_cast<unsigned>(i * 4), name, static_cast<unsigned>(rva));
+        snprintf(line, sizeof line, "  [%s+%04X] %s+0x%X\n", sizeof(uintptr_t) == 8 ? "rsp" : "esp", static_cast<unsigned>(i * sizeof(uintptr_t)), name, static_cast<unsigned>(rva));
         out += line;
         found++;
     }

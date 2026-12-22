@@ -20,8 +20,13 @@
 #include <unordered_map>
 #include <vector>
 #include "json.hpp"
+#ifdef MML_ENGINE_PORT
+#include "../ports/scene.h"
+#include "../ports/services.h"
+#else
 #include "mml/game/game_build.h"
 #include "mml/game/game.h"
+#endif
 
 using json = nlohmann::json;
 
@@ -30,34 +35,67 @@ namespace {
 
 constexpr int kDefSize = 0xA4, kEmitterEntry = 0x1C, kPipeRecord = 24;
 
+#if defined(_WIN64)
+using ExhaustFn = void (*)(void *, unsigned);
+ExhaustFn oExhaust;
+#elif !defined(MML_ENGINE_PORT)
 using ExhaustFn = void(__fastcall *)(void *vehicle, void *edx, int dtMs);
 ExhaustFn oExhaust;
+#endif
 bool g_hooked;
 std::string g_hookWhy = "not hooked yet";
 
 struct Hook { MmlMod *mod; MmlExhaustFn fn; void *user; } g_hook;
 unsigned g_calls, g_skipped, g_faults;
 
+#ifdef MML_ENGINE_PORT
+const MmlEngineEffects &Fx() { return *engine::world.effects; }
+bool Known() {
+    const auto &w = engine::world;
+    const auto *e = w.effects;
+    return e && e->size >= sizeof(*e) && w.cars && w.control && w.scene && w.frames && w.parent &&
+           e->get && e->set && e->reset && e->records && e->pipes && e->emitter && e->detail && e->type &&
+           e->limit && e->jet && std::isfinite(e->death_share)
+#ifdef _WIN64
+           && e->exhaust && e->emitted && e->pooled
+#endif
+           ;
+}
+bool WeatherKnown() { return Known() && engine::ready(); }
+#else
 const game::ExeBuild &E() { return game::Exe(); }
 bool Known() { return game::g_exe && E().vehExhaust && E().emitterTable && E().particleDefs; }
+bool WeatherKnown() { return game::g_exe != nullptr; }
+#endif
+template<class T> T &VehicleField(uint8_t *v, size_t offset) { return *reinterpret_cast<T *>(v + offset); }
 
 // The exhaust of the C_Vehicle `v` (its car at v - vehicle), read as the game reads it.
 bool ReadExhaust(uint8_t *v, MmlExhaust *e) {
+#ifdef MML_ENGINE_PORT
+    const auto &x = *engine::world.cars;
+    const auto &fx = Fx();
+    auto type = fx.type, limit = fx.limit, detail = fx.detail, jet = fx.jet, matrix = engine::world.control->matrix;
+    unsigned pipeCount = 0;
+    const uint8_t *b = fx.pipes(v, &pipeCount);
+    const uint8_t *end = b && pipeCount <= 32 ? b + kPipeRecord * pipeCount : nullptr;
+#else
     const game::ExeBuild &x = E();
+    auto type = x.vehExType, limit = x.vehExMaxSpeed, detail = x.vehState, jet = x.vehExJet, matrix = x.vehMatrix;
+    const uint8_t *b = game::at<uint8_t *>(v, x.vehExPipes), *end = game::at<uint8_t *>(v, x.vehExPipes + 4);
+#endif
     std::memset(e, 0, sizeof *e);
     e->size = sizeof *e;
     e->car = v - x.vehicle;
-    e->type = game::at<int>(v, x.vehExType);
-    e->max_speed = game::at<float>(v, x.vehExMaxSpeed);
-    bool running = (game::at<uint32_t>(v, x.vehState) & 0x200) && game::at<uint8_t>(v, x.vehEngineOn);
-    e->emitting = running && game::at<float>(v, x.vehSpeed) < e->max_speed && e->type > 0;
-    float rpsMax = game::at<float>(v, x.vehRpsMax);
-    float t = rpsMax > 0 ? game::at<float>(v, x.vehRps) / rpsMax : 0;
-    float jmin = game::at<float>(v, x.vehExJet), jmax = game::at<float>(v, x.vehExJet + 4);
+    e->type = VehicleField<int>(v, type);
+    e->max_speed = VehicleField<float>(v, limit);
+    bool running = (VehicleField<uint32_t>(v, detail) & 0x200) && VehicleField<uint8_t>(v, x.vehEngineOn);
+    e->emitting = running && VehicleField<float>(v, x.vehSpeed) < e->max_speed && e->type > 0;
+    float rpsMax = VehicleField<float>(v, x.vehRpsMax);
+    float t = rpsMax > 0 ? VehicleField<float>(v, x.vehRps) / rpsMax : 0;
+    float jmin = VehicleField<float>(v, jet), jmax = VehicleField<float>(v, jet + 4);
     e->jet_speed = t * (jmax - jmin) + jmin;
-    const uint8_t *b = game::at<uint8_t *>(v, x.vehExPipes), *end = game::at<uint8_t *>(v, x.vehExPipes + 4);
-    const float *m = reinterpret_cast<const float *>(v + x.vehMatrix);
-    V3 vel = game::at<V3>(v, x.vehVelocity), w = game::at<V3>(v, x.vehTurn), com = game::at<V3>(v, x.vehCentre);
+    const float *m = reinterpret_cast<const float *>(v + matrix);
+    V3 vel = VehicleField<V3>(v, x.vehVelocity), w = VehicleField<V3>(v, x.vehTurn), com = VehicleField<V3>(v, x.vehCentre);
     if (b && end > b && (end - b) % kPipeRecord == 0 && end - b <= kPipeRecord * 32) {
         for (const uint8_t *r = b; r < end && e->pipes < MML_EXHAUST_PIPES; r += kPipeRecord) {
             const float *f = reinterpret_cast<const float *>(r);
@@ -73,12 +111,20 @@ bool ReadExhaust(uint8_t *v, MmlExhaust *e) {
             e->carry[i][0] = c.x; e->carry[i][1] = c.y; e->carry[i][2] = c.z;
         }
     }
+#ifdef MML_ENGINE_PORT
+    if (const float *en = fx.emitter(e->type)) {
+        std::copy_n(en, 3, e->add_birth);
+        std::copy_n(en + 3, 3, e->add_death);
+    }
+    e->death_share = fx.death_share;
+#else
     const uint8_t *eb = *reinterpret_cast<uint8_t *const *>(x.emitterTable), *ee = *reinterpret_cast<uint8_t *const *>(x.emitterTable + 4);
     if (eb && ee > eb && e->type > 0 && static_cast<size_t>(e->type) < static_cast<size_t>(ee - eb) / kEmitterEntry) {
         const float *en = reinterpret_cast<const float *>(eb + static_cast<size_t>(e->type) * kEmitterEntry);
         for (int i = 0; i < 3; i++) { e->add_birth[i] = en[1 + i]; e->add_death[i] = en[4 + i]; }
     }
     e->death_share = *reinterpret_cast<const float *>(x.exEndShare);
+#endif
     return true;
 }
 bool SafeRead(uint8_t *v, MmlExhaust *e) {
@@ -91,7 +137,7 @@ void CallHook(void *p) {
     c->r = g_hook.fn(c->e, g_hook.user);
 }
 
-void __fastcall hkExhaust(void *veh, void *edx, int dtMs) {
+bool BeforeExhaust(void *veh, int dtMs) {
     g_calls++;
     if (g_hook.fn && ModAlive(g_hook.mod)) {
         MmlExhaust e;
@@ -99,27 +145,49 @@ void __fastcall hkExhaust(void *veh, void *edx, int dtMs) {
             e.dt_ms = dtMs;
             HookCall c{&e, 0};
             if (!ModCall(g_hook.mod, CallHook, &c, "its exhaust hook")) g_faults++;
-            else if (c.r) { g_skipped++; return; }
+            else if (c.r) { g_skipped++; return true; }
         }
     }
-    oExhaust(veh, edx, dtMs);
+    return false;
 }
+#ifdef _WIN64
+void hkExhaust(void *veh, unsigned dtMs) {
+    if (!mml_engine_exhaust(veh, dtMs)) oExhaust(veh, dtMs);
+}
+#elif !defined(MML_ENGINE_PORT)
+void __fastcall hkExhaust(void *veh, void *edx, int dtMs) {
+    if (!BeforeExhaust(veh, dtMs)) oExhaust(veh, edx, dtMs);
+}
+#endif
 
 bool EnsureHook(std::string *err) {
     if (g_hooked) return true;
     if (!Known()) { *err = g_hookWhy = "this build's exhaust is not known"; return false; }
-    if (!HookAdd(nullptr, E().vehExhaust, reinterpret_cast<void *>(&hkExhaust), reinterpret_cast<void **>(&oExhaust), err)) {
+#if defined(_WIN64) || !defined(MML_ENGINE_PORT)
+#ifdef _WIN64
+    auto target = reinterpret_cast<uintptr_t>(Fx().exhaust);
+#else
+    auto target = E().vehExhaust;
+#endif
+    if (!HookAdd(nullptr, target, reinterpret_cast<void *>(&hkExhaust), reinterpret_cast<void **>(&oExhaust), err)) {
         g_hookWhy = *err;
         return false;
     }
+#endif
     g_hooked = true;
     g_hookWhy = "hooked";
     return true;
 }
 
 uint8_t *DefRecord(int index, int *count) {
+#ifdef MML_ENGINE_PORT
+    unsigned entries = 0;
+    uint8_t *recs = Fx().records(&entries);
+    int n = entries < 4096 ? static_cast<int>(entries) : 0;
+#else
     uint8_t *recs = *reinterpret_cast<uint8_t **>(E().particleDefs);
     int n = *reinterpret_cast<int *>(E().particleDefs + 4);
+#endif
     if (count) *count = recs && n > 0 && n < 4096 ? n : 0;
     if (!recs || index < 0 || index >= n || n >= 4096) return nullptr;
     return recs + static_cast<size_t>(index) * kDefSize;
@@ -176,7 +244,10 @@ bool SafeDefSet(int index, const MmlParticleDef *d) {
 // that every particle goes through: Update (+0x18) after the game has moved it, SetParent (+0x2C) when its life
 // starts or ends. Patched in the vtables themselves, so only particles pay (the frame's own functions are shared by
 // every frame of the scene); the original is the frame's, the same in both vtables.
-constexpr int kVtUpdateSlot = 0x18, kVtParentSlot = 0x2C, kFramePosLocal = 0x80;
+constexpr int kVtUpdateSlot = 6 * sizeof(void *), kVtParentSlot = 11 * sizeof(void *);
+#ifndef MML_ENGINE_PORT
+constexpr int kFramePosLocal = 0x80;
+#endif
 constexpr uint32_t kFlagPinned = 0x80;
 using UpdateFn = void(__stdcall *)(void *frame);
 using SetParentFn = int(__stdcall *)(void *frame, void *parent, uint32_t flags);
@@ -192,8 +263,13 @@ DWORD g_prtPruned;
 uintptr_t g_prtbVt, g_prteVt;
 
 const float *ParentWorld(void *frame) {
+#ifdef MML_ENGINE_PORT
+    void *parent = engine::world.parent(frame);
+    return parent ? engine::world.matrix(parent) : nullptr;
+#else
     void *parent = game::at<void *>(frame, game::kFrameParent);
     return parent ? game::WorldMatrix(parent) : nullptr;
+#endif
 }
 V3 ToWorld(const float *m, const V3 &p) {
     return {p.x * m[0] + p.y * m[4] + p.z * m[8] + m[12], p.x * m[1] + p.y * m[5] + p.z * m[9] + m[13], p.x * m[2] + p.y * m[6] + p.z * m[10] + m[14]};
@@ -212,17 +288,25 @@ void CallPrt(void *x) {
     c->r = g_prtHook.fn(c->p, g_prtHook.user);
 }
 
-void ParticleMoved(uint8_t *f) {
-    if (game::at<uint32_t>(f, game::kFrameFlags) & kFlagPinned) return;
+void ParticleMoved(uint8_t *f, int kind) {
+#ifdef MML_ENGINE_PORT
+    MmlEngineFrame view{};
+    if (!engine::world.frames->access(f, &view) || !view.flags || !view.local) return;
+    uint32_t &fl = *view.flags;
+    V3 &local = *reinterpret_cast<V3 *>(view.local + 12);
+#else
+    uint32_t &fl = game::at<uint32_t>(f, game::kFrameFlags);
+    V3 &local = game::at<V3>(f, kFramePosLocal);
+#endif
+    if (fl & kFlagPinned) return;
     const float *m = ParentWorld(f);
     if (!m) return;
-    V3 &local = game::at<V3>(f, kFramePosLocal);
     V3 w = ToWorld(m, local);
     DWORD now = GetTickCount();
     MmlParticle p{};
     p.size = sizeof p;
     p.frame = f;
-    p.kind = game::at<uintptr_t>(f, 0) == g_prteVt ? MML_PARTICLE_EMITTED : MML_PARTICLE_POOLED;
+    p.kind = kind;
     g_prtMoves[p.kind]++;
     auto it = g_tracks.find(f);
     p.first = it == g_tracks.end();
@@ -239,7 +323,6 @@ void ParticleMoved(uint8_t *f) {
             V3 want{p.pos[0], p.pos[1], p.pos[2]}, loc;
             if (std::isfinite(want.x + want.y + want.z) && ToLocal(m, want, &loc)) {
                 local = loc;
-                uint32_t &fl = game::at<uint32_t>(f, game::kFrameFlags);
                 fl = (fl & 0xFFFFFEDFu) | 0x40000000u;   // (as the game's SetPos marks a move)
                 w = want;
                 g_prtMoved++;
@@ -252,48 +335,76 @@ void ParticleMoved(uint8_t *f) {
         for (auto i = g_tracks.begin(); i != g_tracks.end();) i = now - i->second.t > 5000 ? g_tracks.erase(i) : std::next(i);
     }
 }
-void SafeParticleMoved(uint8_t *f) { __try { ParticleMoved(f); } __except (EXCEPTION_EXECUTE_HANDLER) { g_prtFaults++; } }
+void SafeParticleMoved(uint8_t *f, int kind) {
+    __try { ParticleMoved(f, kind); } __except (EXCEPTION_EXECUTE_HANDLER) { g_prtFaults++; }
+}
 
 void __stdcall hkPrtUpdate(void *frame) {
-    if (g_prtHook.fn) SafeParticleMoved(static_cast<uint8_t *>(frame));
-    else g_prtMoves[game::at<uintptr_t>(frame, 0) == g_prteVt ? MML_PARTICLE_EMITTED : MML_PARTICLE_POOLED]++;
+    int kind = *static_cast<uintptr_t *>(frame) == g_prteVt ? MML_PARTICLE_EMITTED : MML_PARTICLE_POOLED;
+#ifdef MML_ENGINE_PORT
+    mml_engine_particle(frame, kind);
+#else
+    if (g_prtHook.fn) SafeParticleMoved(static_cast<uint8_t *>(frame), kind);
+    else g_prtMoves[kind]++;
+#endif
     oPrtUpdate(frame);
 }
 int __stdcall hkPrtParent(void *frame, void *parent, uint32_t flags) {
     // into the scene or out of it: a life starts or ends (moving between sectors is neither)
+#ifdef MML_ENGINE_PORT
+    if (GetCurrentThreadId() == MainThread() && (!parent || !engine::world.parent(frame))) mml_engine_particle(frame, 0);
+#else
     if (!parent || !game::at<void *>(frame, game::kFrameParent)) {
         g_tracks.erase(frame);
         g_prtLives++;
     }
+#endif
     return oPrtParent(frame, parent, flags);
 }
 
-bool PatchSlot(uintptr_t slot, void *hook, void **orig) {
+bool PatchSlot(uintptr_t slot, void *expected, void *hook) {
+    auto **address = reinterpret_cast<void **>(slot);
     DWORD old;
-    if (!VirtualProtect(reinterpret_cast<void *>(slot), 4, PAGE_READWRITE, &old)) return false;
-    *orig = *reinterpret_cast<void **>(slot);
-    *reinterpret_cast<void **>(slot) = hook;
-    VirtualProtect(reinterpret_cast<void *>(slot), 4, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void *>(slot), 4);
-    return true;
+    if (!VirtualProtect(address, sizeof(void *), PAGE_READWRITE, &old)) return false;
+    bool ok = InterlockedCompareExchangePointer(address, hook, expected) == expected;
+    VirtualProtect(address, sizeof(void *), old, &old);
+    return ok;
 }
 bool EnsureParticles(std::string *err) {
     if (g_prtPatched) return true;
+#ifdef MML_ENGINE_PORT
+    if (!Known()) { *err = g_prtWhy = "no native particle binding"; return false; }
+#ifndef _WIN64
+    g_prtPatched = true;
+    g_prtWhy = "source callbacks";
+    return true;
+#else
+    g_prtbVt = reinterpret_cast<uintptr_t>(Fx().pooled);
+    g_prteVt = reinterpret_cast<uintptr_t>(Fx().emitted);
+#endif
+#else
     if (!game::g_ls3d || !game::Ls3d().prtbVtable || !game::Ls3d().prteVtable) { *err = g_prtWhy = "this build's particles are not known"; return false; }
     uintptr_t base = ModuleBase("LS3DF.dll");
     g_prtbVt = base + game::Ls3d().prtbVtable;
     g_prteVt = base + game::Ls3d().prteVtable;
+#endif
     void *u1 = *reinterpret_cast<void **>(g_prtbVt + kVtUpdateSlot), *u2 = *reinterpret_cast<void **>(g_prteVt + kVtUpdateSlot);
     void *s1 = *reinterpret_cast<void **>(g_prtbVt + kVtParentSlot), *s2 = *reinterpret_cast<void **>(g_prteVt + kVtParentSlot);
     if (u1 != u2 || s1 != s2) { *err = g_prtWhy = "the two particle vtables' slots differ (patched by someone else?)"; return false; }
     oPrtUpdate = reinterpret_cast<UpdateFn>(u1);   // (before the slots point at the hooks)
     oPrtParent = reinterpret_cast<SetParentFn>(s1);
-    void *o = nullptr;
-    bool ok = PatchSlot(g_prtbVt + kVtUpdateSlot, reinterpret_cast<void *>(&hkPrtUpdate), &o) &&
-              PatchSlot(g_prteVt + kVtUpdateSlot, reinterpret_cast<void *>(&hkPrtUpdate), &o);
-    ok = ok && PatchSlot(g_prtbVt + kVtParentSlot, reinterpret_cast<void *>(&hkPrtParent), &o) &&
-         PatchSlot(g_prteVt + kVtParentSlot, reinterpret_cast<void *>(&hkPrtParent), &o);
-    if (!ok) { *err = g_prtWhy = "the vtables could not be written"; return false; }
+    struct Change { uintptr_t slot; void *before, *after; } changes[] = {
+        {g_prtbVt + kVtUpdateSlot, u1, reinterpret_cast<void *>(&hkPrtUpdate)},
+        {g_prteVt + kVtUpdateSlot, u2, reinterpret_cast<void *>(&hkPrtUpdate)},
+        {g_prtbVt + kVtParentSlot, s1, reinterpret_cast<void *>(&hkPrtParent)},
+        {g_prteVt + kVtParentSlot, s2, reinterpret_cast<void *>(&hkPrtParent)}
+    };
+    for (auto *c = changes; c != changes + std::size(changes); ++c) {
+        if (PatchSlot(c->slot, c->before, c->after)) continue;
+        while (c != changes) { --c; PatchSlot(c->slot, c->after, c->before); }
+        *err = g_prtWhy = "could not install particle observers";
+        return false;
+    }
     g_prtPatched = true;
     g_prtWhy = "patched";
     return true;
@@ -307,6 +418,10 @@ const WType kWeatherTypes[MML_WEATHER_PARAMS] = {kFlag, kFlag, kFlag, kColor, kC
                                                  kInt, kFloat, kFloat, kFloat, kFlag};
 const char *const kWeatherNames[MML_WEATHER_PARAMS] = {"on", "sectors", "dummies", "color_high", "color_low", "speed", "length", "width",
                                                        "max_dist", "max_height", "max_count", "dir_x", "dir_y", "dir_z", "mode"};
+#ifdef MML_ENGINE_PORT
+void *Scene() { return engine::world.scene(); }
+bool SceneIsLs3d(void *scene) { return scene != nullptr; }
+#else
 using WeatherSetFn = void(__stdcall *)(void *scene, int param, uint32_t value);
 using WeatherGetFn = uint32_t(__stdcall *)(void *scene, int param);
 using WeatherResetFn = void(__stdcall *)(void *scene);
@@ -319,11 +434,16 @@ void *Scene() {
 bool SceneIsLs3d(void *scene) {
     return scene && game::g_ls3d && game::Ls3d().sceneVtable && game::at<uintptr_t>(scene, 0) == ModuleBase("LS3DF.dll") + game::Ls3d().sceneVtable;
 }
+#endif
 bool SafeWeatherGet(int param, double *out) {
     __try {
         void *s = Scene();
         if (!SceneIsLs3d(s)) return false;
+#ifdef MML_ENGINE_PORT
+        uint32_t v = Fx().get(s, param);
+#else
         uint32_t v = reinterpret_cast<WeatherGetFn>((*reinterpret_cast<void ***>(s))[kVtWeatherGet / 4])(s, param);
+#endif
         float f;
         memcpy(&f, &v, 4);
         switch (kWeatherTypes[param]) {
@@ -346,10 +466,14 @@ bool SafeWeatherSet(int param, double value) {
         case kColor: v = static_cast<uint32_t>(static_cast<int64_t>(value)); break;
         case kFloat: { float f = static_cast<float>(value); memcpy(&v, &f, 4); break; }
         }
+#ifdef MML_ENGINE_PORT
+        Fx().set(s, engine::world.game(), param, v);
+#else
         reinterpret_cast<WeatherSetFn>((*reinterpret_cast<void ***>(s))[kVtWeatherSet / 4])(s, param, v);
         // (as WEATHER_SETPARAM: On and MaxCount kept and applied again scaled by the detail setting)
         if ((param == MML_WEATHER_ON || param == MML_WEATHER_MAX_COUNT) && E().weatherSave && game::Game())
             reinterpret_cast<WeatherSaveFn>(E().weatherSave)(game::Game(), true, param);
+#endif
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -357,15 +481,23 @@ bool SafeWeatherReset() {
     __try {
         void *s = Scene();
         if (!SceneIsLs3d(s)) return false;
+#ifdef MML_ENGINE_PORT
+        Fx().reset(s);
+#else
         reinterpret_cast<WeatherResetFn>((*reinterpret_cast<void ***>(s))[kVtWeatherReset / 4])(s);
+#endif
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
 std::string HexOf(const void *p) {
+#ifdef MML_ENGINE_PORT
+    return engine::hex(const_cast<void *>(p));
+#else
     char b[16];
     snprintf(b, sizeof b, "0x%08X", static_cast<unsigned>(reinterpret_cast<uintptr_t>(p)));
     return b;
+#endif
 }
 json R3(const float *v) { return json::array({std::round(v[0] * 1000) / 1000, std::round(v[1] * 1000) / 1000, std::round(v[2] * 1000) / 1000}); }
 json DefJson(int index, const MmlParticleDef &d) {
@@ -377,15 +509,42 @@ json DefJson(int index, const MmlParticleDef &d) {
 
 } // namespace
 
+#ifdef MML_ENGINE_PORT
+bool EngineEffectsReady() { return Known(); }
+bool EngineExhaust(void *vehicle, unsigned ms) {
+    if (!g_hook.fn || !vehicle || !engine::ready()) return false;
+    return BeforeExhaust(vehicle, static_cast<int>(ms));
+}
+void EngineParticle(void *frame, unsigned kind) {
+    if (!frame || !g_prtPatched || GetCurrentThreadId() != MainThread()) return;
+    if (!kind) {
+        g_tracks.erase(frame);
+        g_prtLives++;
+    } else if (kind <= MML_PARTICLE_EMITTED) {
+        if (g_prtHook.fn && engine::ready()) SafeParticleMoved(static_cast<uint8_t *>(frame), static_cast<int>(kind));
+        else ++g_prtMoves[kind];
+    }
+}
+#endif
+
 namespace {
 bool IsCar(void *a) {
+#ifdef MML_ENGINE_PORT
+    __try { return engine::ready() && engine::known(a, false) && engine::world.type(a) == MML_ACTOR_CAR; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+#else
     __try { return game::at<int>(a, game::kActorType) == game::kActorTypeCar; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+#endif
 }
 } // namespace
 
 int CarExhaust(void *car, MmlExhaust *out) {
     if (!Known() || !car || !out || !IsCar(car)) return 0;
+#ifdef MML_ENGINE_PORT
+    return SafeRead(static_cast<uint8_t *>(car) + engine::world.cars->vehicle, out) ? 1 : 0;
+#else
     return SafeRead(static_cast<uint8_t *>(car) + E().vehicle, out) ? 1 : 0;
+#endif
 }
 
 int ExhaustHook(MmlMod *mod, MmlExhaustFn fn, void *user) {
@@ -402,14 +561,20 @@ void EffectsModGone(MmlMod *mod) {
 void EffectsMissionClosed() { g_tracks.clear(); }
 
 int WeatherGet(int param, double *value) {
-    if (!game::g_exe || param < 0 || param >= MML_WEATHER_PARAMS || !value) return 0;
+    if (!WeatherKnown() || param < 0 || param >= MML_WEATHER_PARAMS || !value) return 0;
     return SafeWeatherGet(param, value) ? 1 : 0;
 }
 int WeatherSet(int param, double value) {
-    if (!game::g_exe || param < 0 || param >= MML_WEATHER_PARAMS || !std::isfinite(value)) return 0;
+    if (!WeatherKnown() || param < 0 || param >= MML_WEATHER_PARAMS || !std::isfinite(value)) return 0;
+    // Each drop allocates twelve XYZ/diffuse/UV vertices. Both the draw
+    // count and vertex buffer byte count must fit the LS3D signed sizes.
+    constexpr int maxDrops = INT32_MAX / 12 / 24;
+    if (kWeatherTypes[param] == kInt && (value < 0 || value > maxDrops)) return 0;
+    if (kWeatherTypes[param] == kColor && (value < INT32_MIN || value > UINT32_MAX)) return 0;
+    if (kWeatherTypes[param] == kFloat && !std::isfinite(static_cast<float>(value))) return 0;
     return SafeWeatherSet(param, value) ? 1 : 0;
 }
-int WeatherReset() { return game::g_exe && SafeWeatherReset() ? 1 : 0; }
+int WeatherReset() { return WeatherKnown() && SafeWeatherReset() ? 1 : 0; }
 
 int ParticleHook(MmlMod *mod, MmlParticleFn fn, void *user) {
     if (!fn) { if (g_prtHook.mod == mod) g_prtHook = PrtHook{}; return 1; }
@@ -548,3 +713,12 @@ bool EffectsMethod(const std::string &method, const std::string &paramsJson, std
 }
 
 } // namespace host
+
+#ifdef MML_ENGINE_PORT
+int __cdecl mml_engine_exhaust(void *vehicle, unsigned ms) {
+    return host::EngineExhaust(vehicle, ms);
+}
+void __cdecl mml_engine_particle(void *frame, unsigned kind) {
+    host::EngineParticle(frame, kind);
+}
+#endif

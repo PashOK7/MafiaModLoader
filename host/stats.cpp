@@ -25,8 +25,14 @@
 #include <cstring>
 #include <unordered_set>
 #include "json.hpp"
+#ifdef MML_ENGINE_PORT
+#include "../ports/scene.h"
+#include "../ports/services.h"
+#include "mml/engine_saves.h"
+#else
 #include "mml/game/game_build.h"
 #include "mml/game/game.h"
+#endif
 
 using json = nlohmann::json;
 
@@ -35,8 +41,10 @@ namespace {
 
 constexpr const char *kOwner = "mml", *kKey = "stats";
 constexpr int kSlots = 600, kGarage = 25;
+#ifndef MML_ENGINE_PORT
 constexpr int kProfNumber = 0x28, kProfName = 0x30, kRaceMask = 0x94, kStealMask = 0x98, kFreerideMask = 0x9C,
               kGarageTable = 0xA0, kFreerideLevel = 0x1F0;
+#endif
 
 struct Counts {
     int kills = 0, deaths = 0, shots = 0, hits = 0, cars = 0, crashes = 0, falls = 0, items = 0;
@@ -82,6 +90,14 @@ Counts &Profile() {
 }
 template <class F> void Both(F f) { f(g_game); f(Profile()); }
 
+#ifdef MML_ENGINE_PORT
+void *Player() { return engine::player(); }
+void *PlayerVehicle() {
+    void *p = Player(), *v = nullptr;
+    if (p && engine::world.vehicle) engine::attempt([&] { v = engine::world.vehicle(p); });
+    return v;
+}
+#else
 void *Player() { return game::g_exe && game::Mission() ? game::Player() : nullptr; }
 void *PlayerVehicle() {
     void *p = Player();
@@ -92,6 +108,7 @@ void *PlayerVehicle() {
 
 uintptr_t Manager() { return game::g_exe ? game::Exe().loadSave : 0; }
 uint32_t R32(uintptr_t a) { uint32_t v = 0; MemRead(a, &v, 4); return v; }
+#endif
 
 std::string SaveName(int slot) {
     const char *t = GameTextOwn(5000 + static_cast<uint32_t>(slot));
@@ -170,9 +187,16 @@ void StatsFrame(float dt, bool ticking) {
     }
     V3 pos{};
     bool ok = false;
+#ifdef MML_ENGINE_PORT
+    MmlVec3 xyz{};
+    ok = ActorWorldPosition(p, &xyz) != 0;
+    pos = {xyz.x, xyz.y, xyz.z};
+    if (!ok) { g_havePos = false; return; }
+#else
     auto f = [&] { pos = game::ActorWorldPos(p); ok = true; };
     __try { f(); } __except (EXCEPTION_EXECUTE_HANDLER) { ok = false; }
     if (!ok) return;
+#endif
     if (g_havePos && ticking) {
         V3 d = pos - g_lastPos;
         bool in = PlayerVehicle() != nullptr;
@@ -214,20 +238,6 @@ int StatsGet(MmlMod *mod, int scope, MmlStats *out) {
     return 1;
 }
 
-int ProfileSaves(int *slots, int max) {
-    int profile = SaveProfileNumber();
-    if (profile < 0) return 0;
-    int n = 0;
-    for (int s = 0; s < kSlots; s++) {
-        char name[64];
-        snprintf(name, sizeof name, "savegame\\mafia%03d.%03d", profile, s);
-        if (!PathExists(GameDir() + name)) continue;
-        if (slots && n < max) slots[n] = s;
-        n++;
-    }
-    return n;
-}
-
 int ProfileProgress(MmlProgress *out) {
     if (!out || out->size < offsetof(MmlProgress, garage) + sizeof out->garage) return 0;
     MmlProgress g{};
@@ -235,6 +245,20 @@ int ProfileProgress(MmlProgress *out) {
     g.profile = SaveProfileNumber();
     g.newest_slot = -1;
     for (int &c : g.garage) c = -1;
+#ifdef MML_ENGINE_PORT
+    MmlEngineProgress native{};
+    if (g.profile < 0 || !EngineReadProgress(&native)) {
+        std::memcpy(out, &g, std::min<size_t>(out->size, sizeof g));
+        return 0;
+    }
+    std::memcpy(g.name, native.name, sizeof g.name - 1);
+    g.freeride_level = static_cast<int>(native.freeLevel);
+    g.race_cars = native.raceCars;
+    g.steal_cars = native.stealCars;
+    g.freeride_cars = native.freeCars;
+    for (int i = 0; i < kGarage; ++i) {
+        uint32_t id = native.garage[i];
+#else
     uintptr_t m = Manager();
     if (!m || g.profile < 0) { std::memcpy(out, &g, std::min<size_t>(out->size, sizeof g)); return g.profile >= 0 ? 1 : 0; }
     MemRead(m + kProfName, g.name, sizeof g.name - 1);
@@ -244,11 +268,12 @@ int ProfileProgress(MmlProgress *out) {
     g.freeride_cars = R32(m + kFreerideMask);
     for (int i = 0; i < kGarage; i++) {
         uint32_t id = R32(m + kGarageTable + 8 * static_cast<uintptr_t>(i));
+#endif
         g.garage[i] = id ? static_cast<int>(id & 0xFFFF) : -1;
     }
     int slots[kSlots];
     g.saves = ProfileSaves(slots, kSlots);
-    for (int i = g.saves - 1; i >= 0; i--) {
+    for (int i = std::min(g.saves, kSlots) - 1; i >= 0; i--) {
         int ch = ChapterOf(SaveName(slots[i]));
         if (ch) { g.chapter = ch; g.newest_slot = slots[i]; break; }
     }

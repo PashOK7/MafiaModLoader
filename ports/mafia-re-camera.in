@@ -1,0 +1,94 @@
+// LS3DF owns the active camera and geometry invalidation flag. Let the
+// source compiler describe their layout rather than using retail offsets.
+#include <stddef.h>
+#include "mml/engine_geometry.h"
+#include "mml/engine_views.h"
+void __cdecl mmlShadowCache(MmlEngineShadow *);
+extern unsigned mmlMainAudio, mmlSkippedAudio;
+extern I3D_camera *pCurrentCamera;
+extern S_matrix *pViewProjMatrix;
+#include "I3D/render/VBManager.h"
+#include "I3D/mesh/I3d_mesh.h"
+#include "I3D/mesh/I3d_material.h"
+#include "I3D/visuals/I3d_object.h"
+#include "I3D/visuals/I3d_billboard.h"
+// Match the optional draw offsets sent by the executable to this LS3DF.
+struct MmlBillboardLayout : I3D_billboard {
+    static void Check() {
+        typedef char Checked[
+            offsetof(I3D_material, texture) == 0x0c && offsetof(ITexture, m_pName) == 0x1c &&
+            offsetof(MmlBillboardLayout, rot_axis) == 0x21c &&
+            offsetof(MmlBillboardLayout, axis_mode) == 0x220 ? 1 : -1];
+    }
+};
+extern bool RecomputeAllGeometry;
+namespace {
+void *__cdecl mmlCurrent(void *s)
+{
+    I3D_camera *c = ((I3D_scene *)s)->GetActiveCamera();
+    if (!c || c->m_RefCount <= 0 || c->scene != s) return NULL;
+    c->GetMatrix();
+    return c;
+}
+void __cdecl mmlLens(void *ptr, float fov, float aspect, float n, float f)
+{
+    I3D_camera *c = (I3D_camera *)ptr;
+    c->SetFOV(fov);
+    c->SetNearFOV(fov);
+    c->SetAspectRatio(aspect);
+    if (c->ncp != n || c->fcp != f) c->SetRange(n, f);
+}
+void __cdecl mmlOrtho(void *ptr, float halfX, float halfY, float n, float f)
+{
+    I3D_camera *c = (I3D_camera *)ptr;
+    c->SetOrthogonal(true);
+    c->SetOrthoScale(1.0f / halfX);
+    c->SetAspectRatio(halfX / halfY);
+    c->SetRange(n, f);
+}
+void __cdecl mmlViewUpdate(void *ptr)
+{
+    // Private UpdateV, the frame's slot 17. Thiscall has only 'this'.
+    typedef void (__fastcall *UpdateView)(void *, void *);
+    ((UpdateView)(*(void ***)ptr)[17])(ptr, NULL);
+}
+void __cdecl mmlInvalidate() { RecomputeAllGeometry = true; }
+int __stdcall mmlRenderView(void *driver, void *scene) {
+    return ((I3D_driver *)driver)->Render((I3D_scene *)scene);
+}
+typedef char MmlCameraPlanes[offsetof(I3D_camera, VFds) == offsetof(I3D_camera, VFnormals) + 60 ? 1 : -1];
+MmlEngineShadow mmlShadow = {
+    sizeof(MmlEngineShadow), offsetof(I3D_scene, near_sector), offsetof(I3D_frame, m_pChild),
+    offsetof(I3D_camera, VFnormals), NULL, {0}, mmlOrtho, mmlRenderView
+};
+const MmlEngineViews mmlViews = {
+    sizeof(MmlEngineViews), offsetof(I3D_scene, callback), offsetof(I3D_scene, cb_flags),
+    offsetof(I3D_scene, viewport), offsetof(I3D_scene, listener),
+    offsetof(I3D_scene, lensflares) + offsetof(C_list<I3D_lensflare *>, used_size),
+    (void *const *)&pI3DDriver, (void *const *)&pCurrentCamera, (void *const *)&pViewProjMatrix,
+    &mmlMainAudio, &mmlSkippedAudio, mmlRenderView, &mmlShadow
+};
+const MmlEngineGeometry mmlGeometry = {
+    sizeof(MmlEngineGeometry),
+    offsetof(I3D_visual, visual_type), offsetof(I3D_object, mesh),
+    offsetof(I3D_visual, vis_bound_w.bsphere.pos), offsetof(I3D_visual, vis_bound_w.bsphere.radius),
+    offsetof(I3D_visual, vis_flags), offsetof(I3D_mesh_object, num_lods),
+    offsetof(I3D_mesh_object, levels), offsetof(I3D_mesh_level, num_vertices),
+    offsetof(I3D_mesh_level, vb.buffer), offsetof(I3D_mesh_level, vb.base),
+    offsetof(I3D_mesh_level, num_fgroups), offsetof(I3D_mesh_level, fgroups),
+    offsetof(I3D_face_group, material), offsetof(I3D_face_group, num_faces),
+    offsetof(I3D_face_group, next), offsetof(I3D_face_group, ib.ib),
+    offsetof(I3D_face_group, ib.base), offsetof(I3D_material, flags),
+    offsetof(C_VBuffer, fvf), offsetof(C_VBuffer, stride),
+    offsetof(C_VBuffer, vb)
+};
+const MmlEngineCamera mmlCamera = {
+    sizeof(MmlEngineCamera),
+    offsetof(I3D_camera, m_Matrix), offsetof(I3D_camera, m_FrmFlags), offsetof(I3D_camera, m_UpdateCount),
+    offsetof(I3D_camera, fov_a), offsetof(I3D_camera, near_VFds) + 5 * sizeof(float), offsetof(I3D_camera, sector),
+    mmlCurrent, mmlLens, mmlViewUpdate, mmlInvalidate
+};
+}
+extern "C" __declspec(dllexport) const MmlEngineGeometry *__cdecl MmlSceneGeometry() { return &mmlGeometry; }
+extern "C" __declspec(dllexport) const MmlEngineViews *__cdecl MmlSceneViews() { mmlShadowCache(&mmlShadow); return &mmlViews; }
+extern "C" __declspec(dllexport) const MmlEngineCamera *__cdecl MmlSceneCamera() { return &mmlCamera; }

@@ -9,6 +9,25 @@ def done(g, order, since, timeout=25.0):
     return ev is not None
 
 
+def test_removed_target(g):
+    """The assigned program can finish after a register's actor has gone."""
+    x, y, z = g.pos('player')
+    man = g.spawn_human('Paulie', [x - 1.5, y, z - 7])
+    other = g.spawn_human('Sam', [x - 1.5, y, z - 10])
+    seq = g.latest()
+    order = g.call('human.order', actor=man, act={'7': other}, code='wait 1500\nend')
+    g.check('waiting with a live target', order.get('running'), order)
+    g.call('world.remove', actor=other)
+    g.made.remove(other)
+    g.check('destroyed the referenced actor', g.wait('ACTOR_DESTROYED', {'actor': other},
+                                                    since=seq, timeout=4), other)
+    end = g.order_end(order, seq, timeout=8)
+    g.check('completed once the referenced actor was gone', end and end['owner'] == 'host', end)
+    seq = g.latest()
+    stop = g.call('human.stop', actor=man)
+    g.check('still accepts the next order', done(g, stop, seq, 8), stop)
+
+
 def test_orders(g):
     g.check('the player gets out of his car', g.on_foot(), g.player())
     me = g.pos('player')

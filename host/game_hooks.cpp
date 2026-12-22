@@ -3,6 +3,8 @@
 // Addresses come from sdk/include/mml/game/game_build.h (one table per build; game::Detect picks the running one by
 // its code). On a build it does not know, the loader still runs (bridge, mods, memory), with no game events.
 #include "host.h"
+#include "load_report.h"
+#include <intrin.h>
 #include "mml/game/game_build.h"
 #include "mml/game/game.h"
 
@@ -241,6 +243,23 @@ int __fastcall hkHumanHit(void *self, void *edx, int type, MmlVec3 *dir, MmlVec3
     return r;
 }
 
+int (__thiscall *oLoadCache)(void *, void *, void *);
+load_lookup::Find oSceneFind;
+bool (__thiscall *oLoadProgram)(void *, void **);
+bool __fastcall hkLoadProgram(void *program, void *, void **data) {
+    load_lookup::Scope scope(reinterpret_cast<void *>(game::ProgramFindReturn()),
+        load_lookup::nativeLayout(&game::Ls3d() == &game::kLs3d10), nullptr, 0xffff, "script", LoadReport);
+    return oLoadProgram(program, data);
+}
+int __fastcall hkLoadCache(void *reader, void *, void *chunk, void *scene) {
+    load_lookup::Scope scope(reinterpret_cast<void *>(game::CacheFindReturn()),
+        load_lookup::nativeLayout(&game::Ls3d() == &game::kLs3d10), scene, 1, "cache", LoadReport);
+    return oLoadCache(reader, chunk, scene);
+}
+void *__stdcall hkSceneFind(void *scene, const char *name, unsigned flags) {
+    return load_lookup::Scope::resolve(_ReturnAddress(), scene, name, flags, oSceneFind);
+}
+
 bool Hook(uintptr_t at, void *detour, void **orig, const char *name) {
     std::string err;
     bool ok = at && HookAdd(nullptr, at, detour, orig, &err);
@@ -324,6 +343,22 @@ bool GameHooksInstall() {
     Hook(x.actorDtor, (void *)hkActorDtor, (void **)&oActorDtor, "ActorDtor");
     Hook(x.humanCtor, (void *)hkHumanCtor, (void **)&oHumanCtor, "HumanCtor");
     Hook(x.humanHit, (void *)hkHumanHit, (void **)&oHumanHit, "HumanHit");
+
+    const uint8_t open12[] = {0x6a,0xff,0x68,0xd1,0xd8,0x61,0,0x64,0xa1,0,0,0,0,0x50};
+    const uint8_t open10[] = {0x6a,0xff,0x68,0xa1,0x88,0x63,0,0x64,0xa1,0,0,0,0,0x50};
+    const uint8_t query[] = {0x6a,1,0x53,0xc6,4,0x18,0,0x8b,0x84,0x24,0xac,1,0,0,0x50,0x8b,8,0xff,0x51,0x58};
+    const uint8_t find[] = {0x53,0x8b,0x5c,0x24,8,0x8b,0x8b,0x10,2,0,0,0x56,0x8b,0x74,0x24,0x14};
+    if (game::detail::CodeIs(game::CacheReader(), &x == &game::kExe10 ? open10 : open12, sizeof open12) &&
+        game::detail::CodeIs(game::CacheFindReturn()-sizeof query, query, sizeof query) &&
+        game::detail::CodeIs(ls3d + game::SceneFindRva(), find, sizeof find) &&
+        Hook(ls3d + game::SceneFindRva(), (void *)hkSceneFind, (void **)&oSceneFind, "SceneFind")) {
+        Hook(game::CacheReader(), (void *)hkLoadCache, (void **)&oLoadCache, "LoadCache");
+        const uint8_t program[] = {0x51,0x53,0x8b,0xd9,0x55,0x56,0x8b,0x53,0x38,0x8b,0x4b,0x34,0x8b,0xc2,0x57,0x3b};
+        const uint8_t frames[] = {0x68,0xff,0xff,0,0,0x51,0x8b,0x40,0x10,0x50,0x8b,0x10,0xff,0x52,0x58};
+        if (game::detail::CodeIs(game::ProgramReader(), program, sizeof program) &&
+            game::detail::CodeIs(game::ProgramFindReturn()-sizeof frames, frames, sizeof frames))
+            Hook(game::ProgramReader(), (void *)hkLoadProgram, (void **)&oLoadProgram, "LoadProgram");
+    } else HLOG("scene cache lookup index unavailable, using native traversal");
     HappenInit();   // (happen.cpp: shots, explosions, cars blown up)
     SkinStart();    // (skin.cpp: the single meshes' skinning, LS3D's own unless a mod gives a model's)
     return true;

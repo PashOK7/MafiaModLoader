@@ -17,7 +17,10 @@
 namespace {
 using Microsoft::WRL::ComPtr;
 using Clock = std::chrono::steady_clock;
-constexpr unsigned ackWaitMs = 5;
+// Wait for submission only. The D3D11 queue waits on the actual GPU fence.
+constexpr unsigned minAckMs = 5, maxAckMs = 33;
+unsigned ackBudgetMs, submitMaxUs;
+uint64_t ackMaxUs, ackOver5Ms, ackTimeouts;
 
 const MmlHost *host;
 MmlMod *owner;
@@ -29,7 +32,7 @@ uint64_t pending, resultVersion, sequence, drawn, missed, resets, activeBackend;
 Clock::time_point setupAt, lastFrame, resourcesLostAt;
 unsigned preset, phase;
 float sharpness;
-bool holdsUpscaler, motionAsked, failed, resetHistory = true;
+bool holdsUpscaler, motionAsked, primed, waitingForSetup, failed, resetHistory = true;
 const char *state = "off";
 float eye[3], direction[3], previousFov;
 
@@ -68,7 +71,7 @@ void NativeSize() {
     if (holdsUpscaler) host->gfx_upscale(owner, 0, 0, Upscale, nullptr);
     host->gfx_jitter(owner, 0, 0, 0);
     if (motionAsked) host->gfx_motion(owner, 0);
-    motionAsked = false;
+    motionAsked = primed = false;
     resetHistory = true;
     phase = 0;
 }
@@ -101,14 +104,44 @@ int Fail(const char *reason) {
 
 void Claim() {
     if (holdsUpscaler || preset == 0 || failed) return;
+    if (waitingForSetup) {
+        fsr::Ready reply{};
+        if (host->channel_read(readyChannel, &reply, sizeof reply, nullptr) != sizeof reply ||
+            reply.id != setup.id) return;
+        waitingForSetup = false;
+        host->log(owner, MML_LOG_INFO, "FSR backend answered the pending setup. Resuming at native size.");
+    }
     holdsUpscaler = host->gfx_upscale(owner, 0, 0, Upscale, nullptr) != 0;
     state = holdsUpscaler ? "waiting for frame" : "another upscaler is active";
 }
 
 bool ReadResult() {
-    host->channel_read(resultChannel, &result, sizeof result, &resultVersion);
-    if (result.id != pending || result.setup != setup.id) return false;
+    fsr::Result reply{};
+    if (host->channel_read(resultChannel, &reply, sizeof reply, &resultVersion) != sizeof reply ||
+        reply.id != pending || reply.setup != setup.id) return false;
+    result = reply;
     pending = 0;
+    return true;
+}
+
+bool AwaitSubmission(float frameMs) {
+    // At low frame rates an allocator can still be in use when the worker
+    // picks it up. Give this submission one frame interval, with a hard cap.
+    ackBudgetMs = unsigned(std::clamp(std::ceil(frameMs), float(minAckMs), float(maxAckMs)));
+    const auto start = Clock::now();
+    const auto deadline = start + std::chrono::milliseconds(ackBudgetMs);
+    while (!ReadResult()) {
+        const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
+        if (left <= 0 || !host->channel_wait(resultChannel, resultVersion, uint32_t(left))) {
+            if (ReadResult()) break;
+            ++ackTimeouts;
+            return false;
+        }
+    }
+    const auto us = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count());
+    ackMaxUs = std::max(ackMaxUs, us);
+    submitMaxUs = std::max(submitMaxUs, result.submitUs);
+    ackOver5Ms += us > 5000;
     return true;
 }
 
@@ -152,10 +185,16 @@ int Upscale(const MmlGfxFrame *f, void *) {
         return 0;
     }
 
-    host->channel_read(readyChannel, &ready, sizeof ready, nullptr);
-    if (ready.id != setup.id) {
+    if (host->channel_read(readyChannel, &ready, sizeof ready, nullptr) != sizeof ready || ready.id != setup.id) {
         if (activeBackend) return AwaitResources();
-        if (Clock::now() - setupAt > std::chrono::seconds(10)) return Fail("the 64-bit backend did not start");
+        // Another mod may still be unloading on the sidecar thread. Release
+        // the render slot but keep this request valid until cancelled.
+        if (Clock::now() - setupAt > std::chrono::seconds(10)) {
+            Stop();
+            waitingForSetup = true;
+            state = "waiting for 64-bit backend";
+            host->log(owner, MML_LOG_WARN, "FSR backend has not replied in 10 s. Continuing at native size.");
+        }
         return 0;
     }
     if (ready.status || !ready.width || !ready.height || !ready.phaseCount)
@@ -187,18 +226,35 @@ int Upscale(const MmlGfxFrame *f, void *) {
     }
     if (!motionAsked) {
         if (!host->gfx_jitter(owner, 1, 0, 0)) return Fail("another mod owns camera jitter");
-        host->gfx_motion(owner, 1);
         motionAsked = true;
-        host->gfx_upscale(owner, ready.width, ready.height, Upscale, nullptr);
+        if (!host->gfx_motion(owner, 1)) return Fail("motion vectors are unavailable");
+        setupAt = Clock::now();
+        state = "warming up";
+        return 0;
+    }
+    auto *out = static_cast<ID3D11Fence *>(outputFence.fence);
+    // Cold shader creation can take longer than the active-frame budget. Keep
+    // drawing the native, unjittered scene until the first GPU job has finished.
+    if (!primed && (pending || (result.id && result.setup == setup.id))) {
+        if (Clock::now() - setupAt > std::chrono::seconds(10)) return Fail("the first dispatch timed out");
+        if (pending && !ReadResult()) return 0;
+        const uint64_t completed = out->GetCompletedValue();
+        if (result.status || completed == UINT64_MAX) return Fail("the first dispatch failed");
+        if (completed < result.id) return 0;
+        if (!host->gfx_upscale(owner, ready.width, ready.height, Upscale, nullptr))
+            return Fail("could not select the render size");
+        primed = true;
         setupAt = Clock::now();
         QueueJitter();
         return 0;
     }
-    if (f->render_width != ready.width || f->render_height != ready.height || !f->motion) {
+    const bool sized = primed ? f->render_width == ready.width && f->render_height == ready.height
+                              : f->render_width >= ready.width && f->render_height >= ready.height;
+    if (!sized || !f->motion) {
         if (Clock::now() - setupAt > std::chrono::seconds(2))
             return Fail("the graphics bridge did not supply the render size and motion vectors");
         resetHistory = true;
-        QueueJitter();
+        if (primed) QueueJitter();
         return 0;
     }
     if (pending && !ReadResult()) {
@@ -216,13 +272,12 @@ int Upscale(const MmlGfxFrame *f, void *) {
     const float fovY = 2 * std::atan(1 / std::abs(f->k->proj[1]));
     if (!(nearZ > 0 && farZ > nearZ && std::isfinite(farZ) && fovY > 0 && fovY < 3.14f)) {
         resetHistory = true;
-        QueueJitter();
+        if (primed) QueueJitter();
         return 0;
     }
     if (!graphics.Inputs(static_cast<ID3D11Device *>(f->device), textures)) return Fail("could not open the frame textures");
 
     auto *in = static_cast<ID3D11Fence *>(inputFence.fence);
-    auto *out = static_cast<ID3D11Fence *>(outputFence.fence);
     auto *context = graphics.context4.Get();
     const uint64_t id = ++sequence;
     // A previous acknowledgement guarantees the output signal was queued.
@@ -258,11 +313,12 @@ int Upscale(const MmlGfxFrame *f, void *) {
                            sharpness, nearZ, farZ, fovY, reset ? 1u : 0u};
     pending = id;
     if (!host->channel_write(frameChannel, &frame, sizeof frame)) return Fail("could not send the input frame");
-    if (!ReadResult()) {
-        host->channel_wait(resultChannel, resultVersion, ackWaitMs);
-    }
+    // The warm-up uses an in-bounds subrectangle of a full-size frame. Never
+    // composite it or reuse its history for the first real low-resolution frame.
+    if (!primed) return 0;
+    const bool submitted = AwaitSubmission(delta);
     QueueJitter();
-    if (pending && !ReadResult()) {
+    if (!submitted) {
         resetHistory = true;
         ++missed;
         return 0;
@@ -291,7 +347,7 @@ void ApplyQuality(unsigned mode) {
     if (preset != mode || failed) {
         Stop();
         setup.width = 0;
-        failed = false;
+        failed = waitingForSetup = false;
         preset = mode;
     }
     if (preset) Claim();
@@ -322,16 +378,16 @@ void OnEvent(const MmlEvent *event, void *) {
 }
 
 int Status(const char *, MmlReply *reply, void *) {
-    char json[512];
+    char json[768];
     std::snprintf(json, sizeof json,
-                  R"({"state":"%s","preset":%u,"provider":"%s","render":[%u,%u],"display":[%u,%u],"frames":%llu,"missed":%llu,"history_resets":%llu})",
+                  R"({"state":"%s","preset":%u,"provider":"%s","render":[%u,%u],"display":[%u,%u],"frames":%llu,"missed":%llu,"history_resets":%llu,"ack_budget_ms":%u,"ack_max_us":%llu,"submit_max_us":%u,"ack_over_5ms":%llu,"ack_timeouts":%llu})",
                   state, preset, ready.id == setup.id ? ready.provider : "", ready.width, ready.height,
-                  setup.width, setup.height, drawn, missed, resets);
+                  setup.width, setup.height, drawn, missed, resets, ackBudgetMs, ackMaxUs, submitMaxUs, ackOver5Ms, ackTimeouts);
     host->reply_append(reply, json, size_t(-1));
     return 0;
 }
 int Load(const MmlHost *api, MmlMod *mod) {
-    if (!MML_HAS(api, gfx_upscale) || !MML_HAS(api, gfx_shared_fence) || !MML_HAS(api, channel_wait)) return 1;
+    if (!MML_HAS(api, gfx_motion) || !MML_HAS(api, gfx_jitter) || !MML_HAS(api, gfx_upscale) || !MML_HAS(api, gfx_shared_fence) || !MML_HAS(api, channel_wait)) return 1;
     setupChannel = api->channel_open(mod, "setup", sizeof(fsr::Setup));
     readyChannel = api->channel_open(mod, "ready", sizeof(fsr::Ready));
     frameChannel = api->channel_open(mod, "frame", sizeof(fsr::Frame));

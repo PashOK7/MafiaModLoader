@@ -29,13 +29,12 @@
 #include "d3dmirror.h"
 #include "shaders/VsMeshShadow.h"
 #include "shaders/PsMeshShadow.h"
-#include "mml/game/game.h"
+#include "mesh_layout.h"
 #include "receiver_fit.h"
 
 namespace host {
 namespace {
 
-constexpr int kVisualBoundCentre = 0x19C, kVisualBoundRadius = 0x1A8;
 
 struct Want {
     MmlMod *mod; MmlShadowSettings s; int source; bool fit = false; float minY = 0, maxY = 0;
@@ -491,7 +490,7 @@ void Pass(IDirect3DDevice9 *d, void *driver, void *scene, RenderFn render) {
     }
     if (!haveSun || toSun[1] < 0.05f) { g_why = "no selected shadow light above the horizon"; return; }
     memcpy(g_shadowDirection, toSun, sizeof g_shadowDirection);
-    MmlRenderCamera cam{};
+    MmlRenderCamera cam{sizeof cam};
     if (!RenderCamera(&cam)) { g_why = "no camera"; return; }
     float eye[3] = {cam.eye.x, cam.eye.y, cam.eye.z};
     float before = 0, after = 0;
@@ -514,13 +513,16 @@ void Pass(IDirect3DDevice9 *d, void *driver, void *scene, RenderFn render) {
 
 // ---- the game's lights, read once a frame
 std::vector<MmlLight> g_lights;
-unsigned g_lightsFrame = ~0u;
+uint64_t g_lightsFrame = ~uint64_t{0};
 float g_sun[3], g_sunColor[3], g_ambient[3];
 bool g_haveSun;
 
 void LightsNow() {
-    if (g_lightsFrame == g_frames) return;
-    g_lightsFrame = g_frames;
+    // A material can consume live scene lights without requesting a shadow
+    // map. The pass counter stays still in that case, even across missions.
+    const auto frame = Frames();
+    if (g_lightsFrame == frame) return;
+    g_lightsFrame = frame;
     int n = SceneLights(nullptr, 0);
     g_lights.resize(static_cast<size_t>(std::max(n, 0)));
     if (n > 0) SceneLights(g_lights.data(), n);
@@ -578,7 +580,7 @@ void ShadowsBeforeWorld(void *driver, void *scene, RenderFn render) {   // (rend
         if (g_dev) ReleaseAll();
         return;
     }
-    MmlRenderCamera camera{};
+    MmlRenderCamera camera{sizeof camera};
     if (g_depthEnabled && g_castersGame && !ShadersNeedEarlyShadow() && GfxShadowDepthAvailable() && ViewAllowsLateShadow(scene) &&
         std::all_of(g_wants.begin(),g_wants.end(),[](const Want &w){return w.fit;}) &&
         RenderCamera(&camera) && camera.far_z > 600) {
@@ -646,6 +648,9 @@ void ShadowsDepthFinish(const float *bounds, unsigned samples, double reduceMs) 
 void ShadowsBeforeReset() { ReleaseAll(); g_valid = false; g_depthPending = false; }
 
 void ShadowsMissionClose() {   // (the meshes' buffers keyed by pointers meshes.cpp lets go)
+    g_lightsFrame = ~uint64_t{0};
+    g_lights.clear();
+    g_haveSun = false;
     g_depthPending=false;g_depthDriver=g_depthScene=nullptr;g_depthRender=nullptr;
     ReleaseAll();
     g_valid = false;
@@ -669,9 +674,9 @@ void ShadowsConstants(const void *visual, float *c, bool nearLights) {
     V3 bc{0, 0, 0};
     float br = 0;
     if (visual) {
-        const float *p = reinterpret_cast<const float *>(static_cast<const uint8_t *>(visual) + kVisualBoundCentre);
+        const float *p = reinterpret_cast<const float *>(static_cast<const uint8_t *>(visual) + MeshLayout().boundCentre);
         bc = {p[0], p[1], p[2]};
-        br = *reinterpret_cast<const float *>(static_cast<const uint8_t *>(visual) + kVisualBoundRadius);
+        br = *reinterpret_cast<const float *>(static_cast<const uint8_t *>(visual) + MeshLayout().boundRadius);
     }
     struct Near { float d; const MmlLight *l; };
     Near list[64];
