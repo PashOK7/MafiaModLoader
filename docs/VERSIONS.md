@@ -4,9 +4,11 @@ Current validation and open defects are in [STATUS.md](STATUS.md); [the patch no
 cover the November update. Tables below retain their stated test dates; they are not a complete acceptance
 matrix for every later feature, wrapper or optional mod.
 
-The loader runs on both builds of `Game.exe` / `LS3DF.dll` that `game_build.h` knows (`game::Detect` picks one by
-its code). 1.2 is the last patch and the Steam/GOG release (the 1.2 lab). 1.0 is the first retail build (the 1.0 lab:
-the same files as mafia-ragdoll's `re/v10`, a French game).
+The loader [resolves the executable and scene library independently](DISCOVERY.md).
+The active `game_build.h` tables combine the verified locations with the selected
+object layouts. The current `game::Detect` obtains them from the running loader.
+1.2 is the last patch and the Steam/GOG release. 1.0 is the first retail build.
+The 1.0 lab uses the same files as mafia-ragdoll's `re/v10`, a French game.
 The labs are listed in `mml.config.json` (`"labs": {"1.2": <folder>, "1.0": <folder>}`, the user's folders);
 `python tools/lab.py use 1.0` points `game_dir` at the 1.0 lab (every tool and the MCP server read it on each
 call), `use 1.2` back; `lab.py status` tells the build of the folder in use (by its `LS3DF.dll`). Work for both

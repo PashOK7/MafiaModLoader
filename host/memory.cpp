@@ -1,5 +1,6 @@
 // Memory access for mods and the bridge (see host.h).
 #include "host.h"
+#include "discovery/live.h"
 #include <cerrno>
 #include <cctype>
 #include <cstring>
@@ -46,7 +47,7 @@ bool MemWrite(uintptr_t addr, const void *src, size_t n) {
 }
 
 uintptr_t ModuleBase(const char *name) {
-    return reinterpret_cast<uintptr_t>(GetModuleHandleA(name));
+    return reinterpret_cast<uintptr_t>(discovery::module(name));
 }
 
 AddressSpace AddressSpaceNow() {

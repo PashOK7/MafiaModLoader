@@ -55,17 +55,26 @@ constexpr uint32_t Tag(const char *t) {
 }
 
 // The kinds by their vtables (gui_widget_create_from_design's arms; "ltxt" makes a "stxt"; "comp" is the base).
-struct KindVt { uintptr_t vt; const char *tag; };
+struct KindVt { uintptr_t game::ExeBuild::*vt; const char *tag; };
 const KindVt kKinds[] = {
-    {0x63D59C, "wint"}, {0x63D5C4, "winc"}, {0x63D5EC, "view"}, {0x63D614, "trib"}, {0x63D63C, "swnd"}, {0x63D664, "scln"},
-    {0x63D68C, "scls"}, {0x63D6B4, "scrl"}, {0x63D6DC, "sbig"}, {0x63D704, "rect"}, {0x63D72C, "rtxt"}, {0x63D754, "rctv"},
-    {0x63D77C, "rctf"}, {0x63D7A4, "rctg"}, {0x63D7CC, "rctt"}, {0x63D7F4, "rcta"}, {0x63D81C, "pull"}, {0x63D844, "pbrt"},
-    {0x63D86C, "ntxt"}, {0x63D894, "orez"}, {0x63D8BC, "pbar"}, {0x63D8E4, "memi"}, {0x63D90C, "mtxt"}, {0x63D934, "joys"},
-    {0x63D95C, "line"}, {0x63D984, "iten"}, {0x63D9AC, "wind"}, {0x63D9D4, "htxt"}, {0x63D9FC, "item"}, {0x63DA24, "frac"},
-    {0x63DA4C, "frmt"}, {0x63DA74, "edtl"}, {0x63DA9C, "comb"}, {0x63DAC4, "ctxt"}, {0x63DAEC, "butw"}, {0x63DB14, "chck"},
-    {0x63DB3C, "butu"}, {0x63DB64, "butl"}, {0x63DB8C, "butr"}, {0x63DBB4, "butt"}, {0x63DBDC, "comp"}, {0x63DC04, "seli"},
-    {0x63DC2C, "rari"}, {0x63DC54, "stxt"}, {0x63DC7C, "cmbs"}, {0x63DCA4, "vidc"}, {0x63DCE4, "load"}, {0x63DD0C, "netp"},
-    {0x63DD34, "edit"}, {0x63DD5C, "ednu"}, {0x63DD84, "edip"}, {0x63DDAC, "list"}, {0x63DDD4, "lstc"},
+    {&game::ExeBuild::m10KindWint, "wint"}, {&game::ExeBuild::m10KindWinc, "winc"}, {&game::ExeBuild::m10KindView, "view"},
+    {&game::ExeBuild::m10KindTrib, "trib"}, {&game::ExeBuild::m10KindSwnd, "swnd"}, {&game::ExeBuild::m10KindScln, "scln"},
+    {&game::ExeBuild::m10KindScls, "scls"}, {&game::ExeBuild::m10KindScrl, "scrl"}, {&game::ExeBuild::m10KindSbig, "sbig"},
+    {&game::ExeBuild::m10KindRect, "rect"}, {&game::ExeBuild::m10KindRtxt, "rtxt"}, {&game::ExeBuild::m10KindRctv, "rctv"},
+    {&game::ExeBuild::m10KindRctf, "rctf"}, {&game::ExeBuild::m10KindRctg, "rctg"}, {&game::ExeBuild::m10KindRctt, "rctt"},
+    {&game::ExeBuild::m10KindRcta, "rcta"}, {&game::ExeBuild::m10KindPull, "pull"}, {&game::ExeBuild::m10KindPbrt, "pbrt"},
+    {&game::ExeBuild::m10KindNtxt, "ntxt"}, {&game::ExeBuild::m10KindOrez, "orez"}, {&game::ExeBuild::m10KindPbar, "pbar"},
+    {&game::ExeBuild::m10KindMemi, "memi"}, {&game::ExeBuild::m10KindMtxt, "mtxt"}, {&game::ExeBuild::m10KindJoys, "joys"},
+    {&game::ExeBuild::m10KindLine, "line"}, {&game::ExeBuild::m10KindIten, "iten"}, {&game::ExeBuild::m10KindWind, "wind"},
+    {&game::ExeBuild::m10KindHtxt, "htxt"}, {&game::ExeBuild::m10KindItem, "item"}, {&game::ExeBuild::m10KindFrac, "frac"},
+    {&game::ExeBuild::m10KindFrmt, "frmt"}, {&game::ExeBuild::m10KindEdtl, "edtl"}, {&game::ExeBuild::m10KindComb, "comb"},
+    {&game::ExeBuild::m10KindCtxt, "ctxt"}, {&game::ExeBuild::m10KindButw, "butw"}, {&game::ExeBuild::m10KindChck, "chck"},
+    {&game::ExeBuild::m10KindButu, "butu"}, {&game::ExeBuild::m10KindButl, "butl"}, {&game::ExeBuild::m10KindButr, "butr"},
+    {&game::ExeBuild::m10KindButt, "butt"}, {&game::ExeBuild::m10KindComp, "comp"}, {&game::ExeBuild::m10KindSeli, "seli"},
+    {&game::ExeBuild::m10KindRari, "rari"}, {&game::ExeBuild::m10KindStxt, "stxt"}, {&game::ExeBuild::m10KindCmbs, "cmbs"},
+    {&game::ExeBuild::m10KindVidc, "vidc"}, {&game::ExeBuild::m10KindLoad, "load"}, {&game::ExeBuild::m10KindNetp, "netp"},
+    {&game::ExeBuild::m10KindEdit, "edit"}, {&game::ExeBuild::m10KindEdnu, "ednu"}, {&game::ExeBuild::m10KindEdip, "edip"},
+    {&game::ExeBuild::m10KindList, "list"}, {&game::ExeBuild::m10KindLstc, "lstc"},
 };
 // The kinds that become the parent of the records after them (the factory's arms that write its out-slot).
 bool IsContainerTag(uint32_t t) {
@@ -79,25 +88,34 @@ bool FactoryKnows(uint32_t t) {
 
 // The screens by their vtables: the name of the same screen's definition in 1.2 where it has one (so a mod asks
 // for "gamemenu" on both builds), else st0rm94's name; the design it is built from (tables\menu.def's group).
-struct ScreenVt { uintptr_t vt; const char *name; int design; };
+struct ScreenVt { uintptr_t game::ExeBuild::*vt; const char *name; int design; };
 const ScreenVt kScreens[] = {
-    {0x63D584, "menu", -1},             {0x63D378, "carcyclopedia", -1},  {0x63D398, "mp_person_select", -1},
-    {0x63D3B4, "mp_menu", 40},          {0x63D3CC, "mp_lobby", 42},       {0x63D41C, "mp_message", 35},
-    {0x63D434, "race_root", 22},        {0x63D44C, "race_championship", 23}, {0x63D464, "race_round_select", 24},
-    {0x63D47C, "race_champ_launch", 25}, {0x63D494, "race_champ_results", 26}, {0x63D4AC, "race_setup", 27},
-    {0x63D4C4, "race_circuit_select", 28}, {0x63D4DC, "race_opponents", 29}, {0x63D4F4, "race_car_maker", 30},
-    {0x63D50C, "race_car_model", 31},   {0x63D524, "race_car_color", 32}, {0x63D53C, "race_launch", 33},
-    {0x63D554, "race_results", 34},     {0x63D56C, "race_bonus_car", 35}, {0x63D404, "race_champ_select", -1},
-    {0x63DDFC, "combomenu", 19},        {0x63DE14, "simplemessage", 0},   {0x63DE2C, "questionbox", 1},
-    {0x63DE44, "messagebox", 2},        {0x63DE5C, "exityesno", 54},      {0x63DE74, "mainmenu", 6},
-    {0x63DE8C, "exityesno", 54},        {0x63DEA4, "gamemenu", 7},        {0x63DEC4, "optionsa", 8},
-    {0x63DEDC, "optionsb", 9},          {0x63DEF4, "optionsc1", 10},      {0x63DF0C, "keycapture", 11},
-    {0x63DF24, "keyconflict", 53},      {0x63DF3C, "inventory", 15},      {0x63DF54, "actionmenu", 16},
-    {0x63DF6C, "profileselect", 4},     {0x63DF84, "profilecreate", 3},   {0x63DF9C, "profiledelete", 5},
-    {0x63DFB4, "loadgame", 12},         {0x63DFCC, "freeride", 14},       {0x63DFE4, "freeridestart", 52},
-    {0x63DFFC, "sessionlist", 47},      {0x63E014, "gunshop", 20},        {0x63E02C, "garageselect", 37},
-    {0x63E044, "garagefull", 38},       {0x63E05C, "garagesummary", 39},  {0x63E074, "gameover", 48},
-    {0x63E08C, "gamemenuracing", 46},   {0x63E0A4, "loadprogress", 50},   {0x63E0CC, "freeridetrack", 51},
+    {&game::ExeBuild::m10ScreenMenu, "menu", -1}, {&game::ExeBuild::m10ScreenCarcyclopedia, "carcyclopedia", -1},
+    {&game::ExeBuild::m10ScreenMp_person_select, "mp_person_select", -1}, {&game::ExeBuild::m10ScreenMp_menu, "mp_menu", 40},
+    {&game::ExeBuild::m10ScreenMp_lobby, "mp_lobby", 42}, {&game::ExeBuild::m10ScreenMp_message, "mp_message", 35},
+    {&game::ExeBuild::m10ScreenRace_root, "race_root", 22}, {&game::ExeBuild::m10ScreenRace_championship, "race_championship", 23},
+    {&game::ExeBuild::m10ScreenRace_round_select, "race_round_select", 24}, {&game::ExeBuild::m10ScreenRace_champ_launch, "race_champ_launch", 25},
+    {&game::ExeBuild::m10ScreenRace_champ_results, "race_champ_results", 26}, {&game::ExeBuild::m10ScreenRace_setup, "race_setup", 27},
+    {&game::ExeBuild::m10ScreenRace_circuit_select, "race_circuit_select", 28}, {&game::ExeBuild::m10ScreenRace_opponents, "race_opponents", 29},
+    {&game::ExeBuild::m10ScreenRace_car_maker, "race_car_maker", 30}, {&game::ExeBuild::m10ScreenRace_car_model, "race_car_model", 31},
+    {&game::ExeBuild::m10ScreenRace_car_color, "race_car_color", 32}, {&game::ExeBuild::m10ScreenRace_launch, "race_launch", 33},
+    {&game::ExeBuild::m10ScreenRace_results, "race_results", 34}, {&game::ExeBuild::m10ScreenRace_bonus_car, "race_bonus_car", 35},
+    {&game::ExeBuild::m10ScreenRace_champ_select, "race_champ_select", -1}, {&game::ExeBuild::m10ScreenCombomenu, "combomenu", 19},
+    {&game::ExeBuild::m10ScreenSimplemessage, "simplemessage", 0}, {&game::ExeBuild::m10ScreenQuestionbox, "questionbox", 1},
+    {&game::ExeBuild::m10ScreenMessagebox, "messagebox", 2}, {&game::ExeBuild::m10ScreenExityesno, "exityesno", 54},
+    {&game::ExeBuild::m10ScreenMainmenu, "mainmenu", 6}, {&game::ExeBuild::m10ScreenExityesnoAlt, "exityesno", 54},
+    {&game::ExeBuild::m10ScreenGamemenu, "gamemenu", 7}, {&game::ExeBuild::m10ScreenOptionsa, "optionsa", 8},
+    {&game::ExeBuild::m10ScreenOptionsb, "optionsb", 9}, {&game::ExeBuild::m10ScreenOptionsc1, "optionsc1", 10},
+    {&game::ExeBuild::m10ScreenKeycapture, "keycapture", 11}, {&game::ExeBuild::m10ScreenKeyconflict, "keyconflict", 53},
+    {&game::ExeBuild::m10ScreenInventory, "inventory", 15}, {&game::ExeBuild::m10ScreenActionmenu, "actionmenu", 16},
+    {&game::ExeBuild::m10ScreenProfileselect, "profileselect", 4}, {&game::ExeBuild::m10ScreenProfilecreate, "profilecreate", 3},
+    {&game::ExeBuild::m10ScreenProfiledelete, "profiledelete", 5}, {&game::ExeBuild::m10ScreenLoadgame, "loadgame", 12},
+    {&game::ExeBuild::m10ScreenFreeride, "freeride", 14}, {&game::ExeBuild::m10ScreenFreeridestart, "freeridestart", 52},
+    {&game::ExeBuild::m10ScreenSessionlist, "sessionlist", 47}, {&game::ExeBuild::m10ScreenGunshop, "gunshop", 20},
+    {&game::ExeBuild::m10ScreenGarageselect, "garageselect", 37}, {&game::ExeBuild::m10ScreenGaragefull, "garagefull", 38},
+    {&game::ExeBuild::m10ScreenGaragesummary, "garagesummary", 39}, {&game::ExeBuild::m10ScreenGameover, "gameover", 48},
+    {&game::ExeBuild::m10ScreenGamemenuracing, "gamemenuracing", 46}, {&game::ExeBuild::m10ScreenLoadprogress, "loadprogress", 50},
+    {&game::ExeBuild::m10ScreenFreeridetrack, "freeridetrack", 51},
 };
 
 uint32_t R32(uintptr_t a) { uint32_t v = 0; MemRead(a, &v, 4); return v; }
@@ -162,7 +180,7 @@ uintptr_t Find(uintptr_t screen, int id) {
 }
 uint32_t TagOf(uintptr_t control) {
     uintptr_t vt = R32(control);
-    for (const KindVt &k : kKinds) if (k.vt == vt) return Tag(k.tag);
+    for (const KindVt &k : kKinds) if (E().*k.vt == vt) return Tag(k.tag);
     return 0;
 }
 bool IsContainer(uintptr_t control) { return IsContainerTag(TagOf(control)); }
@@ -182,7 +200,7 @@ void Scale(float *sx, float *sy) {
 }
 
 const ScreenVt *ScreenOf(uintptr_t vt) {
-    for (const ScreenVt &s : kScreens) if (s.vt == vt) return &s;
+    for (const ScreenVt &s : kScreens) if (E().*s.vt == vt) return &s;
     return nullptr;
 }
 

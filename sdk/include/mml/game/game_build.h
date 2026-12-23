@@ -1,22 +1,22 @@
-// The builds of the game the mod knows, and where each keeps what the mod uses.
-//
-// Mafia shipped as 1.0 (2002, LS3D 3.84) and was patched to 1.2 (Steam and GOG sell 1.2). The two Game.exe and the
-// two LS3DF.dll hold the same code at other addresses, and a few structures changed size between them (the car's
-// C_Vehicle, the engine's vertex buffer). Game.exe and LS3DF.dll are told apart independently, by their code: every
-// build lists functions whose first bytes must be at its addresses (Detect). How each address was found and checked:
-// docs/VERSIONS.md (tools/port_addrs.py, tools/port_map.py).
-//
-// Every module calls game::Detect once before it touches the game (the ASI, the host, the core: each DLL has its own
-// copy of these variables). Nothing else may run when it fails.
+// Reviewed retail data layouts and reference inputs for offline fingerprinting.
+// The loader resolves each nonzero address independently before hooking.
+// Game.exe and the scene library can have different layouts. The active
+// tables are process-lifetime data shared with mods by Detect below.
+// Always call Detect in a mod before using any native game interfaces.
+// See docs/VERSIONS.md and docs/DISCOVERY.md.
 #pragma once
 #include <cstdint>
 #include <cstring>
 #include <excpt.h>
 #include <initializer_list>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 
 namespace game {
 
-// Game.exe (image base 0x400000).
+// Game.exe. The source values use its preferred base, the active values use its loaded base.
 struct ExeBuild {
     const char *name;
     // globals
@@ -563,6 +563,46 @@ struct ExeBuild {
     int carFfbEnabled, carDirectSteering, ffbEffectId;
     int vehBrake, vehHandbrake;
     uintptr_t tyreTypes; // begin/end pointers to the native 40-byte tyre type records
+    // Game routines and globals used by collision, physics and debris services.
+    uintptr_t collisionDeactivate, collisionActivate, collisionUpdate;
+    uintptr_t physicsVt, physicsTick, physicsUpdate, physicsRefresh, physicsInsert, physicsErase;
+    int physicsMass, physicsLinear, physicsAngular, physicsImpactGroup;
+    uintptr_t crashVt, crashInit, boxVt;
+    uintptr_t brassEjection, shotgunEjection, cartridgeTick, magazineAdded, invalidateActor;
+    uintptr_t impactVoices, soundTable, constructSound, soundDistanceSquared;
+    uintptr_t bulletTerminal, boneRayReturn;
+    // The return sites have their own probes so padding changes can move them.
+    uintptr_t cacheReader, cacheFindReturn, programReader, programFindReturn;
+    uintptr_t racingGlobal, routePathTick, routeDriverTick, routeTrafficCall;
+    int routeNormal, routeSpecial;
+    // 1.0 GUI widget and screen vtables, including distinct exit dialogs.
+    uintptr_t m10KindWint, m10KindWinc, m10KindView, m10KindTrib, m10KindSwnd;
+    uintptr_t m10KindScln, m10KindScls, m10KindScrl, m10KindSbig, m10KindRect;
+    uintptr_t m10KindRtxt, m10KindRctv, m10KindRctf, m10KindRctg, m10KindRctt;
+    uintptr_t m10KindRcta, m10KindPull, m10KindPbrt, m10KindNtxt, m10KindOrez;
+    uintptr_t m10KindPbar, m10KindMemi, m10KindMtxt, m10KindJoys, m10KindLine;
+    uintptr_t m10KindIten, m10KindWind, m10KindHtxt, m10KindItem, m10KindFrac;
+    uintptr_t m10KindFrmt, m10KindEdtl, m10KindComb, m10KindCtxt, m10KindButw;
+    uintptr_t m10KindChck, m10KindButu, m10KindButl, m10KindButr, m10KindButt;
+    uintptr_t m10KindComp, m10KindSeli, m10KindRari, m10KindStxt, m10KindCmbs;
+    uintptr_t m10KindVidc, m10KindLoad, m10KindNetp, m10KindEdit, m10KindEdnu;
+    uintptr_t m10KindEdip, m10KindList, m10KindLstc;
+    uintptr_t m10ScreenMenu, m10ScreenCarcyclopedia, m10ScreenMp_person_select, m10ScreenMp_menu, m10ScreenMp_lobby;
+    uintptr_t m10ScreenMp_message, m10ScreenRace_root, m10ScreenRace_championship, m10ScreenRace_round_select, m10ScreenRace_champ_launch;
+    uintptr_t m10ScreenRace_champ_results, m10ScreenRace_setup, m10ScreenRace_circuit_select, m10ScreenRace_opponents, m10ScreenRace_car_maker;
+    uintptr_t m10ScreenRace_car_model, m10ScreenRace_car_color, m10ScreenRace_launch, m10ScreenRace_results, m10ScreenRace_bonus_car;
+    uintptr_t m10ScreenRace_champ_select, m10ScreenCombomenu, m10ScreenSimplemessage, m10ScreenQuestionbox, m10ScreenMessagebox;
+    uintptr_t m10ScreenExityesno, m10ScreenMainmenu, m10ScreenExityesnoAlt, m10ScreenGamemenu, m10ScreenOptionsa;
+    uintptr_t m10ScreenOptionsb, m10ScreenOptionsc1, m10ScreenKeycapture, m10ScreenKeyconflict, m10ScreenInventory;
+    uintptr_t m10ScreenActionmenu, m10ScreenProfileselect, m10ScreenProfilecreate, m10ScreenProfiledelete, m10ScreenLoadgame;
+    uintptr_t m10ScreenFreeride, m10ScreenFreeridestart, m10ScreenSessionlist, m10ScreenGunshop, m10ScreenGarageselect;
+    uintptr_t m10ScreenGaragefull, m10ScreenGaragesummary, m10ScreenGameover, m10ScreenGamemenuracing, m10ScreenLoadprogress;
+    uintptr_t m10ScreenFreeridetrack;
+
+    // Player input and the two native, checked driveline setters. The
+    // automatic flag and clutch command are relative to C_Vehicle.
+    uintptr_t playerDrive, vehicleSetGear, vehicleSetClutch;
+    int vehAutomatic, vehClutchValue;
 };
 
 // LS3DF.dll (relocated: RVAs).
@@ -760,6 +800,7 @@ struct Ls3dBuild {
     // bypass frameRelease; this is the common pre-free boundary (1.2: 1A9A0, 1.0: 1A760).
     uintptr_t frameDestroy;
     uintptr_t projectorCollect, projectorReceiverCount; // MakeProjection's thiscall frame visitor and receiver count
+    uintptr_t sceneFind; // I3D_scene::FindFrame
 };
 
 inline const ExeBuild kExe12 = {
@@ -905,6 +946,39 @@ inline const ExeBuild kExe12 = {
     0x6322B8, 0x647B28, 0x444D20, 0x445080, 0x215C, 0x518, 0x30,
     0x5B8, 0x434,
     0x63D9C8,
+    0x575F60, 0x575FC0, 0x576040,
+    0x6248F8, 0x45A690, 0x45A7A0, 0x460220, 0x5C36C0, 0x5C38B0,
+    0x210, 0x220, 0x22C, 0x348,
+    0x623918, 0x432460, 0x6254F0,
+    0x5AC2CD, 0x5ABFF9, 0x430850, 0x58D535, 0x5AFE40,
+    0x63D6C8, 0x646F50, 0x55F820, 0x6234A8,
+    0x5A9D5F, 0x5A9E21,
+    0x4013F0, 0x4016B8, 0x46D100, 0x46D341,
+    0x646DBC, 0x005026C0, 0x0043C4F0, 0x004B099B,
+    0x1C, 0x2C,
+    0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0,
+    0, 0, 0,
+    0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0,
+    0,
+    0x5917F0, 0x4CB070, 0x4CB460, 0x4CC, 0x5E0,
 };
 
 inline const ExeBuild kExe10 = {
@@ -1069,6 +1143,39 @@ inline const ExeBuild kExe10 = {
     0x64B73C, 0x6F91E0, 0x5AED80, 0x5AF0E0, 0x209C, 0x594, 0x2C,
     0x634, 0x4B0,
     0x656320,
+    0x4963D0, 0x496430, 0x4964B0,
+    0x63C9B8, 0x4BF120, 0x4BF260, 0x4C5670, 0x57E7F0, 0x57E9E0,
+    0x190, 0x1E0, 0x1EC, 0x308,
+    0x63BF68, 0x478F90, 0x63BAA0,
+    0x5E7D5D, 0x5E7A89, 0x476FE0, 0x4ADA33, 0x5EBAC0,
+    0x655AC4, 0x6F9720, 0x61D5F0, 0x63B31C,
+    0x5E56AF, 0x5E5771,
+    0x5A7910, 0x5A7BD8, 0x5BB020, 0x5BB261,
+    0x6F958C, 0x0040C970, 0x00483360, 0x004FC7DB,
+    0x04, 0x14,
+    0x63D59C, 0x63D5C4, 0x63D5EC, 0x63D614, 0x63D63C,
+    0x63D664, 0x63D68C, 0x63D6B4, 0x63D6DC, 0x63D704,
+    0x63D72C, 0x63D754, 0x63D77C, 0x63D7A4, 0x63D7CC,
+    0x63D7F4, 0x63D81C, 0x63D844, 0x63D86C, 0x63D894,
+    0x63D8BC, 0x63D8E4, 0x63D90C, 0x63D934, 0x63D95C,
+    0x63D984, 0x63D9AC, 0x63D9D4, 0x63D9FC, 0x63DA24,
+    0x63DA4C, 0x63DA74, 0x63DA9C, 0x63DAC4, 0x63DAEC,
+    0x63DB14, 0x63DB3C, 0x63DB64, 0x63DB8C, 0x63DBB4,
+    0x63DBDC, 0x63DC04, 0x63DC2C, 0x63DC54, 0x63DC7C,
+    0x63DCA4, 0x63DCE4, 0x63DD0C, 0x63DD34, 0x63DD5C,
+    0x63DD84, 0x63DDAC, 0x63DDD4,
+    0x63D584, 0x63D378, 0x63D398, 0x63D3B4, 0x63D3CC,
+    0x63D41C, 0x63D434, 0x63D44C, 0x63D464, 0x63D47C,
+    0x63D494, 0x63D4AC, 0x63D4C4, 0x63D4DC, 0x63D4F4,
+    0x63D50C, 0x63D524, 0x63D53C, 0x63D554, 0x63D56C,
+    0x63D404, 0x63DDFC, 0x63DE14, 0x63DE2C, 0x63DE44,
+    0x63DE5C, 0x63DE74, 0x63DE8C, 0x63DEA4, 0x63DEC4,
+    0x63DEDC, 0x63DEF4, 0x63DF0C, 0x63DF24, 0x63DF3C,
+    0x63DF54, 0x63DF6C, 0x63DF84, 0x63DF9C, 0x63DFB4,
+    0x63DFCC, 0x63DFE4, 0x63DFFC, 0x63E014, 0x63E02C,
+    0x63E044, 0x63E05C, 0x63E074, 0x63E08C, 0x63E0A4,
+    0x63E0CC,
+    0x4C91F0, 0x5173A0, 0x517790, 0x548, 0x65C,
 };
 
 inline const Ls3dBuild kLs3d12 = {"1.2", 0x62030, 0x1AAE0, 0x313A0, 0x603E0, 0x1C5B0, 0x72100, 0x9C538, 0x3DFF0,
@@ -1109,7 +1216,7 @@ inline const Ls3dBuild kLs3d12 = {"1.2", 0x62030, 0x1AAE0, 0x313A0, 0x603E0, 0x1
                                   0x6E1A0, 0x1C55CC, 0x1C52C0, 0x4A9C0,
                                   0x697E0, 0x1C5014, 0x5B960, 0x1B50F8,
                                   0x529C0, 0x7C1F0, 0x73FE0, 0x735D0, 0x1A9A0,
-                                  0x483E0, 0x1B4608};
+                                  0x483E0, 0x1B4608, 0x49210};
 // LS3D 3.84.5 (31.7.2002): the vertex buffer has no flags word, everything after +0x04 sits 4 bytes lower.
 inline const Ls3dBuild kLs3d10 = {"1.0", 0x5ED80, 0x1A8A0, 0x305B0, 0x5D070, 0x1C350, 0x6E580, 0, 0,
                                   0x1AE00, 0x1BD60, 0x1C030, 0x2B540, 0x04, 0x14, 0x18,
@@ -1152,17 +1259,19 @@ inline const Ls3dBuild kLs3d10 = {"1.0", 0x5ED80, 0x1A8A0, 0x305B0, 0x5D070, 0x1
                                   0x6A8A0, 0x1C156C, 0x1C1260, 0x48520,
                                   0x66250, 0x1C0FC4, 0x58960, 0x1B10B8,
                                   0x502B0, 0x77E30, 0x6FF40, 0x6FA10, 0x1A760,
-                                  0x45F00, 0x1B05D0};
+                                  0x45F00, 0x1B05D0, 0x46D50};
 
 // The builds found (null until Detect succeeds).
 inline const ExeBuild *g_exe;
 inline const Ls3dBuild *g_ls3d;
 inline const ExeBuild &Exe() { return *g_exe; }
+inline bool Exe10() { return g_exe && std::strcmp(g_exe->name, "1.0") == 0; }
+inline bool Ls3d10() { return g_ls3d && std::strcmp(g_ls3d->name, "1.0") == 0; }
 
 struct HumanCollisionBuild { uintptr_t deactivate, activate, update; };
 inline HumanCollisionBuild HumanCollision() {
-    return g_exe == &kExe10 ? HumanCollisionBuild{0x4963D0,0x496430,0x4964B0}
-                            : HumanCollisionBuild{0x575F60,0x575FC0,0x576040};
+    const auto &e = Exe();
+    return {e.collisionDeactivate, e.collisionActivate, e.collisionUpdate};
 }
 
 struct PublicPhysicsBuild {
@@ -1172,35 +1281,31 @@ struct PublicPhysicsBuild {
 };
 // Public physics, detached fragments and C_box_new share C_PhThing's
 // collision and motion state. C_box_new inherits both step entry points.
-inline const PublicPhysicsBuild &PublicPhysics() {
-    static constexpr PublicPhysicsBuild v12{0x6248F8,0x45A690,0x45A7A0,0x460220,0x5C36C0,0x5C38B0,0x210,0x220,0x22C,0x348,
-                                             0x623918,0x432460,0x6254F0};
-    static constexpr PublicPhysicsBuild v10{0x63C9B8,0x4BF120,0x4BF260,0x4C5670,0x57E7F0,0x57E9E0,0x190,0x1E0,0x1EC,0x308,
-                                             0x63BF68,0x478F90,0x63BAA0};
-    return g_exe == &kExe10 ? v10 : v12;
+inline PublicPhysicsBuild PublicPhysics() {
+    const auto &e = Exe();
+    return {e.physicsVt, e.physicsTick, e.physicsUpdate, e.physicsRefresh, e.physicsInsert, e.physicsErase,
+            e.physicsMass, e.physicsLinear, e.physicsAngular, e.physicsImpactGroup, e.crashVt, e.crashInit, e.boxVt};
 }
 struct WeaponDebrisBuild {
     uintptr_t brassEjection, shotgunEjection, cartridgeTick, magazineAdded, invalidateActor;
     uintptr_t impactVoices, soundTable, constructSound, soundDistanceSquared;
 };
-inline const WeaponDebrisBuild &WeaponDebris() {
-    // C_game::NewCartidge: push eax (brass) or edx (shotgun) before AddTemporaryActor.
-    static constexpr WeaponDebrisBuild v12{0x5AC2CD, 0x5ABFF9, 0x430850, 0x58D535, 0x5AFE40, 0x63D6C8, 0x646F50, 0x55F820, 0x6234A8};
-    static constexpr WeaponDebrisBuild v10{0x5E7D5D, 0x5E7A89, 0x476FE0, 0x4ADA33, 0x5EBAC0, 0x655AC4, 0x6F9720, 0x61D5F0, 0x63B31C};
-    return g_exe == &kExe10 ? v10 : v12;
+inline WeaponDebrisBuild WeaponDebris() {
+    const auto &e = Exe();
+    return {e.brassEjection, e.shotgunEjection, e.cartridgeTick, e.magazineAdded, e.invalidateActor,
+            e.impactVoices, e.soundTable, e.constructSound, e.soundDistanceSquared};
 }
 inline const Ls3dBuild &Ls3d() { return *g_ls3d; }
 // I3D_singlemesh::GetVertexPos, stdcall(visual, lod), ret 8. Refreshes
 // the LOD when the joint serial changes and returns a locked POS_NORM stream.
 // LS3DF 1.0 table +0x98C38 -> +0x52610, 1.2 +0x9CC98 -> +0x54E30.
-inline unsigned SingleMeshPositionSlot() { return g_ls3d == &kLs3d10 ? 36 : 37; }
+inline unsigned SingleMeshPositionSlot() { return Ls3d10() ? 36 : 37; }
 
-// Cache reader (exe VA) and I3D_scene::FindFrame (LS3DF RVA) vary independently.
-inline uintptr_t CacheReader() { return g_exe == &kExe10 ? 0x5A7910 : 0x4013F0; }
-inline uintptr_t CacheFindReturn() { return CacheReader() + 0x2C8; }
-inline uintptr_t ProgramReader() { return g_exe == &kExe10 ? 0x5BB020 : 0x46D100; }
-inline uintptr_t ProgramFindReturn() { return ProgramReader() + 0x241; }
-inline uintptr_t SceneFindRva() { return g_ls3d == &kLs3d10 ? 0x46D50 : 0x49210; }
+inline uintptr_t CacheReader() { return Exe().cacheReader; }
+inline uintptr_t CacheFindReturn() { return Exe().cacheFindReturn; }
+inline uintptr_t ProgramReader() { return Exe().programReader; }
+inline uintptr_t ProgramFindReturn() { return Exe().programFindReturn; }
+inline uintptr_t SceneFindRva() { return Ls3d().sceneFind; }
 
 // Functions whose first 16 bytes are the same in every build: a build is the one that has all of them at its
 // addresses. None of them is one the mod (or its developer host and core) hooks: a hook's jump over their first
@@ -1232,29 +1337,43 @@ inline bool Ls3dIs(const Ls3dBuild &l, uintptr_t base) {
 }
 } // namespace detail
 
-// Finds the running builds; `ls3dBase` is LS3DF.dll's module handle. True when both are builds the mod knows; the
-// mod must not touch the game otherwise (g_exe or g_ls3d is null then). Once found, they stay found (the builds do
-// not change while the game runs).
+// The loader owns immutable tables for its entire lifetime. V1 contains
+// one name pointer followed by four-byte fields. Changes to the order or
+// meaning of a field require a new version. Both sizes must match.
+// An explicit rejection by the loader is final, even if a few familiar
+// instructions happen to remain at their old locations.
+using LayoutReader = unsigned (__cdecl *)(uintptr_t, unsigned, unsigned, const ExeBuild **, const Ls3dBuild **);
 inline bool Detect(uintptr_t ls3dBase) {
     if (g_exe && g_ls3d) return true;
     g_exe = nullptr;
     g_ls3d = nullptr;
+    if (!ls3dBase) return false;
+#ifdef _WIN64
+    return false;
+#else
+    if (auto loader = GetModuleHandleW(L"MafiaModLoader.asi")) {
+        auto read = reinterpret_cast<LayoutReader>(GetProcAddress(loader, "mml_retail_layout_v1"));
+        if (read) return read(ls3dBase, sizeof(ExeBuild), sizeof(Ls3dBuild), &g_exe, &g_ls3d) != 0;
+    }
+    // Older hosts and standalone clients only know the reviewed installations.
     for (const ExeBuild *e : {&kExe12, &kExe10}) if (detail::ExeIs(*e)) { g_exe = e; break; }
     if (ls3dBase)
         for (const Ls3dBuild *l : {&kLs3d12, &kLs3d10}) if (detail::Ls3dIs(*l, ls3dBase)) { g_ls3d = l; break; }
     return g_exe && g_ls3d;
+#endif
 }
 inline const char *ExeName() { return g_exe ? g_exe->name : "unknown"; }
 
 // A section of Game.exe in memory (".text": the code, ".rdata": the vtables), from its headers; false if it has none.
 inline bool ExeSection(const char *name, uintptr_t *lo, uintptr_t *hi) {
-    const uint8_t *base = reinterpret_cast<const uint8_t *>(0x400000);
+    const auto *base = reinterpret_cast<const uint8_t *>(GetModuleHandleW(nullptr));
+    if (!base) return false;
     const uint8_t *nt = base + *reinterpret_cast<const uint32_t *>(base + 0x3C);
     unsigned count = *reinterpret_cast<const uint16_t *>(nt + 6), optSize = *reinterpret_cast<const uint16_t *>(nt + 20);
     const uint8_t *sec = nt + 24 + optSize;
     for (unsigned i = 0; i < count; i++, sec += 40) {
         if (strncmp(reinterpret_cast<const char *>(sec), name, 8) != 0) continue;
-        *lo = 0x400000 + *reinterpret_cast<const uint32_t *>(sec + 12);
+        *lo = reinterpret_cast<uintptr_t>(base) + *reinterpret_cast<const uint32_t *>(sec + 12);
         *hi = *lo + *reinterpret_cast<const uint32_t *>(sec + 8);
         return true;
     }

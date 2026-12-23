@@ -1,4 +1,5 @@
-// Place this launcher next to A1.dta under a free name such as PlayMML.exe.
+// Place this launcher under a free name next to the installed runtime's
+// game executable or beside A1.dta above the standard Mafia-RE-x64 folder.
 // The original game files and the reviewed Hf1 images stay intact.
 #include <windows.h>
 #include <bcrypt.h>
@@ -10,6 +11,7 @@
 #include <vector>
 #include "json.hpp"
 #include "hf1_profile.h"
+#include "hf1_resolve.h"
 
 namespace {
 namespace fs = std::filesystem;
@@ -60,12 +62,21 @@ int launch(bool check, int player) {
     wchar_t app[32768];
     DWORD size = GetModuleFileNameW(nullptr, app, 32768);
     if (!size || size >= 32768) return fail(L"Cannot locate the launcher.");
-    const auto root = fs::path(app).parent_path();
-    const auto dir = root / L"Mafia-RE-x64";
-    const auto exe = dir / L"Game.exe";
+    const auto here = fs::path(app).parent_path();
+    const auto dir = fs::is_regular_file(here / L"mml/engine.json") ? here : here / L"Mafia-RE-x64";
+    const auto root = fs::is_regular_file(dir / L"A1.dta") ? dir : dir.parent_path();
     const auto runtime = dir / L"mml/runtime/mafia-re-x64";
+    const auto manifest = Json::parse(std::ifstream(dir / L"mml/engine.json"));
+    if (manifest.at("build") != "mafia-re-x64" || manifest.at("schema") != 1)
+        return fail(L"Expected the installed x64 runtime.");
+    const auto name = manifest.contains("discovery")
+        ? manifest.at("discovery").at("modules").at("game").get<std::string>() : std::string("Game.exe");
+    if (!discovery::safeLeaf(name, ".exe")) return fail(L"Invalid game filename.");
+    const auto exe = dir / discovery::wideLeaf(name);
+    if (!_wcsicmp(exe.c_str(), app)) return fail(L"The launcher needs a name of its own.");
     if (!check && activateExisting(exe)) return 0;
-    if (!fs::is_regular_file(root / L"A1.dta")) return fail(L"Place this launcher beside A1.dta.");
+    if (!fs::is_regular_file(root / L"A1.dta"))
+        return fail(L"Expected A1.dta in the game folder or its parent.");
     // An installation can select its own profile without changing the
     // launcher binary. No setting means normal game startup.
     const auto settings = dir / L"mml/launcher.json";
@@ -73,21 +84,28 @@ int launch(bool check, int player) {
         const auto config = Json::parse(std::ifstream(settings), nullptr, false);
         if (!config.is_object() || !config.contains("profile") ||
             !config.at("profile").is_number_unsigned() || config.at("profile") > 999u)
-            return fail(L"Expected a profile number from 0 to 999 in Mafia-RE-x64\\mml\\launcher.json.");
+            return fail(L"Expected a profile number from 0 to 999 in mml\\launcher.json.");
         player = config.at("profile").get<int>();
     }
-    const auto profile = Json::parse(hf1::profileJson);
-    const auto manifest = Json::parse(std::ifstream(dir / L"mml/engine.json"));
-    if (manifest.at("build") != "mafia-re-x64" || manifest.at("schema") != 1)
-        return fail(L"Expected the installed Hf1 x64 runtime.");
     struct Check {
         fs::path path;
         std::string hash;
         bool ok = false;
     };
     std::vector<Check> files;
-    for (const auto &[file, hash] : profile.at("images").items())
-        files.push_back({dir / file, hash.get<std::string>()});
+    if (manifest.contains("discovery")) {
+        // The marker names the selected game. Validate the installed
+        // program and derive the dependencies before trusting the marker.
+        auto read = discovery::siblings(dir.native());
+        auto modules = discovery::identify(discovery::Image::parse(name, read(name)), read);
+        auto plan = hf1::inspect(modules, read);
+        if (plan.profile.is_null() || plan.identity != manifest.at("discovery"))
+            return fail(L"Game modules changed. Inspect the installation before updating the loader.");
+    } else {
+        const auto profile = Json::parse(hf1::profileJson);
+        for (const auto &[file, hash] : profile.at("images").items())
+            files.push_back({dir / file, hash.get<std::string>()});
+    }
     for (auto file : {"MmlEngine.dll", "MmlD3D8.dll", "MmlD3D9.dll"})
         files.push_back({runtime / file, manifest.at("files").at(file).get<std::string>()});
     // Independent files, one result per worker item. Join before creating the game.
@@ -118,7 +136,7 @@ int launch(bool check, int player) {
     PROCESS_INFORMATION process{};
     if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr,
                         dir.c_str(), &si, &process))
-        return fail(L"Cannot start Mafia-RE-x64\\Game.exe. Windows error " + std::to_wstring(GetLastError()));
+        return fail(L"Cannot start " + exe.wstring() + L". Windows error " + std::to_wstring(GetLastError()));
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     return 0;
@@ -139,7 +157,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
     }
     try { return launch(check, player); }
     catch (...) {
-        if (!check) MessageBoxW(nullptr, L"Check Mafia-RE-x64\\mml\\engine.json and the game files.",
+        if (!check) MessageBoxW(nullptr, L"Check mml\\engine.json and the game files.",
                                 L"Mafia x64", MB_OK | MB_ICONERROR);
         return 1;
     }

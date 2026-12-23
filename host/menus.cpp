@@ -26,6 +26,7 @@
 // menu.page {name, controls: [{id, kind, x, y, w, h, text, flags}]}, menu.page.close. menu.state (start.cpp) shows
 // every open menu's name and controls.
 #include "host.h"
+#include "discovery/live.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -544,7 +545,7 @@ uint32_t __stdcall hkDtaClose(uint32_t handle) { return handle == kVirtualFile ?
 
 bool HookFiles(std::string *err) {
     if (g_dtaHooked) return true;
-    HMODULE rw = GetModuleHandleA("rw_data.dll");
+    HMODULE rw = discovery::archive();
     void *open = rw ? GetProcAddress(rw, "_dtaOpen@8") : nullptr, *read = rw ? GetProcAddress(rw, "_dtaRead@12") : nullptr,
          *close = rw ? GetProcAddress(rw, "_dtaClose@4") : nullptr;
     if (!open || !read || !close) { *err = "rw_data.dll's dtaOpen, dtaRead, dtaClose are not found"; return false; }
@@ -966,7 +967,7 @@ json Definition(const std::string &name, std::string *err) {
     if (header[2] > 4096 || 16 + header[2] * 32 > n) { *err = "invalid menu size"; return json(); }
     std::vector<uint8_t> recs(data.begin() + 16, data.begin() + 16 + header[2] * 32);
 #else
-    HMODULE rw = GetModuleHandleA("rw_data.dll");
+    HMODULE rw = discovery::archive();
     auto open = rw ? reinterpret_cast<DtaOpenFn>(GetProcAddress(rw, "_dtaOpen@8")) : nullptr;
     auto read = rw ? reinterpret_cast<DtaReadFn>(GetProcAddress(rw, "_dtaRead@12")) : nullptr;
     auto close = rw ? reinterpret_cast<DtaCloseFn>(GetProcAddress(rw, "_dtaClose@4")) : nullptr;

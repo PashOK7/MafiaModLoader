@@ -67,6 +67,7 @@ void *Hf1PropCreated;
 void Hf1ActorGate();
 void (*Hf1ActorOriginal)();
 const void *Hf1ActorCalls[6];
+int Hf1TrafficLocal;
 const void *Hf1ChangeAfter;
 void Hf1SceneGate();
 void (*Hf1SceneOriginal)();
@@ -2183,6 +2184,9 @@ void onPlayerStep(void *actor, unsigned time, float *values, float *pressed) {
             entry.path = Kind == 0 ? "walk" : Kind == 1 ? "drive" : "passenger";
         }
     }
+    if constexpr (Kind == 1) {
+        if (sink.driver) return sink.driver(actor, time, values, pressed, playerSteps[Kind]);
+    }
     playerSteps[Kind](actor, time, values, pressed);
 }
 
@@ -3210,6 +3214,7 @@ bool install(const Sites &addresses, Sink callbacks) {
     const auto &actors = sites.lookup.actors;
     static_assert(sizeof Hf1ActorCalls == sizeof actors.calls);
     std::memcpy(Hf1ActorCalls, actors.calls, sizeof Hf1ActorCalls);
+    Hf1TrafficLocal = actors.trafficLocal;
     Hf1ChangeAfter = sink.scenery && sites.lookup.sceneFrame ? e.changeCreate : nullptr;
     const auto &placements = sites.lookup.placements;
     Hf1PropCreated = prop.complete() ? static_cast<unsigned char *>(prop.create) + 14 : nullptr;

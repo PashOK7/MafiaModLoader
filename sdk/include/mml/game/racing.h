@@ -72,9 +72,13 @@ inline constexpr RacingLayout kRacing10 = {
 
 // The layout of the build running, or null when it is not a build the mod knows (Detect first).
 inline const RacingLayout *Racing() {
-    if (g_exe == &kExe12) return &kRacing12;
-    if (g_exe == &kExe10) return &kRacing10;
-    return nullptr;
+    if (!g_exe) return nullptr;
+    static const RacingLayout active = [] {
+        auto layout = Exe10() ? kRacing10 : kRacing12;
+        layout.global = Exe().racingGlobal;
+        return layout;
+    }();
+    return &active;
 }
 
 } // namespace game

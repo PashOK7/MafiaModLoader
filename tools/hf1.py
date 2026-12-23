@@ -4,6 +4,7 @@ Run from any directory. Only 'deps' fetches third-party graphics sources.
 Cargo uses the committed locks. No subcommand installs or starts a game.
 """
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
@@ -116,6 +117,10 @@ def main():
     b.add_argument("-j", "--jobs", type=int, default=4)
     b.add_argument("--generator", default="Visual Studio 17 2022")
     b.add_argument("--tests", action="store_true", help="also build the MCP server and run port tests")
+    scan = commands.add_parser("inspect", help="read-only x64 ABI and engine module discovery")
+    scan.add_argument("--game", type=Path, required=True, help="directory with the game executable and DLLs")
+    scan.add_argument("--exe", help="select one game executable by filename")
+    scan.add_argument("--detail", action="store_true", help="include every resolved site and its module")
     v = commands.add_parser("verify", help="read installed images or check an original package in memory")
     source = v.add_mutually_exclusive_group(required=True)
     source.add_argument("--game", type=Path, help="inner Mafia-RE-x64 folder")
@@ -129,6 +134,8 @@ def main():
         lab.verify_readers(images, lab.X64)
         lab.verify_profile(images["Game.exe"])
         print(f"Verified {lab.HF1['release']} ({len(images)} images and native profile).")
+    elif args.action == "inspect":
+        print(json.dumps(lab.discover(args.game, args.exe, args.detail), indent=2))
     elif args.action == "deps":
         dependencies()
     else:

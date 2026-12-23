@@ -37,9 +37,13 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
     # ---- the loader
     add_library(MafiaModLoader SHARED
         host/main.cpp host/paths.cpp host/log.cpp host/memory.cpp host/crash.cpp host/stack.cpp host/hooks.cpp host/mods.cpp host/game_hooks.cpp
-        host/bridge.cpp host/tap.cpp host/start.cpp host/input.cpp host/joyplug.cpp host/fixes.cpp host/asi_compat.cpp host/screenshot.cpp host/draw.cpp host/config.cpp host/menus.cpp host/menus10.cpp host/script.cpp host/orders.cpp host/world.cpp host/lifecycle.cpp host/files.cpp host/render.cpp host/atmosphere.cpp host/gfx.cpp host/gfx_vk.cpp host/gamma.cpp host/fullscreen.cpp host/gather.cpp host/motion.cpp host/view.cpp host/geom.cpp host/prof.cpp host/d3dstats.cpp host/d3dmirror.cpp host/vbrename.cpp host/settings.cpp host/batch.cpp host/events.cpp host/native.cpp host/humans.cpp host/watch.cpp host/happen.cpp host/collide.cpp host/state.cpp host/lights.cpp host/effects.cpp host/props.cpp host/sound.cpp host/control.cpp host/interact.cpp host/hud.cpp host/saves.cpp host/anims.cpp host/hits.cpp host/pedestrians.cpp host/framelife.cpp host/worlddraw.cpp host/scale.cpp host/items.cpp host/stats.cpp host/models.cpp host/meshes.cpp host/shaders.cpp host/skin.cpp host/vdata.cpp host/shadows.cpp host/panel.cpp host/fpu.cpp host/gamecam.cpp host/sidecar.cpp host/video.cpp host/video_hw.cpp)
+        host/bridge.cpp host/tap.cpp host/start.cpp host/input.cpp host/joyplug.cpp host/fixes.cpp host/asi_compat.cpp host/screenshot.cpp host/draw.cpp host/config.cpp host/menus.cpp host/menus10.cpp host/script.cpp host/orders.cpp host/world.cpp host/lifecycle.cpp host/files.cpp host/render.cpp host/atmosphere.cpp host/gfx.cpp host/gfx_vk.cpp host/gamma.cpp host/fullscreen.cpp host/gather.cpp host/motion.cpp host/view.cpp host/geom.cpp host/prof.cpp host/d3dstats.cpp host/d3dmirror.cpp host/vbrename.cpp host/settings.cpp host/batch.cpp host/events.cpp host/native.cpp host/humans.cpp host/watch.cpp host/happen.cpp host/collide.cpp host/state.cpp host/lights.cpp host/effects.cpp host/props.cpp host/sound.cpp host/control.cpp host/gearbox.cpp host/interact.cpp host/hud.cpp host/saves.cpp host/anims.cpp host/hits.cpp host/pedestrians.cpp host/framelife.cpp host/worlddraw.cpp host/scale.cpp host/items.cpp host/stats.cpp host/models.cpp host/meshes.cpp host/shaders.cpp host/skin.cpp host/vdata.cpp host/shadows.cpp host/panel.cpp host/fpu.cpp host/gamecam.cpp host/sidecar.cpp host/video.cpp host/video_hw.cpp)
     target_sources(MafiaModLoader PRIVATE host/animals.cpp host/car_interaction.cpp host/frame_control.cpp host/transport.cpp host/car_trace.cpp host/ogg.cpp host/dropped_items.cpp)
     target_sources(MafiaModLoader PRIVATE host/scope_lens.cpp host/texture_prefetch.cpp)
+    include(cmake/MmlDiscovery.cmake)
+    set_target_properties(MmlResolve PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tools/$<0:>)
+    set_target_properties(MmlDiscoveryTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/harness/$<0:>)
+    target_sources(MafiaModLoader PRIVATE host/discovery/retail_live.cpp)
     # ($<0:> keeps Visual Studio from adding a per-configuration folder)
     set_target_properties(MafiaModLoader PROPERTIES SUFFIX ".asi" RUNTIME_OUTPUT_DIRECTORY ${MML_OUT}/$<0:>)
     target_include_directories(MafiaModLoader PRIVATE third_party/json host ${CMAKE_BINARY_DIR}/gen)
@@ -50,7 +54,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/sdk/include/mml/shaders/game.hlsli
                  ${CMAKE_SOURCE_DIR}/sdk/include/mml/shaders/skin.hlsli)
     target_sources(MafiaModLoader PRIVATE host/vehicle_telemetry.cpp)
-    target_link_libraries(MafiaModLoader PRIVATE minhook mikktspace mml_sdk ws2_32 psapi user32 ole32 dxguid)
+    target_link_libraries(MafiaModLoader PRIVATE minhook mikktspace mml_sdk ws2_32 psapi user32 ole32 dxguid MmlDiscovery)
     # frame pointers kept (/Oy-): the sampler (prof.cpp) walks the loader's frames by EBP as it walks the system's
     target_compile_options(MafiaModLoader PRIVATE /Oy-)
 

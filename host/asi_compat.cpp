@@ -17,6 +17,7 @@
 // Any thread may run the handler (a plugin's timer, a thread made without TLS): no TLS, no allocation, no CRT locale.
 // The pages opened are kept in a table; a thread with TLS logs its own at once, the frame logs the others.
 #include "host.h"
+#include "discovery/live.h"
 #include <cstdio>
 
 extern "C" IMAGE_DOS_HEADER __ImageBase;
@@ -144,7 +145,7 @@ LONG CALLBACK OnFault(EXCEPTION_POINTERS *e) {
 
 void AsiCompatStart() {
     const struct { HMODULE m; const char *name; } images[] = {{GetModuleHandleW(nullptr), "Game.exe"},
-                                                             {GetModuleHandleW(L"LS3DF.dll"), "LS3DF.dll"}};
+                                                             {discovery::scene(), "LS3DF.dll"}};
     for (const auto &m : images)
         if (m.m) g_images[g_nImages++] = {reinterpret_cast<uintptr_t>(m.m), ImageEnd(reinterpret_cast<uintptr_t>(m.m)), m.name};
     if (AddVectoredExceptionHandler(1, OnFault))

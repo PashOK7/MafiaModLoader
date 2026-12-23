@@ -22,7 +22,7 @@ gfx_shared_fence gfx_show gfx_upscale gfx_show_limited hook_mid code_patch
 scene_draw_observe scene_draw_geometry scene_draw_billboard
 scene_draw_collect scene_draw_collect_ex scene_draw_collect_features
 """.split())
-LOCAL = set("game_build game_dir mod_id mod_dir log reply_append reply_error post".split())
+LOCAL = set("game_build game_dir save_dir mod_id mod_dir log reply_append reply_error post".split())
 LOCAL.update(("scene_owned_submit", "scene_owned_join", "game_files"))
 LOCAL.update(("channel_open", "channel_read", "channel_wait", "channel_write"))
 
@@ -76,7 +76,9 @@ def parse(header):
         if not match:
             raise ValueError(f"unrecognized MmlProjectileProvider.{part}")
         callbacks["MmlProjectile" + part.capitalize() + "Fn"] = ("int", match[1])
-    if len(methods) != 329:
+    # Gearbox state and commands contain fixed-width values. Car handles are
+    # tokens. Only the worker invokes the callback and owns its user pointer.
+    if len(methods) != 333:
         raise ValueError("review any new MmlHost members for cross-process safety")
     return structs, methods, callbacks
 

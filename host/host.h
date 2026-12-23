@@ -223,6 +223,7 @@ void LiveRemove(const std::string &liveDir);   // its files and itself (what is 
 void LiveCleanAll();                      // at start: what earlier runs left in <game>\mml\live\
 
 // ---- game hooks (game_hooks.cpp)
+void DiscoverRetail();                   // validate both layouts before publishing addresses or aliases
 bool GameHooksInstall();                  // false: not a known Mafia build (the loader runs without game events)
 void Frame();                             // one loader frame (game thread): from the game's frame limiter, or a pump
 const char *GameBuild();                  // "1.2", "1.0", "unknown"
@@ -697,6 +698,27 @@ int PedestrianState(void *element, MmlPedestrianState *state);
 int PedestrianSyncFramePosition(void *element, const MmlVec3 *world);
 int CarDynamics(void *car, MmlCarDynamics *state);
 int CarDriveState(void *car, MmlCarDriveState *state);
+
+// Driver input shared by the retail build, the source port and Hf1.
+using NativeDrive = void (__thiscall *)(void *, unsigned, float *, float *);
+struct GearboxNative {
+    void *drive;
+    unsigned vehicle, automatic, clutchValue;
+    int (*select)(void *, int);
+    int (*clutch)(void *, float);
+};
+GearboxNative GearboxAdapter();
+void GearboxRouted(void *drive);
+void GearboxDrive(void *driver, unsigned elapsed, float *held, float *pressed, NativeDrive next);
+bool GearboxInstall();
+int GearboxState(void *car, MmlGearboxState *out);
+int GearboxSet(MmlMod *owner, void *car, int priority, const MmlGearboxControl *control);
+int GearboxProvider(MmlMod *owner, int priority, MmlGearboxFn fn, void *user);
+void GearboxModGone(MmlMod *owner);
+void GearboxActorGone(void *actor);
+void GearboxMissionClose();
+void GearboxTick();
+bool GearboxMethod(const std::string &method, const std::string &paramsJson, std::string *reply);
 int CarWheelContact(void *car, int wheel, MmlWheelContact *out);
 int WheelGroundMaterial(void *wheel);
 bool EnsureVehicleTelemetry(std::string *error);
@@ -778,6 +800,7 @@ size_t SaveGet(MmlMod *mod, int scope, const char *key, void *data, size_t cap);
 bool SavesMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok);
 int SavePutAs(const std::string &owner, int scope, const char *key, const void *data, size_t n, std::string *err);   // the host's own
 size_t SaveGetAs(const std::string &owner, int scope, const char *key, void *data, size_t cap);
+std::string SaveDirectory();              // resolved by the active game adapter, with trailing backslash
 int SaveProfileNumber();                  // the profile selected (savegame\mafia<number>.sav), -1: none
 // the statistics and the profile's progress (stats.cpp)
 void StatsEvent(const MmlEvent &ev);      // (mods.cpp Dispatch) every event: what the player did

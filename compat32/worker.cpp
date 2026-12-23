@@ -38,7 +38,7 @@ uint64_t send_scene_owned_submit(MmlMod *m, void (*fn)(void *), void *data) {
 int send_scene_owned_join(MmlMod *m, uint64_t id, int cancel) {
     return m == &localOwner && GetCurrentThreadId() == active->thread && owned.finish(id, cancel != 0);
 }
-std::string build, gameDir, modId, modDir, loadError;
+std::string build, gameDir, saveDir, modId, modDir, loadError;
 uint32_t gamePid;
 // Same shared mappings as a native mod. Reads and waits must work on
 // arbitrary threads, even when the game thread is not in this worker.
@@ -87,6 +87,7 @@ void workerError(const char *msg) {
 }
 const char *send_game_build() { return build.c_str(); }
 const char *send_game_dir() { return gameDir.c_str(); }
+const char *send_save_dir() { return saveDir.c_str(); }
 const char *send_mod_id(const MmlMod *m) { return m == &localOwner ? modId.c_str() : ""; }
 const char *send_mod_dir(const MmlMod *m) { return m == &localOwner ? modDir.c_str() : ""; }
 void send_reply_append(MmlReply *r, const char *s, size_t n) {
@@ -174,6 +175,7 @@ void load(Reader &rx) {
     auto path = wide(rx.string());
     build = rx.string();
     gameDir = rx.string();
+    saveDir = rx.string();
     modId = rx.string();
     modDir = rx.string();
     gamePid = rx.get<uint32_t>();

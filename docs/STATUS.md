@@ -7,6 +7,37 @@ and [FPS Unlock](../mods/examples/fps_unlock/x64.md). Both use the shared
 SDK. The current [retail release](https://github.com/PashOK7/MafiaModLoader/releases/tag/v0.1)
 is unchanged.
 
+## Engine discovery and driver controls on December 23
+
+[Automatic discovery](DISCOVERY.md) passed both retail games and all three
+[Mafia 2027 variants](MAFIA_RE_X64.md#mafia-2027-archive-comparison) in an
+isolated x64 installation. The same catalogue resolves 842 locations on
+Hf1, Standard, Mods and Deluxe7. The two modified games move 648 adapter
+locations each. Checks include a menu start, save 490, Win32 and native
+SDK clients, collision, drawing, sound and a save dialog with cancellation.
+
+The [driver transmission SDK](GEARBOX.md) exposes direct selection, held
+neutral, manual and automatic modes, analog clutch input and a per-input
+callback. The mod reads the device. Both retail games, the Win32 source
+port and the x64 adapter passed the same driving sequence. The tests trace
+both selected and engaged gears, including a direct shift from 4 to 2.
+
+With the three gearbox calls and `save_dir`, x64 supplies 333 functions,
+its Win32 worker supplies 309 and both retail games supply 326. Use
+`sdk.capabilities` to check a running process and the [journal](JOURNAL.md)
+for test conditions. This source update has no separate release.
+
+The retail harness passed 585 checks and the MCP smoke test passed 80.
+Both retail games passed 45 live checks each plus the transmission test.
+The two Mafia-RE labs passed 37 paired scenarios across multiple runs,
+including four campaign saves and a Free Ride restore. The NPC attack
+check needed repeats on Win32. See [known gaps](ROADMAP.md#known-gaps).
+On Hf1, six paired comparisons of prepared save 490 gave medians of
+98.5 and 93.5 ms from menu selection to first controlled submission.
+The ranges overlap. These measurements do not include model preparation.
+
+## Earlier validation
+
 On December 22 [automatic Win32 mod loading on x64](COMPAT32.md)
 passed the first installed Hf1 C, C++ and Rust checks. The native
 Hf1 and Win32 SDK sets are reported separately by `sdk.capabilities`.
@@ -35,8 +66,8 @@ fails. A repeat on Hf1 and both retail versions matched 778 vertices
 within 2.4e-7 m.
 Both clients also took over a native physics actor, returned it to
 Mafia, constrained player movement and received real ejected cases,
-a magazine and impact sounds. The Hf1 host supplies all 329 public
-SDK entries and all 43 event types. The Win32 worker supplies 305
+a magazine and impact sounds. That Hf1 host supplied all 329 public
+SDK entries and all 43 event types. The Win32 worker supplied 305
 entries. The [coverage table](COMPAT32.md#coverage) identifies the 24
 process-local calls. Coverage alone cannot guarantee a mod's behavior.
 The original Ragdoll 0.1.74 DLL refuses the Hf1 game ID. The loader

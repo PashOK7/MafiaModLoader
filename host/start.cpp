@@ -43,6 +43,7 @@
 // In 1.0 a command is the screen's next tick's answer (menus10.cpp): the screen does with it what a click does, a
 // frame later; its ids are 1.2's (the profiles 100 + i, the main menu's 990105, the freeride's 201).
 #include "host.h"
+#include "discovery/live.h"
 #include <fstream>
 #include "json.hpp"
 #ifdef MML_ENGINE_PORT
@@ -205,7 +206,7 @@ void KeepInBackground() {
         uintptr_t at = u ? reinterpret_cast<uintptr_t>(GetProcAddress(u, h.name)) : 0;
         if (!at || !HookAdd(nullptr, at, h.detour, h.orig, &err)) HWARN("start: background: cannot hook %s: %s", h.name, err.c_str());
     }
-    HMODULE ls3d = GetModuleHandleA("LS3DF.dll");
+    HMODULE ls3d = discovery::scene();
     void *old = nullptr;
     if (ls3d && PatchImport(ls3d, "user32.dll", "CreateWindowExA", reinterpret_cast<void *>(&hkCreateA), &old))
         oCreateA = reinterpret_cast<CreateAFn>(old);

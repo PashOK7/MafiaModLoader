@@ -944,7 +944,8 @@ def verify_profile(exe, profile=HF1):
                 if dll.dll.lower() == b"api-ms-win-crt-heap-l1-1-0.dll" for i in dll.imports}
         reads = {i.address - image.OPTIONAL_HEADER.ImageBase for dll in image.DIRECTORY_ENTRY_IMPORT
                  for i in dll.imports if dll.dll.lower() == b"rw_data.dll" and i.name == b"dtaRead"}
-        starts = {f.struct.BeginAddress for f in image.DIRECTORY_ENTRY_EXCEPTION}
+        ranges = {f.struct.BeginAddress: f.struct.EndAddress for f in image.DIRECTORY_ENTRY_EXCEPTION}
+        starts = set(ranges)
         code = image.get_memory_mapped_image()
         image_base = image.OPTIONAL_HEADER.ImageBase
         require(image.FILE_HEADER.Machine == 0x8664, "expected AMD64")
@@ -1537,6 +1538,15 @@ def verify_profile(exe, profile=HF1):
     field(0xce333, "mov", "vehEffective", 4, cars)
     field(0xcbfed, "mov", "vehGearMax", 4, cars)
     field(0xce7e6, "movss", "vehClutch", 4, cars)
+    for key in ("setGear", "setClutch", "gearUp", "gearDown", "clutchInput", "modeInput"):
+        at, signature = cars[key]
+        require(12 <= len(bytes.fromhex(signature)) <= 64 and code.startswith(bytes.fromhex(signature), int(at, 0)),
+                f"Hf1 gearbox {key}")
+    field(int(cars["modeInput"][0], 0), "mov", "vehAutomatic", 1, cars, off)
+    field(0xd4c44, "movss", "vehClutchValue", 4, cars)
+    field(0xd4c52, "movss", "vehClutchValue", 4, cars)
+    field(0xd4fcc, "cmp", "vehGearMax", 4, cars)
+    field(0xd5066, "mov", "vehGear", 4, cars)
     field(0xc5c1f, "movsd", "vehAxes", 8, cars)
     field(0xd1ad7, "mov", "vehFlags", 4, cars)
     field(0xd1c62, "mov", "vehStep", 4, cars)
@@ -1748,7 +1758,7 @@ def verify_profile(exe, profile=HF1):
     require(rip(0x1547f0, "lea") == m + int(saves["name"], 0) == m + int(saves["profile"], 0) + 8,
             "Hf1 profile name")
     for key, read, write in (("raceCars", 0x21d9da, 0x21d5d4), ("freeCars", 0x21d9f3, 0x21d5e6),
-                             ("freeLevel", 0x21d9ea, 0x21d5dd)):
+                             ("freeLevel", int(saves["levelRead"], 0), int(saves["levelWrite"], 0))):
         require(int(saves[key], 0) == ins(read, "mov").disp == ins(write, "mov").disp,
                 f"Hf1 profile field {key}")
     require(ins(0x21ffe1, "mov").disp == int(saves["stealCars"], 0) and
@@ -1802,7 +1812,7 @@ def verify_profile(exe, profile=HF1):
     require(rip(0x1f9866, operand=0) == rip(0x1f9954) == int(menus["current"], 0), "Hf1 active menu window")
     require(rip(0x1f97d6, "movss", 0) == rip(0x1f9804, "movss", 0) - 4 == int(menus["scale"], 0),
             "Hf1 menu design to display scale")
-    require(rip(0x1f0aaa) == int(menus["freerideLevel"], 0), "Hf1 freeride progression")
+    require(rip(0x1f0aaa) == m + int(saves["freeLevel"], 0), "Hf1 freeride progression")
     field(0x1f8b57, "mov", "closing", 1, menus)
     field(0x1eed98, "mov", "track", 4, menus)
     field(0x1fa020, "mov", "controls", 8, menus)
@@ -2826,6 +2836,20 @@ def verify_profile(exe, profile=HF1):
     for call, key in ((0x19f426, "walk"), (0x19f47f, "drive"), (0x19f489, "passenger")):
         require(ins(call, "call").operands[0].imm == int(startup[key][0], 0) in starts,
                 f"Hf1 startup {key} dispatch")
+    # This very same driver is the first-control observer. Validate its
+    # native callees and direction only after the common dispatch check.
+    driver = int(startup["drive"][0], 0)
+    for key, target in (("gearUp", "setGear"), ("gearDown", "setGear"), ("clutchInput", "setClutch"),
+                        ("modeInput", None)):
+        at = int(cars[key][0], 0)
+        require(driver <= at < ranges[driver], f"Hf1 driver site {key}")
+        if target:
+            require(ins(at, "call").operands[0].imm == int(cars[target][0], 0), f"Hf1 driver call {key}")
+        if key in ("gearUp", "gearDown"):
+            direction = "inc" if key == "gearUp" else "dec"
+            step = next(dis.disasm(code[at-5:at-3], at-5, count=1), None)
+            require(step and step.mnemonic == direction and step.op_str == "edx", f"Hf1 gearbox direction {key}")
+            field(at-12, "mov", "vehEffective", 4, cars, -int(cars["vehicle"], 0))
     require(0x6230 in starts and 0x4400 in starts and
             rip(0x1bb412, "lea") == rip(0x1cb4e8, "lea") == rip(0x7ca70, "lea") == 0x2733c0 and
             ins(0x7ca77, "call").operands[0].imm == 0x6230 and
@@ -3212,18 +3236,75 @@ def package(files, build, check=False):
     return path
 
 
-def destination(cfg, build):
+RESOLVER = ROOT / "build/ports-x64/out/Release/MmlResolve.exe"
+
+
+def binding_digest(locations):
+    """Match the live receipt independently, with addresses relative to their modules."""
+    return sha("".join(f"{key}\t{v['module']}\t{v['rva']}\t{v['witnesses']}\n"
+                       for key, v in sorted(locations.items())).encode("utf-8"))
+
+
+def discover(folder, executable=None, detail=False, *, machine="x64"):
+    """Inspect local siblings without loading or running any game module."""
+    verifier = RESOLVER
+    if not verifier.is_file() and machine != "x64":
+        verifier = ROOT / "build/x86/tools/MmlResolve.exe"
+    require(verifier.is_file(), "build MmlResolve first (use ports/ for x64 support)")
+    require(folder.is_dir() and folder.resolve() == folder.absolute(), "expected an unlinked game folder")
+    if executable is not None:
+        require(executable and Path(executable).name == executable and "/" not in executable and
+                "\\" not in executable and ":" not in executable and executable.lower().endswith(".exe"),
+                "expected a local executable name")
+        candidates = [folder / executable]
+    else:
+        candidates = sorted(folder.glob("*.exe"))
+    matches, errors = [], []
+    for path in candidates:
+        if not path.is_file() or path.is_symlink() or path.resolve() != path.absolute():
+            errors.append(f"{path.name} is missing or linked")
+            continue
+        command = [str(verifier), *(["--detail"] if detail else []), str(path)]
+        process = subprocess.run(command, capture_output=True, timeout=30)
+        require(process.returncode in (0, 1) and process.stdout, "MmlResolve failed to inspect " + path.name)
+        reply = json.loads(process.stdout)
+        if (process.returncode == 0 and reply.get("compatible") is True
+                and reply.get("machine") in (("x86", "x64") if machine is None else (machine,))):
+            matches.append(reply)
+        else:
+            why = reply.get("error") or reply.get("rejected") or "unsupported machine or layout"
+            errors.append(f"{path.name} ({str(why)[:600]})")
+    label = "AMD64" if machine == "x64" else "Mafia"
+    require(matches, f"no compatible {label} game in {folder} " + ", ".join(errors))
+    require(len(matches) == 1, "multiple compatible games, select --exe from " +
+            ", ".join(p["modules"]["game"] for p in matches))
+    return matches[0]
+
+
+def installation(folder, executable):
+    report = discover(folder, executable)
+    # Only identities travel to the installed manifest. The runtime
+    # independently resolves its own addresses on every process start.
+    identity = {k: report[k] for k in ("modules", "images", "music", "save_dir")}
+    require(identity["modules"]["game"] in identity["images"] and all(
+        v in identity["images"] for v in identity["modules"].values()), "incomplete resolver identity")
+    return identity
+
+
+def destination(cfg, build, lab=None):
     labs = cfg["labs"]
     require(cfg.get("game_dir") and cfg.get("players", {}) is not None, "incomplete lab configuration")
-    require(build in (X86, X64) and build in labs, f"expected a registered {build} lab")
-    path = Path(labs[build])
+    lab = lab or build
+    require(build in (X86, X64) and lab in labs and (lab == build or
+            (build == X64 and lab.startswith(X64 + "-"))), f"expected a registered {build} lab")
+    path = Path(labs[lab])
     require(path.is_absolute() and path.is_dir(), f"missing {build} lab")
     require(path.resolve() == path, "linked lab destination")
-    root = path.parent if build == X64 else path
+    root = path
+    if build == X64 and not (path / "A1.dta").is_file():
+        root = path.parent
     require(root != Path(root.anchor), "a drive root cannot be an asset directory")
-    if build == X64:
-        require(path.name.casefold() == "mafia-re-x64", "Hf1 needs the Mafia-RE-x64 subfolder")
-    reserved = [Path(p).resolve() for k, p in labs.items() if k != build]
+    reserved = [Path(p).resolve() for k, p in labs.items() if k != lab]
     reserved += [Path(x["dir"]).resolve() for x in cfg.get("players", {}).values()]
     current = Path(cfg["game_dir"]).resolve()
     if current != path:
@@ -3290,7 +3371,7 @@ def install_one(folder, key, old, new):
             tmp.unlink()
 
 
-def stage(folder, files, build):
+def stage(folder, files, build, executable=None):
     """Only update an isolated lab and only replace files owned by its last bundle."""
     require(build in (X86, X64) and MARKER in files, "unknown engine bundle")
     doc = json.loads(files[MARKER])
@@ -3305,14 +3386,29 @@ def stage(folder, files, build):
                  key == "MmlEngine.dll" or key in {
                      WIN32_ADAPTER + k for k in ("MmlD3D8.dll", "MmlD3D9.dll", "DXVK-LICENSE.txt")}),
                 f"not an MML payload file {key}")
+    require("discovery" not in doc and (build == X64 or not executable), "unexpected engine identity")
     with locked(folder):
-        stage_locked(folder, files, build, doc)
+        stage_locked(folder, files, build, doc, executable)
 
 
-def stage_locked(folder, files, build, doc):
-    expected = HF1["images"] if build == X64 else {n: doc["files"][n] for n in HF1["deltas"]}
+def stage_locked(folder, files, build, doc, executable=None):
+    if build == X64:
+        # Keep the original release's full eleven-file integrity check.
+        game = target(folder, "Game.exe")
+        original = (not executable or executable.lower() == "game.exe") and game.is_file() and (
+            sha(game.read_bytes()) == HF1["images"]["Game.exe"])
+        if original:
+            expected = HF1["images"]
+        else:
+            binding = installation(folder, executable)
+            expected = binding["images"]
+            doc = doc | {"discovery": binding}
+            files = files | {MARKER: manifest(doc)}
+    else:
+        expected = {n: doc["files"][n] for n in HF1["deltas"]}
     for name, value in expected.items():
-        require(sha((folder / name).read_bytes()) == value, f"unexpected {name} in {folder}")
+        require(Path(name).name == name and sha(target(folder, name).read_bytes()) == value,
+                f"unexpected {name} in {folder}")
     require(not (folder / "mml/bridge.json").exists(), "engine bridge exists, check the lab state first")
     require(not (folder / "MafiaModLoader.asi").exists() and not (folder / "scripts/MafiaModLoader.asi").exists(),
             "a retail host is installed")
@@ -3344,6 +3440,8 @@ def stage_locked(folder, files, build, doc):
                 install_one(folder, key, current[key], files[key])
                 completed.append(key)
         require(all(target(folder, k).read_bytes() == v for k, v in files.items()), "staging verification failed")
+        require(all(sha(target(folder, k).read_bytes()) == v for k, v in expected.items()),
+                "engine changed during staging")
     except BaseException as exc:
         failed = []
         for key in reversed(completed):
@@ -3362,9 +3460,27 @@ def main():
     group = arg.add_mutually_exclusive_group()
     group.add_argument("--check", action="store_true")
     group.add_argument("--stage", action="store_true", help="use only the matching, preconfigured engine lab")
+    group.add_argument("--inspect", type=Path, help="identify a retail or x64 game folder without loading it")
+    arg.add_argument("--detail", action="store_true", help="include module-relative locations for --inspect")
     arg.add_argument("--local-upscaler", action="store_true", help="stage the compiled providers and verified local runtimes, never package them")
     arg.add_argument("--review-hf1", type=Path, help="verify original Hf1 and all images in memory")
+    arg.add_argument("--lab", help="registered lab id for --stage, including mafia-re-x64-<name>")
+    arg.add_argument("--exe", help="select one game executable by filename")
     opt = arg.parse_args()
+    if opt.inspect is not None:
+        if opt.lab or opt.local_upscaler or opt.review_hf1:
+            arg.error("--inspect accepts --exe and --detail")
+        try:
+            print(json.dumps(discover(opt.inspect, opt.exe, opt.detail, machine=None), indent=2))
+        except ValueError as exc:
+            arg.error(str(exc))
+        return
+    if opt.detail:
+        arg.error("--detail requires --inspect")
+    if (opt.lab or opt.exe) and not opt.stage:
+        arg.error("--lab and --exe require --stage")
+    if opt.exe and opt.build != X64:
+        arg.error("--exe requires the x64 adapter")
     if opt.local_upscaler and not opt.stage:
         arg.error("--local-upscaler requires --stage")
     if opt.review_hf1:
@@ -3378,7 +3494,7 @@ def main():
     if opt.stage:
         if opt.local_upscaler:
             files = with_local_upscaler(files, opt.build)
-        stage(destination(config(), opt.build), files, opt.build)
+        stage(destination(config(), opt.build, opt.lab), files, opt.build, opt.exe)
     print(json.dumps({"build": opt.build, "path": str(path.relative_to(ROOT)), "files": sorted(files)}))
 
 

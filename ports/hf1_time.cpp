@@ -799,11 +799,16 @@ extern "C" float *Hf1ChassisStep(float *pos, const float *matrix, const unsigned
     return pos;
 }
 
+bool splice(MotionBlock block, void (*detour)(), void *&original, void *&resume) {
+    if (!block) return false;
+    resume = block.resume;
+    return MH_CreateHook(block.first, reinterpret_cast<void *>(detour), &original) == MH_OK &&
+           MH_QueueEnableHook(block.first) == MH_OK;
+}
+
 bool splice(void *site, unsigned bytes, void (*detour)(), void *&original, void *&resume) {
     if (!site) return false;
-    resume = static_cast<unsigned char *>(site) + bytes;
-    return MH_CreateHook(site, reinterpret_cast<void *>(detour), &original) == MH_OK &&
-           MH_QueueEnableHook(site) == MH_OK;
+    return splice({site, static_cast<unsigned char *>(site) + bytes}, detour, original, resume);
 }
 
 bool install(const MotionSites &s) {
@@ -821,6 +826,7 @@ bool install(const MotionSites &s) {
     randomInt = reinterpret_cast<Random>(trials.random);
     traceDecisions = GetEnvironmentVariableW(L"MML_HF1_STATE", nullptr, 0) != 0;
 #define SPLICE(site, bytes, name) splice(site, bytes, Hf1Gate##name, Hf1Old##name, Hf1Next##name)
+#define BLOCK(site, name) splice(site, Hf1Gate##name, Hf1Old##name, Hf1Next##name)
     // Controlled A/B runs only. Leave the vehicle and material settings alone.
     wchar_t flat[2]{};
     const bool smooth = traceDecisions && GetEnvironmentVariableW(L"MML_HF1_SMOOTH_ROAD", flat, 2) == 1 &&
@@ -831,14 +837,14 @@ bool install(const MotionSites &s) {
     return add(camera.camera, onCamera, &cameraTick) && add(s.rotation, onRotation, &rotation) &&
            add(s.scale, onScale, &recorderScale) && add(r.tick, onRecord, &recorderTick) &&
            SPLICE(r.eye, 5, RecordEye) && SPLICE(r.target, 5, RecordTarget) &&
-           SPLICE(r.eyePoint, 0x10f, CurveEye) && SPLICE(r.atPoint, 0xe5, CurveTarget) &&
+           BLOCK(r.eyePoint, CurveEye) && BLOCK(r.atPoint, CurveTarget) &&
            SPLICE(r.direction, 20, CurveDelta) &&
            SPLICE(r.human, 5, RecordHuman) && SPLICE(r.blend, 8, RecordBlend) &&
            SPLICE(r.track, 10, RecordTrack) && SPLICE(r.actor, 5, RecordActor) &&
            SPLICE(r.vehicle, 5, RecordVehicle) && SPLICE(r.speed, 10, RecordSpeed) &&
            SPLICE(r.prop, 5, RecordProp) &&
            SPLICE(r.humanStart, 9, RecordHumanStart) && SPLICE(r.actorStart, 9, RecordActorStart) &&
-           SPLICE(r.vehicleStart, 0x45, RecordVehicleStart) && SPLICE(r.propStart, 0x48, RecordPropStart) &&
+           BLOCK(r.vehicleStart, RecordVehicleStart) && BLOCK(r.propStart, RecordPropStart) &&
            add(a.model, onModelTick, &modelTick) && add(a.set, onSetTick, &setTick) &&
            SPLICE(a.blend, 5, AnimBlend) && SPLICE(a.transition, 5, AnimTransition) &&
            SPLICE(a.weight, 8, Track) && SPLICE(a.previous, 6, Previous) &&
@@ -853,7 +859,7 @@ bool install(const MotionSites &s) {
            SPLICE(s.manualBrake, 16, ManualBrake) && SPLICE(s.autoBrake, 16, AutoBrake) &&
            SPLICE(s.reverseBrake, 16, ReverseBrake) && SPLICE(s.parkingBrake, 16, ParkingBrake) &&
            SPLICE(s.clutchSelect, 8, ClutchSelect) &&
-           SPLICE(s.displacement, 0x91, Displacement) &&
+           BLOCK(s.displacement, Displacement) &&
            SPLICE(s.fuel, 9, Fuel) && SPLICE(s.fuelLeak, 24, FuelLeak) &&
            SPLICE(s.chassis, 57, Chassis) && SPLICE(s.chassisHit, 57, ChassisHit) &&
            SPLICE(s.turnAngle, 5, TurnAngle) &&
@@ -869,7 +875,7 @@ bool install(const MotionSites &s) {
            SPLICE(s.blockVolume, 5, BlockVolume) &&
            installShots(s.shot) && SPLICE(s.projectile, 54, Projectile) &&
            SPLICE(s.shot.rank, 8, ShotRank) &&
-           SPLICE(s.shot.spring, 249, Scatter) &&
+           BLOCK(s.shot.spring, Scatter) &&
            SPLICE(trials.panic, 5, TrialPanic) && SPLICE(trials.scream, 5, TrialScream) &&
            SPLICE(trials.crouch, 5, TrialCrouch) && SPLICE(trials.stumble, 5, TrialStumble) &&
            SPLICE(trials.idle, 5, TrialIdle) && SPLICE(trials.look, 5, TrialLook) &&
@@ -888,11 +894,12 @@ bool install(const MotionSites &s) {
            SPLICE(s.fireEnd, 7, FireEnd) && SPLICE(s.fireRestart, 7, FireRestart) &&
            SPLICE(s.fireFoot, 7, FireFoot) && SPLICE(s.fireCar, 11, FireCar) &&
            SPLICE(s.weather.rain, 5, WeatherRain) && SPLICE(s.weather.alpha, 9, WeatherAlpha) &&
-           SPLICE(s.weather.wind, 5, WeatherWind) && SPLICE(s.weather.sway, 110, WeatherSway) &&
+           SPLICE(s.weather.wind, 5, WeatherWind) && BLOCK(s.weather.sway, WeatherSway) &&
            SPLICE(s.cameraTime, 5, CameraTime) && SPLICE(s.cameraLook, 5, CameraLook) &&
            SPLICE(s.contact[0], 8, Legs) && SPLICE(s.contact[1], 8, BodySlide) &&
            SPLICE(s.contact[2], 8, Head) && SPLICE(s.contact[3], 8, LocalLegs) &&
            SPLICE(s.contact[4], 8, LocalBody) && SPLICE(s.contact[5], 8, LocalHead);
+#undef BLOCK
 #undef SPLICE
 }
 

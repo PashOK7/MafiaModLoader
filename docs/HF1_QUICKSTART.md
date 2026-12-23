@@ -7,6 +7,11 @@ cover Mafia 1.0 and 1.2. The 64-bit sidecar in a retail package runs helpers for
 
 ## Identify the game
 
+For another x64 installation, including the three tested
+[Mafia 2027 variants](MAFIA_RE_X64.md#mafia-2027-archive-comparison), build
+the loader below and follow [automatic discovery](DISCOVERY.md). The
+`verify` command in this section is specific to the original Hf1 release.
+
 Use an isolated copy of your own Mafia (2002) with the Windows **Ultra Hotfix 1**
 from [Toiko's 64-bit Community Patch on ModDB](https://www.moddb.com/mods/mafia-the-city-of-lost-heaven-remastered/downloads/mafia-the-city-of-lost-heaven-64-bit-community-patch).
 The reviewed package identifies itself as
@@ -25,7 +30,7 @@ the sites the adapter uses. The [package notes](MAFIA_RE_X64.md#windows-x64-pack
 describe the four deltas and the separate [x86 reference source](MAFIA_RE_X64.md#source-coverage-for-the-current-sdk).
 There is no verified x64 source commit for this package. The x86 source tree,
 private reverse-engineering files and other people's saves are unnecessary.
-A different patch, executable or repack needs its own review. The [Mafia 2027 variants](MAFIA_RE_X64.md#mafia-2027-archive-comparison) have different file sets.
+Other compatible installations can have a different file set.
 Keep the checks intact. MML contains no game, patch installer or game resources.
 
 ## Get the source
@@ -68,7 +73,7 @@ The original 1.2 `Game.exe` input has SHA-256
 A patched retail executable can fail this check. Use matching originals for
 `Game.exe`, `IJoy.dll`, `LS3DF.dll` and `rw_data.dll`.
 
-For staging you still need an installed Hf1 copy. Run `verify --game` on it.
+For the original release, run `verify --game` on the installed Hf1 copy.
 A successful check reports `Mafia-RE-Ultra-Hf1`, 11 images and the native profile.
 If a hash differs, stop and check the patch and original game version. Do not
 substitute a retail executable or rename a different build to pass a check.
@@ -172,8 +177,8 @@ are arguments to the MCP `call` tool, one at a time.
 ```
 
 Expect `pointer_bytes` 8 and `compat32.pointer_bytes` 4. The verified native
-adapter implements [329 SDK functions and 43 events](COMPAT32.md#coverage).
-Existing Win32 SDK DLLs are recognized automatically and can use 305 functions
+adapter implements [333 SDK functions and 43 events](COMPAT32.md#coverage).
+Existing Win32 SDK DLLs are recognized automatically and can use 309 functions
 through the worker. Check requirements and `mods.list` for each mod.
 A hardcoded address, retail build check or dependency on a process-local
 pointer can still require changes. AMD64 mods run only on a compatible x64 host.

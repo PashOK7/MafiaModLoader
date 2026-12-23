@@ -97,6 +97,12 @@ int VehicleBody(void *car, MmlVehicleBody *result, const MmlVehicleBody *update)
         return true;
     });
 }
+GearboxNative GearboxAdapter() {
+    const auto *l = world.cars;
+    if (!EngineCarsReady() || l->size < sizeof *l) return {};
+    return {l->player_drive, l->vehicle, l->vehAutomatic, l->vehClutchValue, l->set_gear, l->set_clutch};
+}
+
 int CarDriveState(void *car, MmlCarDriveState *state) {
     return withCar(car, [&](void *, const auto &l) {
         if (!state || state->size < sizeof *state) return false;
@@ -148,14 +154,14 @@ int CarWheelContact(void *car, int wheel, MmlWheelContact *out) {
 
 bool EngineMoveReady() {
     const auto *l = world.cars;
-    return EngineCarsReady() && l->size >= sizeof *l && l->samples && l->vehRatios &&
+    return EngineCarsReady() && l->size >= offsetof(MmlEngineCars, player_drive) && l->samples && l->vehRatios &&
            l->vehBrake && l->vehHandbrake && l->wheelMount && l->wheelHub && l->wheelRadius &&
            l->wheelFlat && l->wheelExtend && l->wheelCompress && l->wheelLong && l->wheelLateral;
 }
 
 bool EngineContactReady() {
     const auto *l = world.cars;
-    return EngineCarsReady() && l->size >= sizeof *l && l->contacts;
+    return EngineCarsReady() && l->size >= offsetof(MmlEngineCars, player_drive) && l->contacts;
 }
 
 namespace {
@@ -408,11 +414,13 @@ int VehicleKinds(MmlMod *mod, unsigned kinds) {
     return 1;
 }
 void ControlActorGone(void *a) {
+    GearboxActorGone(a);
     g_kinematic.erase(a);
     g_moves.erase(a);
     if (locked == a) { locked = nullptr; lockOwner = nullptr; }
 }
 void ControlMissionClose() {
+    GearboxMissionClose();
     g_kinematic.clear();
     solving = driverCar = nullptr;
     g_moves.clear();

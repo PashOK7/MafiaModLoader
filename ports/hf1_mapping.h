@@ -48,7 +48,7 @@ struct Mapping {
     View views[32];
     View *cursor = nullptr;
     LONGLONG offset = 0;
-    bool comparing = false;
+    bool comparing = false, retired = false;
     unsigned requests = 0, served = 0, checked = 0, wrong = 0, failed = 0, commits = 0;
     uint64_t bytes = 0;
     View *view(HANDLE f, bool header) noexcept {
@@ -58,7 +58,7 @@ struct Mapping {
             if (!v.source && !free) free = &v;
         }
         // An ordinary loose-file read cannot create an archive view.
-        if (!header || !free) return nullptr;
+        if (!header || !free || retired) return nullptr;
         free->open(f);
         return free;
     }
@@ -69,6 +69,20 @@ struct Mapping {
     void forgetHandles() noexcept {
         finish();
         for (auto &v : views) if (v.source) v.close();
+    }
+    // The startup reader owns these temporary views. At a file boundary
+    // all data has been copied and the native handle positions are current.
+    // Release the compressed pages once if the resident library needs room.
+    bool retireViews() noexcept {
+        if (retired || cursor || wrong || failed) return false;
+        for (auto &v : views) if (v.data) {
+            const DWORD error = GetLastError();
+            forgetHandles();
+            retired = true;
+            SetLastError(error);
+            return true;
+        }
+        return false;
     }
     // The pinned reader seeks absolutely, then performs several small
     // reads under its archive critical section. Publish a single final

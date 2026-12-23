@@ -794,7 +794,7 @@ bool InstallHooks(std::string *error) {
 #else
     if (!game::g_exe) { *error = "unsupported game build"; return false; }
     const auto &exe = game::Exe();
-    const bool is10 = &exe == &game::kExe10;
+    const bool is10 = game::Exe10();
     if (!Matches(exe.hudScopeTexture, is10 ? kScopeTest10 : kScopeTest12) ||
         !Matches(exe.hudScopeReticle, kReticleDrawBytes)) {
         *error = "the native scope renderer differs from the verified draw sites";

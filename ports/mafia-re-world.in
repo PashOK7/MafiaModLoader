@@ -319,6 +319,25 @@ const MmlEngineControl mmlControl = {
     offsetof(C_Vehicle, start_pos), 1, mmlPlayerLock, mmlKinematicState
 };
 
+// VC6, single inheritance. Publish the non-virtual thiscall entry from
+// this exact compilation, with a compile-time guard against a wider PMF.
+void *mmlPlayerDriveEntry()
+{
+    void (C_player::*method)(uint, float *, float *) = &C_player::AI_drive;
+    void *entry = NULL;
+    typedef char MmlSingleInheritance[sizeof(method) == sizeof(entry) ? 1 : -1];
+    memcpy(&entry, &method, sizeof(entry));
+    return entry;
+}
+int __cdecl mmlSetGear(void *vehicle, int gear)
+{
+    return ((C_Vehicle *)vehicle)->SetGear(gear);
+}
+int __cdecl mmlSetClutch(void *vehicle, float coupling)
+{
+    return ((C_Vehicle *)vehicle)->SetClutch(coupling);
+}
+
 const MmlEngineCars mmlCars = {
     sizeof(MmlEngineCars),
     offsetof(C_car, model_pos) - offsetof(C_Vehicle, model_pos),
@@ -378,7 +397,8 @@ const MmlEngineCars mmlCars = {
     offsetof(S_wheel, damping_compress),
     offsetof(S_wheel, grip_long),
     offsetof(S_wheel, grip_lat),
-    1, 1
+    1, 1, mmlPlayerDriveEntry(), offsetof(C_Vehicle, auto_gearing),
+    offsetof(C_Vehicle, clutch_value), mmlSetGear, mmlSetClutch
 };
 int __cdecl mmlRoadNode(const float at[3], float out[3])
 {

@@ -52,9 +52,11 @@ def progress(g, root, profile):
     def top():
         return (g.call("menu.state")["menus"] or [{}])[0]
 
+    save_dir = (g.call("engine.state").get("installation") or {}).get("save_dir", "savegame")
+
     def saves():
         return {p.name: hashlib.sha256(p.read_bytes()).digest()
-                for p in (root / "savegame").glob(f"mafia{profile:03d}.*") if p.is_file()}
+                for p in (root / save_dir).glob(f"mafia{profile:03d}.*") if p.is_file()}
 
     def item():
         return next((row for row in top().get("controls", []) if row.get("item_of") == "story_reset"), None)
@@ -486,7 +488,13 @@ def audio_test(g, car_frame):
         track = c("music.play", file="13 - Game Over.ogg", volume=0)["music"]
         c("music.stop", music=track, timeout_ms=3000)
     end = c("sound.compat")["ogg_shutdown"]
-    if not end.get("source"):
+    installation = c("engine.state").get("installation") or {}
+    if installation.get("music") == "native":
+        # The engine owns its decoder, event and worker. The resolver
+        # requires the cooperative close path before enabling this ABI.
+        require(not end["hooked"] and end == start and not end["failures"] and
+                not c("sounds.list")["music"], (installation, start, end))
+    elif not end.get("source"):
         require(end["hooked"] and end["failures"] == 0 and
                 all(end[k] - start[k] >= 8 for k in ("started", "exited", "joined")), end)
     return dict(ui=ui["length_ms"], voice=active["length_ms"], progress=current["music"][0]["pos"])
@@ -1544,8 +1552,6 @@ def world_lines(g, expect_d9=True):
     before = wait_until(lambda: c("render.state"), lambda s: s.get("camera") and s["last_scene_world"])
     if g.build in BUILDS:
         require(before["d3d9"] == expect_d9, before)
-    camera = before["camera"]
-    centre = [p + v * 4 for p, v in zip(camera["eye"], camera["fwd"])]
     import numpy as np
     def pixels():
         s = g.tool("screenshot", max_width=1920)
@@ -1561,6 +1567,10 @@ def world_lines(g, expect_d9=True):
             bounds = [np.quantile(axis, [.01, .99])/size+.25 for axis, size in ((xx, w), (yy, h))]
             return len(xx), [[round(float(v), 4) for v in axis] for axis in bounds]
     base, _ = pixels()
+    # The first capture can span the initial switch to the chase camera.
+    # Place the marker in the pose that is current after that capture.
+    camera = c("render.state")["camera"]
+    centre = [p + v * 4 for p, v in zip(camera["eye"], camera["fwd"])]
     first = c("draw.world_state")
     require(not first["bridge"], first)
     try:
@@ -2387,12 +2397,22 @@ def restore(g, root, profile):
     return dict(slot=slot, size=saved["bytes"], name=saved["mission"], saved=True)
 
 
-def one(build, test, profile, params):
-    g = Game(build, profile)
+def close_checked(g, root, pid):
+    """Allow an in-flight preload to unwind. A forced exit invalidates the run."""
+    status = g.tool("game_status")
+    lab = next(r for r in status["labs"] if r["game"] == g.target)
+    require(lab["running"] and lab["pid"] == pid and Path(lab["dir"]).resolve() == root,
+            ("expected the test process at shutdown", pid, lab))
+    result = g.tool("game_close", wait_s=45)
+    require(result == f"pid {pid} closed", ("unclean game exit", result))
+
+
+def one(build, test, profile, params, *, target=None):
+    g = Game(build, profile, target=target)
     pid = None
     try:
         s = g.tool("game_status")
-        lab = next(r for r in s["labs"] if r["game"] == build)
+        lab = next(r for r in s["labs"] if r["game"] == g.target)
         root = Path(lab["dir"]).resolve(strict=True)
         require(not s["running"] and not lab["running"] and Path(s["game_dir"]).resolve() == root, lab)
         launched = g.tool("game_launch", profile=profile, background=True, wait_s=65,
@@ -2407,10 +2427,7 @@ def one(build, test, profile, params):
     finally:
         try:
             if pid:
-                status = g.tool("game_status")
-                lab = next(r for r in status["labs"] if r["game"] == build)
-                if lab["running"] and lab["pid"] == pid and Path(lab["dir"]).resolve() == root:
-                    g.tool("game_close")
+                close_checked(g, root, pid)
         finally:
             g.close()
 

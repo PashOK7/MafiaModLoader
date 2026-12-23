@@ -1,11 +1,10 @@
 //! The game itself: its builds' addresses, its layouts, and the calls into it (the Rust form of the C++ SDK's
 //! `mml/game/game_build.h`, `game.h`, `racing.h`, `script_commands.h`, `mathx.h`).
 //!
-//! [`tables`] is made from those headers by `tools/gen_rust_game.py`: the same names (`missionPtr`, `vehSpeed`,
-//! `kActorFrame`), the same values, one source. [`Game::detect`] tells the builds apart by their code, as
-//! `game::Detect` does; the helpers below are game.h's, member for member. Reads go through the host (`Host::read`:
-//! they never fault, a wrong address is `None`); what calls the game's own code is `unsafe`: its arguments must be
-//! the game's live objects, as in C++ (a fault there is the mod's, unloaded at the next frame).
+//! [`tables`] is generated from the same headers by `tools/gen_rust_game.py`. [`Game::detect`] reads the
+//! loader's verified Game and LS3D layouts. The static tables describe the reference builds. Use the
+//! detected instance for live addresses. Reads through [`Host::read`] return `None` on failure. Calling
+//! the game's own code is `unsafe` and requires its live objects.
 //!
 //! ```ignore
 //! let g = mml::game::Game::detect(host).ok_or("not a build of the game whose addresses are known")?;
@@ -45,11 +44,62 @@ fn ls3d_is(host: Host, l: &Ls3d, base: usize) -> bool {
     })
 }
 
+type LayoutReader = unsafe extern "C" fn(usize, u32, u32, *mut *const u32, *mut *const u32) -> u32;
+
+fn reader() -> Option<LayoutReader> {
+    // SAFETY: the loader stays loaded for the life of the process. Its V1 export
+    // uses cdecl and validates the two table sizes before publishing pointers.
+    unsafe {
+        let loader = GetModuleHandleA(c"MafiaModLoader.asi".as_ptr());
+        if loader.is_null() { return None; }
+        let entry = GetProcAddress(loader, c"mml_retail_layout_v1".as_ptr());
+        if entry.is_null() { return None; }
+        Some(core::mem::transmute::<*mut c_void, LayoutReader>(entry))
+    }
+}
+
+fn resolved(read: LayoutReader, base: usize) -> Option<(Exe, Ls3d, Racing)> {
+    let (mut game, mut scene) = (core::ptr::null(), core::ptr::null());
+    // SAFETY: these are writable pointer slots for the loader's immutable tables.
+    let key = unsafe { read(base, Exe::NATIVE_SIZE, Ls3d::NATIVE_SIZE, &mut game, &mut scene) };
+    if game.is_null() || scene.is_null() { return None; }
+    let (mut exe, mut racing) = match key / 100 {
+        10 => (EXE_10, RACING_10),
+        12 => (EXE_12, RACING_12),
+        _ => return None,
+    };
+    let mut ls = match key % 100 {
+        10 => LS3D_10,
+        12 => LS3D_12,
+        _ => return None,
+    };
+    // SAFETY: each C table starts with one name pointer. The Rust &str takes
+    // two words. The generator verifies the remaining fields accept any 32-bit
+    // value, have the same order and size, and contain no padding.
+    unsafe {
+        core::ptr::copy_nonoverlapping(game.add(1), (&raw mut exe).cast::<u32>().add(2),
+                                      (Exe::NATIVE_SIZE / 4 - 1) as usize);
+        core::ptr::copy_nonoverlapping(scene.add(1), (&raw mut ls).cast::<u32>().add(2),
+                                      (Ls3d::NATIVE_SIZE / 4 - 1) as usize);
+    }
+    racing.global = exe.racingGlobal;
+    Some((exe, ls, racing))
+}
+
 impl Game {
-    /// The builds of Game.exe and LS3DF.dll, by their code (game_build.h game::Detect). None: not a build whose
-    /// addresses are known (no game: the offline tests' stand-in).
+    /// Returns the active retail tables. A loader that rejects the installation
+    /// leaves the low-level Win32 game interface unavailable.
     pub fn detect(host: Host) -> Option<Game> {
         let base = host.module_base("LS3DF.dll")?;
+        if let Some(read) = reader() {
+            static LIVE: std::sync::OnceLock<(Exe, Ls3d, Racing)> = std::sync::OnceLock::new();
+            if LIVE.get().is_none() {
+                let _ = LIVE.set(resolved(read, base)?);
+            }
+            let (exe, ls3d, racing) = LIVE.get()?;
+            return Some(Game { host, exe, ls3d, ls3d_base: base, racing });
+        }
+        // Older loaders only know the two reference installations.
         let (exe, racing) = [(&EXE_12, &RACING_12), (&EXE_10, &RACING_10)].into_iter().find(|(e, _)| exe_is(host, e))?;
         let ls3d = [&LS3D_12, &LS3D_10].into_iter().find(|l| ls3d_is(host, l, base))?;
         Some(Game { host, exe, ls3d, ls3d_base: base, racing })
@@ -574,5 +624,7 @@ pub fn quat_of(m: &[[f32; 3]; 3]) -> [f32; 4] {
 
 #[link(name = "kernel32")]
 extern "system" {
+    fn GetModuleHandleA(name: *const c_char) -> *mut c_void;
+    fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
     fn MultiByteToWideChar(code_page: u32, flags: u32, s: *const c_char, len: i32, wide: *mut u16, wide_len: i32) -> i32;
 }

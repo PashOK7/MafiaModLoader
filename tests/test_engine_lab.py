@@ -104,6 +104,81 @@ class Stage(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "isolated"):
             lab.destination(cfg, lab.X64)
 
+    def test_registered_folder_with_local_or_parent_resources(self):
+        alias = lab.X64 + "-test"
+        folder = self.root / "isolated" / "Game files"
+        folder.mkdir(parents=True)
+        self.cfg["labs"][alias] = str(folder)
+        with self.assertRaisesRegex(ValueError, "missing assets"):
+            lab.destination(self.cfg, lab.X64, alias)
+        put(folder.parent / "A1.dta", b"parent")
+        self.assertEqual(lab.destination(self.cfg, lab.X64, alias), folder)
+        self.cfg["players"]["owner"]["dir"] = str(folder.parent / "separate")
+        with self.assertRaisesRegex(ValueError, "isolated"):
+            lab.destination(self.cfg, lab.X64, alias)
+        put(folder / "A1.dta", b"local")
+        self.assertEqual(lab.destination(self.cfg, lab.X64, alias), folder)
+        for build, key in [(lab.X86, alias), (lab.X64, "unknown"), (lab.X64, "1.2")]:
+            with self.assertRaisesRegex(ValueError, "registered"):
+                lab.destination(self.cfg, build, key)
+        self.cfg["players"]["owner"]["dir"] = str(folder / "inside")
+        with self.assertRaisesRegex(ValueError, "isolated"):
+            lab.destination(self.cfg, lab.X64, alias)
+
+    def test_discovery_chooses_exactly_one_local_game(self):
+        folder = self.root / "candidates"
+        for leaf in ("Old.exe", "Play.exe", "Utility.exe"):
+            put(folder / leaf, b"example")
+
+        def inspect(command, **kwargs):
+            self.assertEqual(command[0], str(ROOT / "tools" / "engine_lab.py"))
+            self.assertEqual(Path(command[-1]).parent, folder)
+            name = Path(command[-1]).name
+            ok = name != "Utility.exe"
+            obj = dict(compatible=ok, machine="x86" if name == "Old.exe" else "x64",
+                       modules=dict(game=name), detail="--detail" in command)
+            return lab.subprocess.CompletedProcess(command, 0 if ok else 1, json.dumps(obj).encode())
+
+        with patch.object(lab, "RESOLVER", ROOT / "tools" / "engine_lab.py"), \
+                patch.object(lab.subprocess, "run", side_effect=inspect) as process:
+            self.assertEqual(lab.discover(folder)["modules"]["game"], "Play.exe")
+            with self.assertRaisesRegex(ValueError, "multiple compatible games, select --exe"):
+                lab.discover(folder, machine=None)
+            self.assertTrue(lab.discover(folder, "Old.exe", True, machine=None)["detail"])
+            for name in ("Old.exe", "Utility.exe", "missing.exe"):
+                with self.assertRaisesRegex(ValueError, "no compatible"):
+                    lab.discover(folder, name)
+            process.reset_mock()
+            for name in ("", "file.dll", "../Play.exe", "..\\Play.exe", "C:Play.exe", "a:Play.exe"):
+                with self.assertRaisesRegex(ValueError, "local executable"):
+                    lab.discover(folder, name)
+            process.assert_not_called()
+
+    def test_resolved_identity_contains_no_locations_and_rechecks_files(self):
+        name = "Another.exe"
+        put(self.x64 / name, b"game")
+        files = self.bundle(lab.X64)
+        original = copy.deepcopy(files)
+        report = dict(modules=dict(game=name, scene="Scene.dll"), music="native", save_dir="alternate",
+                      images={name: lab.sha(b"game")}, locations={"one": 123}, lookup_us=2134)
+        with patch.object(lab, "discover", return_value=report):
+            with self.assertRaisesRegex(ValueError, "incomplete resolver identity"):
+                lab.stage(self.x64, files, lab.X64, name)
+            put(self.x64 / "Scene.dll", b"scene")
+            report["images"]["Scene.dll"] = lab.sha(b"different")
+            with self.assertRaisesRegex(ValueError, "unexpected Scene.dll"):
+                lab.stage(self.x64, files, lab.X64, name)
+            self.assertFalse((self.x64 / lab.MARKER).exists())
+            report["images"]["Scene.dll"] = lab.sha(b"scene")
+            lab.stage(self.x64, files, lab.X64, name)
+        installed = json.loads((self.x64 / lab.MARKER).read_bytes())
+        self.assertEqual(installed["discovery"], {key: report[key] for key in
+                                                  ("modules", "images", "music", "save_dir")})
+        self.assertEqual(files, original)
+        with patch.object(lab, "discover", side_effect=AssertionError("unexpected discovery")):
+            lab.stage(self.x64, original, lab.X64, "Game.exe")
+        self.assertEqual((self.x64 / lab.MARKER).read_bytes(), original[lab.MARKER])
+
     def test_update_and_backup(self):
         for folder, build in ((self.x86, lab.X86), (self.x64, lab.X64)):
             first = self.bundle(build)
@@ -518,6 +593,24 @@ class Profiles(unittest.TestCase):
         profile = copy.deepcopy(lab.HF1)
         profile["loadLookup"]["settle"]["createSaved"][0] = "0x1234"
         with self.assertRaisesRegex(ValueError, "saved vehicle registration"):
+            lab.verify_profile(data["Game.exe"], profile)
+        for key in ("setGear", "setClutch", "gearUp", "gearDown", "clutchInput", "modeInput"):
+            profile = copy.deepcopy(lab.HF1)
+            profile["cars"][key][0] = "0x1234"
+            with self.assertRaisesRegex(ValueError, "gearbox " + key):
+                lab.verify_profile(data["Game.exe"], profile)
+        for key in ("vehAutomatic", "vehClutchValue"):
+            profile = copy.deepcopy(lab.HF1)
+            profile["cars"][key] = "0x1234"
+            with self.assertRaisesRegex(ValueError, "bad " + key):
+                lab.verify_profile(data["Game.exe"], profile)
+        profile = copy.deepcopy(lab.HF1)
+        profile["cars"]["gearDown"] = profile["cars"]["gearUp"]
+        with self.assertRaisesRegex(ValueError, "gearbox direction gearDown"):
+            lab.verify_profile(data["Game.exe"], profile)
+        profile = copy.deepcopy(lab.HF1)
+        profile["cars"]["setGear"] = profile["cars"]["setClutch"]
+        with self.assertRaisesRegex(ValueError, "driver call gearUp"):
             lab.verify_profile(data["Game.exe"], profile)
         for field in ("afterTimer", "afterFind", "afterRender", "hidden", "init", "wait", "garage", "clear",
                       "presentSkip", "controlsCall", "unlocked", "walk", "drive", "passenger",

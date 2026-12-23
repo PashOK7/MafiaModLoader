@@ -1,7 +1,7 @@
 // The game's hooks, turned into events (see host.h, mml.h MmlEventType).
 //
-// Addresses come from sdk/include/mml/game/game_build.h (one table per build; game::Detect picks the running one by
-// its code). On a build it does not know, the loader still runs (bridge, mods, memory), with no game events.
+// DiscoverRetail publishes the validated Game and LS3D layouts before
+// any hooks. An unsupported installation keeps the diagnostic bridge.
 #include "host.h"
 #include "load_report.h"
 #include <intrin.h>
@@ -248,12 +248,12 @@ load_lookup::Find oSceneFind;
 bool (__thiscall *oLoadProgram)(void *, void **);
 bool __fastcall hkLoadProgram(void *program, void *, void **data) {
     load_lookup::Scope scope(reinterpret_cast<void *>(game::ProgramFindReturn()),
-        load_lookup::nativeLayout(&game::Ls3d() == &game::kLs3d10), nullptr, 0xffff, "script", LoadReport);
+        load_lookup::nativeLayout(game::Ls3d10()), nullptr, 0xffff, "script", LoadReport);
     return oLoadProgram(program, data);
 }
 int __fastcall hkLoadCache(void *reader, void *, void *chunk, void *scene) {
     load_lookup::Scope scope(reinterpret_cast<void *>(game::CacheFindReturn()),
-        load_lookup::nativeLayout(&game::Ls3d() == &game::kLs3d10), scene, 1, "cache", LoadReport);
+        load_lookup::nativeLayout(game::Ls3d10()), scene, 1, "cache", LoadReport);
     return oLoadCache(reader, chunk, scene);
 }
 void *__stdcall hkSceneFind(void *scene, const char *name, unsigned flags) {
@@ -329,7 +329,7 @@ int MissionState() {
 bool GameHooksInstall() {
     QueryPerformanceFrequency(&g_freq);
     uintptr_t ls3d = ModuleBase("LS3DF.dll");
-    if (!ls3d || !game::Detect(ls3d)) {
+    if (!ls3d || !game::g_exe || !game::g_ls3d) {
         HWARN("not a known Mafia build (Game.exe %s, LS3DF.dll %s): no game hooks; the bridge and mods still run",
               game::ExeName(), game::Ls3dName());
         return false;
@@ -344,11 +344,13 @@ bool GameHooksInstall() {
     Hook(x.humanCtor, (void *)hkHumanCtor, (void **)&oHumanCtor, "HumanCtor");
     Hook(x.humanHit, (void *)hkHumanHit, (void **)&oHumanHit, "HumanHit");
 
-    const uint8_t open12[] = {0x6a,0xff,0x68,0xd1,0xd8,0x61,0,0x64,0xa1,0,0,0,0,0x50};
-    const uint8_t open10[] = {0x6a,0xff,0x68,0xa1,0x88,0x63,0,0x64,0xa1,0,0,0,0,0x50};
+    // The SEH handler between these instructions moves with the executable.
+    const uint8_t open[] = {0x6a,0xff,0x68};
+    const uint8_t frame[] = {0x64,0xa1,0,0,0,0,0x50};
     const uint8_t query[] = {0x6a,1,0x53,0xc6,4,0x18,0,0x8b,0x84,0x24,0xac,1,0,0,0x50,0x8b,8,0xff,0x51,0x58};
     const uint8_t find[] = {0x53,0x8b,0x5c,0x24,8,0x8b,0x8b,0x10,2,0,0,0x56,0x8b,0x74,0x24,0x14};
-    if (game::detail::CodeIs(game::CacheReader(), &x == &game::kExe10 ? open10 : open12, sizeof open12) &&
+    if (game::detail::CodeIs(game::CacheReader(), open, sizeof open) &&
+        game::detail::CodeIs(game::CacheReader() + 7, frame, sizeof frame) &&
         game::detail::CodeIs(game::CacheFindReturn()-sizeof query, query, sizeof query) &&
         game::detail::CodeIs(ls3d + game::SceneFindRva(), find, sizeof find) &&
         Hook(ls3d + game::SceneFindRva(), (void *)hkSceneFind, (void **)&oSceneFind, "SceneFind")) {

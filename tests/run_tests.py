@@ -547,19 +547,37 @@ def methods_tests(b):
     check('host/methods.inc is what docs/PROTOCOL.md gives (tools/gen_methods.py --check)', gen.returncode == 0, gen.stdout)
     gen = subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'gen_sdk_members.py'), '--check'], capture_output=True, text=True)
     check('SDK member names match the current C ABI', gen.returncode == 0, gen.stdout + gen.stderr)
+    gen = subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'discovery_tables.py')], capture_output=True, text=True)
+    check('every retail and x64 binding is in its current catalogue', gen.returncode == 0, gen.stdout + gen.stderr)
+    resolver = subprocess.run([os.path.join(HARNESS, 'MmlDiscoveryTest.exe')], capture_output=True, text=True)
+    check('both machine layouts handle movement and reject ambiguous or contradictory evidence',
+          resolver.returncode == 0, resolver.stdout + resolver.stderr)
     surface = b.call('sdk.capabilities')['result']
+    check('the stand-in has no recognized retail game layout',
+          surface['discovery']['compatible'] is False and 'locations' not in surface['discovery'], surface['discovery'])
     port_only = {'loading_state', 'loading_policy', 'loading_read', 'loading_model', 'loading_prioritize',
                  'pacing_state', 'pacing_policy'}
-    check('retail SDK reserves only the unavailable loading and pacing slots and exposes all events',
-          set(surface['missing']) == port_only and port_only.isdisjoint(surface['functions']) and
+    # No player input function can be bound in this executable. The two
+    # installed retail games must expose the driver API in test_discovery.
+    driver = {'car_gearbox_state', 'car_gearbox_set', 'car_gearbox_provider'}
+    unavailable = port_only | driver
+    check('the stand-in reserves only port services and verified driver hooks and exposes all events',
+          set(surface['missing']) == unavailable and unavailable.isdisjoint(surface['functions']) and
           not surface['missing_events'] and surface['pointer_bytes'] == 4 and
-          surface['host_bytes'] == 8 + 4 * (len(surface['functions']) + len(port_only)) and
+          surface['host_bytes'] == 8 + 4 * (len(surface['functions']) + len(unavailable)) and
           'VEHICLE_CONTACT' in surface['events'],
           surface['missing'])
+    for method in ('gearbox.state', 'gearbox.set', 'gearbox.release'):
+        result = b.call(method, {})
+        check(method + ' rejects a host with no verified driver', not result['ok'] and
+              'unavailable' in str(result.get('error', '')).lower(), result)
     gen = subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'gen_script_commands.py'), '--check'], capture_output=True, text=True)
     check('sdk script_commands.h is what script_commands.csv gives (tools/gen_script_commands.py --check)', gen.returncode == 0, gen.stdout)
     gen = subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'check_paths.py')], capture_output=True, text=True)
     check('no ANSI path and no strict json dump in the sources (tools/check_paths.py)', gen.returncode == 0, gen.stdout)
+    proof = subprocess.run([sys.executable, os.path.join(ROOT, 'tests', 'test_demo_names.py')], capture_output=True, text=True)
+    check('the name checker verifies the provenance and scope of independent names', proof.returncode == 0,
+          proof.stdout + proof.stderr)
     gen = subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'check_demo_names.py')], capture_output=True, text=True)
     check("none of the Mafia demo's own names in the repository (tools/check_demo_names.py: its licence)", gen.returncode == 0,
           gen.stdout + gen.stderr)

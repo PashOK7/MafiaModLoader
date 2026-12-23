@@ -33697,3 +33697,211 @@ targeted checks each for camera ownership, draw capture, frame lifetime,
 visibility, projectile providers, road seats and hidden vehicle geometry.
 The [known gaps](ROADMAP.md#known-gaps) and earlier full retail results
 still apply. No new game profile was qualified by these tests.
+
+## 2026-12-23. Discover the installed engine before binding the SDK
+
+The owner asked for discovery across builds while preserving existing mod
+interfaces. Kept the reference layouts as inputs to a [shared resolver](DISCOVERY.md).
+The loader reads local modules, matches normalized instruction windows, checks
+captured destinations and rejects incomplete or ambiguous sets. No address map
+for the three additional x64 games is shipped. The two retail images each use
+their own layout decision. The separate source port still supplies callbacks.
+
+The isolated x64 lab used copies of the game resources and profile 4 saves,
+with only the selected game and local engine libraries from the supplied
+archive. Standard, Mods and Deluxe7 all reached the menu, loaded slot 490,
+ran native and Win32 SDK clients, reported 105 save slots and passed the
+free-ride scene comparison. Each scene exposed 1,317 collision triangles with
+the same digest. The two revised engines use the game's own Vorbis worker.
+The Hf1 decoder replacement stays off there. Deluxe7 reads the filename from
+a different stack slot. The producer and consumer must agree. Added fourteen
+separate resume-point checks and repeated the Deluxe7 run.
+
+Three findings affected revalidation.
+
+- A fresh game can write texture packs while the loader prepares models.
+  A restart after a directory change used up the first request. The cursor
+  now retries within the existing work budget and discards stale resources.
+  With an empty pack cache the same process prepared 2,231 models and used
+  86 in save 490. It reported control at 48.77 ms and submitted a controlled
+  scene at 64.77 ms from the menu selection after preparation.
+- The archive uses a different save folder. Exposed the validated directory
+  through the append-only `save_dir` SDK slot. Tested the story reset dialog
+  through cancellation and checked that save contents were unchanged.
+- The camera can advance between the menu and the baseline screenshot.
+  Read its pose after capturing that baseline before testing projected lines.
+  A synthetic relocated retail renderer also exposed instruction spans that
+  crossed a relocated jump table. The generator now checks relocation coverage.
+
+The owner authorized independent maintenance of repository diagnostics in
+[AGENTS.md](../AGENTS.md#rules). Seven apparent demo symbol matches already in
+the published tree had independent sources. Two came from the Windows UCRT
+heap header. Five appeared in the exact upstream Mafia-RE revision used by
+two integration tools. The checker reads those inputs locally and restricts
+the upstream evidence to the consuming files. Unavailable sources grant no
+exception. The regression tests include the same name in an unrelated file.
+
+## 2026-12-23. Transmission control and final discovery checks
+
+The owner chose to leave USB device handling and shift policy in mods and
+to publish the shared work on main only. Added [three transmission calls](GEARBOX.md)
+after `save_dir`. The bridge has `gearbox.state`, `gearbox.set` and
+`gearbox.release`. A held command belongs to one drive. A provider follows
+the local driver across cars. Selection and clutch have independent priority
+and restoration. Read back the selected gear after a native request and
+track the actual engaged ratio separately. The [driver evidence](../knowledge/notes/vehicle_physics.md#local-driver-transmission-2026-12-23)
+records the two retail routines and the Hf1 call sites. Hf1 shares the
+existing first-control hook. The source port uses an optional extension
+to its vehicle callbacks.
+
+A deterministic regression reproduced a nested callback releasing the
+current selector after collection. A second case revokes the pedal during
+native input. Keep the stable request until dispatch completes and read
+its live ID before application. Both pointer widths passed these checks,
+damage, over-rev, the passenger path, ties, refusal, retry and release.
+The C, C++ and Rust examples compiled for both architectures. Both Rust
+SDK suites passed. No device or USB configuration was supplied.
+
+The source validator treated the driver as two independent entries.
+It now verifies the shared target, both button calls, clutch call,
+mode field and setter evidence. Mutation tests cover the added checks.
+When available memory approaches the preload limit, release transient
+archive views once at a safe boundary and recheck the same headroom.
+File reads resume with the recorded position. The mapping fixture checks
+retirement and the preload test reports terminal failure immediately.
+The memory threshold stayed unchanged. No deliberate memory exhaustion
+was part of the live verification.
+
+Initial validation also exposed a test shutdown race. On Standard, both
+drivers completed the correct sequence, but restoring the native payload
+hit Windows sharing error 32. The log stopped during graph teardown, the
+old bridge file remained and there was no game dump. The MCP forced-stop
+path returned immediately after requesting termination. It now waits on
+the same process handle, reports a nonzero exit separately and supports
+an optional grace interval. The engine tests check the folder, PID and
+clean exit before accepting a run. Recovered the isolated installation
+against the original package. The server passed 19 tests including a
+private child for normal exit, timeout and forced termination. The MCP
+smoke test passed. One earlier background launch reported foreground
+activation. The checks kept that assertion and passed on repetition.
+
+Final installed hosts used the same build for each ABI. The retail ASI
+was `4cd7053a505e`, the source host `80dc2c9bc8b4` and the x64 host
+`667d68eeba64` (SHA-256 prefixes). Retail 1.2 and 1.0 reported 326 functions
+and 43 events, with 399 and 487 resolved locations respectively. Each
+passed 45 assertions across eight paired cases plus the transmission test.
+The rebuilt Win32 source game passed the driver test. Standard, Mods and
+Deluxe7 passed the launcher, image mutations, save 490, profile, scene
+and worker checks on the final x64 host. Each runtime matched the offline
+digest of 842 locations, 939 witnesses, 561 links and 14 continuations.
+The two modified games moved 648 adapter locations. The different traffic
+locals were -16 and -24. The four added public calls bring x64 to 333
+functions and the compatibility worker to 309. All 43 events remain
+available on x64. These counts describe callable interfaces. The
+[24 native entries](COMPAT32.md#coverage) still need a native implementation
+when a consumer uses them.
+
+The first full retail harness run found a test that required gearbox
+functions from the synthetic process even though it has no driver entry.
+The harness now checks exactly which slots must be absent and rejects
+all three bridge operations there. The two real game tests check the
+stricter public table including the driver functions. Both passed.
+The repeat `python -B -u tests/run_tests.py` exited 0 with `ALL PASSED`.
+It reported 585 successful assertions. CTest passed four x64 and two Win32
+fixtures. The engine-lab suite passed 23 tests, the engine host suite ten,
+the compatibility and renderer suites two each and the Hf1 suite seven.
+Both catalogues reproduced from the pinned input games. The path, method,
+Rust, SDK member and demo provenance checks passed on the staged files.
+
+The private lab registration was temporary. Verified the test copies
+and backed up their generated data locally. Removed the isolated test
+directory and restored the original private configuration byte for byte.
+No game files, local builds, test saves or private configuration are in
+the published source. The owner copy of retail 1.0 was backed up and
+updated in place. Windows returned 740 on normal launch. The documented
+process-local RunAsInvoker launch verified the menu with ordinary user
+privileges. All eleven enabled mods loaded without errors or faults,
+including Ragdoll. Its save files stayed unchanged. The owner x64
+launcher was updated separately from the original Hf1 executable, with
+all eleven game files rechecked. The Hf1 launch, save, scene, native and
+worker driver tests and all three example settings passed.
+
+Compared Hf1 bundles `7f14fb3d851fb91d` and `d19b40e764bed4c5` in
+six pairs, alternating order. Used the same profile 4 and slot 490,
+a new foreground windowed process for each sample, the full loading
+policy and 2,231 prepared models. Checked the restored mission, player,
+pose, input tick, first submission and process exit. The background
+launcher requires a byte match against the current checkout, so both
+versions used the foreground path. No timing from the concurrent
+validation runs entered this comparison. Preparation was outside the
+menu selection interval.
+
+| Hf1 measurement, median ms | Before | After |
+| --- | ---: | ---: |
+| Restore to input | 69.538 | 66.427 |
+| Restore to first controlled submission | 92.554 | 87.061 |
+| Menu selection to input | 75.5 | 72.5 |
+| Menu selection to first controlled submission | 98.5 | 93.5 |
+
+Input ran on tick one in all twelve sessions. The menu-to-controlled
+ranges overlapped at 88–115 ms and 90–105 ms. This comparison checks
+for a regression in the prepared mission path. It does not establish
+a speedup or measure display latency.
+
+For a separate startup comparison, started each version four times
+through its corresponding desktop launcher. Used the same profile and
+alternated order within pairs. From invocation to the main menu the
+medians were 1,676 and 1,652.5 ms. Ranges were 1,589–1,741 and
+1,586–1,698 ms. New resolver work took 44.2–48.7 ms within startup.
+The measurements overlap. These are fresh processes on one machine
+with a warm file cache.
+
+The paired engine run covered all 32 default case groups with four
+checkpoint selections (490, 375, 155 and Old Prison 465). Across the
+runs 37 comparisons passed. The first 15 pairs passed through the actor
+test. All 21 after orders passed on both hosts including the scene,
+projectiles, drive and Free Ride restore. The order case required repeats
+on the Win32 source game. First, no SHOT arrived within 15 seconds but
+the attack on Sam scored a hit. In the next run the shot appeared at
+13.477 s, with repeated shots and no matching hit within the following
+45 seconds. The source emits SHOT from the exit of NewShoot. The hit is
+a separate event. Neither assertion was changed.
+
+The traced repeat passed all 27 order checks on each build. Both started
+with an unobstructed static ray between actors about eight metres apart.
+On Win32, SHOT 71 and HUMAN_HIT 72 were observed at 13.560 and 13.611 s
+after the order. The target stayed in place. On Hf1 the corresponding
+events were 73 and 107 at 3.895 and 16.796 s. The target moved about a
+metre. Both victims and attackers matched. This does not explain the
+earlier miss. The [roadmap](ROADMAP.md#known-gaps) retains both intermittent
+observations. After closing both games, restored the test autosaves and
+checked the content and modification times of all 212 profile files
+against the pre-test backup.
+
+Exported the staged Git tree before the final documentation edits.
+Verified all 1,164 files against a second checkout with Windows text
+conversion. A profile containing 1,250 CRLF endings generated exactly
+the same C++ header as the LF source. Used a build path with spaces,
+no private configuration, no reverse directory, the pinned graphics
+sources and offline Cargo dependencies. Compared all 399, 487 and 842
+resolved positions from the exported inspector to the installed-build
+results. The digests matched. Both documented inspection commands
+worked. Image changes, relocation, ambiguity and mixed-module checks
+passed again with the exported resolver.
+
+The final desktop launch checked the installed launcher, 11 original
+game files and 97 runtime and mod files. The process reached the
+main menu on profile 4 and reported 333 functions, 43 events, all
+three transmission calls on both ABIs and the expected binding digest.
+FPS Unlock was active. The default load path prepared 2,231 models
+without an example mod overriding the policy.
+
+The clean build completed with `tools/hf1.py deps` and
+`tools/hf1.py build -j 3`. Rechecked the bundle with
+`tools/engine_lab.py --build mafia-re-x64 --check`. The archive contains
+88 files plus its manifest. All paths and all 29 mod manifests match
+the local test package, including LoadRemover and FPS Unlock. Rebuilt
+binaries can have different hashes. The clean build produced compiler
+warnings in existing code and dependencies. None mapped to an added
+source line. Publication scope is source, tests and documentation on
+`main`, without a new tag or a binary release.

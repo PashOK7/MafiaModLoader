@@ -9,6 +9,19 @@ Historical owner PIDs and installed hashes are receipts, not instructions to con
 
 ## Decisions (the owner's)
 
+- 2026-12-23. Keep physical shifter discovery, bindings and shifting policy
+  in mods. Provide the common [transmission controls](GEARBOX.md) on the
+  SDK, including Win32 clients on compatible x64 hosts.
+
+- 2026-12-23. [Maintain diagnostics independently](../AGENTS.md#rules). Agents can improve
+  diagnostic tools and repair faulty tests without another approval. Verify the cause, keep
+  genuine failures detectable and document the regression check.
+
+- 2026-12-22. Discover the engine functions used by the loader across
+  Mafia builds. Keep addresses inside the adapters. Resolve each target
+  from the installed modules and reject ambiguous matches. Existing
+  mods continue to use the same SDK.
+
 - 2026-12-22. Automatically recognize Win32 SDK DLLs on Mafia-RE x64,
   including older retail manifests. Support them when their required
   calls and events exist. Keep AMD64 mods native and free to use
@@ -57,6 +70,18 @@ Historical owner PIDs and installed hashes are receipts, not instructions to con
   lights, the camera) is what both a faster renderer for the original look and Remix's API take.
 
 ## Done
+
+- **Driver transmission (2026-12-23).** [Direct gear selection and clutch
+  input](GEARBOX.md) with provider callbacks, per-control priority and
+  restoration. C, C++ and Rust clients can read the selected and engaged
+  gears separately. Device handling and shift policies belong to the mod.
+
+- **Engine discovery (2026-12-23).** [Inspect a game and install compatible
+  x64 derivatives](DISCOVERY.md). The same host resolved 842 locations on
+  Standard, Mods and Deluxe7. Both modified games moved 648 bindings.
+  Retail 1.2 and 1.0 resolved 399 and 487 locations. Native and Win32
+  clients can ask for `save_dir`. The x64 host supplies 333 calls and
+  the worker 309. The 24 process-local calls stay native.
 
 - **Hf1 x64 source setup (2026-12-22).** [Build from main](HF1_QUICKSTART.md)
   with the pinned graphics inputs. Check an existing Hf1 installation or
@@ -1428,7 +1453,7 @@ V VR, F fishing, K skateboard, P airplane, C achievements, A the agents themselv
   Both clients passed CPU pose comparison, GPU draws, release and reload.
   Both clients passed [native prop handoff](../knowledge/notes/hf1_prop_dynamics.md),
   walking contacts, casing batches, reload and live weapon ejections.
-  All 329 Hf1 function slots and 43 events are registered. Continue
+  All 333 Hf1 function slots and 43 events are registered. Continue
   to check the Win32 subset separately. The 24 process-local entries
   require native consumers. Verify physical effects with a bound wheel.
   Check the pedestrian crowd filter before native part selection.
@@ -2814,8 +2839,8 @@ matter, not example mods for them (no "fishing" example for items 15 and 16).
   and retail ABI audit, an embedded x86 build and an x64 presentation adapter.
   Both have typed mission, actor, matrix, health, money and inventory bindings.
   Their shared state tracker reports death, boarding, exit, landing, item
-  changes and money. Validate native gameplay callbacks in both ports. Hf1
-  selection depends on exact image identity and audited instructions.
+  changes and money. Validate native gameplay callbacks in both ports. The x64
+  adapter now uses [runtime discovery](DISCOVERY.md) and validates the installed files.
   Both registered labs reached freeitaly, reloaded C and Rust DLLs and
   started the sidecar. Both retail labs passed 25 live checks. Hf1 has a
   working viewport. Shutdown, Hf1 pedestrian pursuit and both restore
@@ -3010,13 +3035,20 @@ merged, sorted by importance):
 
 ## Known gaps
 
-- **Mafia 2027 x64 packages, 2026-12-22.** The [three variants](MAFIA_RE_X64.md#mafia-2027-archive-comparison)
-  are outside the verified Hf1 profile. The standard game shares the
-  executable code but changes DLL names and save paths. Mods and
-  Deluxe7 also change the game, engine and archive code.
-  [Offline discovery](MAFIA_RE_X64.md#automatic-recognition-experiment)
-  found all three module roles and five mission candidates in each
-  variant. Runtime compatibility remains unverified.
+- **Intermittent lab results (2026-12-23).** One background start
+  reported foreground activation. The Win32 port missed the first-shot
+  deadline in one order test and the hit deadline in another. A traced
+  repeat passed all 27 checks on both ports. Keep the shot, hit, actor,
+  background and clean exit assertions. If this recurs, capture the
+  line of sight, actor positions and event sequence at the failure.
+  See the [paired observations](JOURNAL.md#2026-12-23-transmission-control-and-final-discovery-checks).
+
+- **Engine changes outside known layouts (2026-12-23).** The tested
+  [x64 derivatives](MAFIA_RE_X64.md#mafia-2027-archive-comparison) passed
+  gameplay checks on copied base assets. New instruction sequences, object
+  layouts, renderer entry points or worker lifetimes can require new evidence.
+  Retain explicit rejection of ambiguous matches. Validate extra package
+  content and launcher-specific settings separately.
 
 - **Win32 mod compatibility, 2026-12-22.** A PE32 mod on Hf1 sees the
   actual game ID. Ragdoll 0.1.74 rejects that string during its load,

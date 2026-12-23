@@ -186,6 +186,7 @@ bool start(Worker &worker, const MmlHost &api, MmlMod *owner, const std::string 
         tx.string(path.c_str());
         tx.string(api.game_build());
         tx.string(api.game_dir());
+        tx.string(MML_HAS(&api, save_dir) ? api.save_dir() : "");
         tx.string(api.mod_id(owner));
         tx.string(api.mod_dir(owner));
         tx.field(static_cast<uint32_t>(GetCurrentProcessId()));

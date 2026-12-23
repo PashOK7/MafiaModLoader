@@ -9,6 +9,7 @@
 // whose call leads elsewhere than the frame below is stale (left in a frame's unwritten locals by a call that
 // returned); MCP checks that against the functions' starts (mcp/src/stacks.rs), the host only roughly (LikelyFrames).
 #include "host.h"
+#include "discovery/live.h"
 #include <cwchar>
 #include <cwctype>
 
@@ -172,7 +173,7 @@ struct Regions { Region r[64]; int n, next; };
 
 CodeKind KindOfModule(uintptr_t base) {
     if (base == reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))) return kCodeGame;   // Game.exe (the stand-in's own)
-    if (base == reinterpret_cast<uintptr_t>(GetModuleHandleW(L"LS3DF.dll"))) return kCodeGame;
+    if (base == reinterpret_cast<uintptr_t>(discovery::scene())) return kCodeGame;
     if (base == reinterpret_cast<uintptr_t>(&__ImageBase)) return kCodeOurs;
     wchar_t path[MAX_PATH];
     DWORD len = GetModuleFileNameW(reinterpret_cast<HMODULE>(base), path, MAX_PATH);

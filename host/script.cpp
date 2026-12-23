@@ -687,7 +687,7 @@ void ScriptDebugInit() {
     const unsigned char params[] = {0x8B, 0x54, 0x24, 0x04, 0x83, 0xEC, 0x40};
     const unsigned char branch12[] = {0x0F, 0x87, 0x8A, 0xC5, 0x00, 0x00};
     const unsigned char branch10[] = {0x0F, 0x87, 0xAE, 0xC3, 0x00, 0x00};
-    const bool is10 = &e == &game::kExe10;
+    const bool is10 = game::Exe10();
     if (!CodeMatches(e.progDecodeInstruction, is10 ? decode10 : decode12) ||
         !CodeMatches(e.progDecodeParams, params) || !CodeMatches(e.progUnknownOpcodeBranch, is10 ? branch10 : branch12)) {
         HLOG("script: debug_text disabled, native code does not match");

@@ -435,6 +435,18 @@ int VehicleBody(void *car, MmlVehicleBody *read, const MmlVehicleBody *write) {
 
 #include "car_state.inc"
 
+GearboxNative GearboxAdapter() {
+    if (!BodyKnown() || !E().vehicleSetGear || !E().vehicleSetClutch) return {};
+    return {reinterpret_cast<void *>(E().playerDrive), static_cast<unsigned>(E().vehicle),
+        static_cast<unsigned>(E().vehAutomatic), static_cast<unsigned>(E().vehClutchValue),
+        [](void *v, int gear) -> int {
+            return reinterpret_cast<bool (__thiscall *)(void *, int)>(E().vehicleSetGear)(v, gear);
+        },
+        [](void *v, float coupling) -> int {
+            return reinterpret_cast<bool (__thiscall *)(void *, float)>(E().vehicleSetClutch)(v, coupling);
+        }};
+}
+
 int CarDriveState(void *car, MmlCarDriveState *state) {
     if (GetCurrentThreadId() != MainThread() || !game::g_exe || !car || !state) return 0;
     __try {
@@ -559,6 +571,7 @@ void ControlModGone(MmlMod *mod) {
     if (mod && g_lockedBy == mod && g_locked) { SetLock(false); g_lockedBy = nullptr; }
 }
 void ControlMissionClose() {   // (the player goes with the mission: the next one's starts free)
+    GearboxMissionClose();
     g_kinematic.clear();
     g_flown.clear();   // (its actors go with it)
     g_moves.clear();
@@ -590,7 +603,10 @@ static int PlaceKinematic(void *human, const MmlVec3 *world, bool updateSector) 
 
 #include "kinematic.inc"
 
-void ControlActorGone(void *actor) { g_kinematic.erase(actor); }
+void ControlActorGone(void *actor) {
+    GearboxActorGone(actor);
+    g_kinematic.erase(actor);
+}
 
 
 bool ControlMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok) {

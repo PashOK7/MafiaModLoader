@@ -1195,6 +1195,54 @@ int EntryProbe(const char *args, MmlReply *reply, void *) {
         {"pending",H->car_entry_reserved(M,human,door.car,seat)},{"calls",door.seen},
         {"failures",door.failures},{"reserved",door.reserved},{"cancelled",door.cancelled}});
 }
+struct GearboxProbeState {
+    MmlGearboxControl control;
+    unsigned calls, elapsed, selected, engaged, failures;
+    bool pass;
+} gearbox;
+
+int Transmission(void *car, uint32_t ms, const MmlGearboxState *s, MmlGearboxControl *control, void *user) {
+    ++gearbox.calls;
+    if (user != &gearbox || !s || s->size != sizeof *s || s->drive.size != sizeof s->drive ||
+        !control || control->size != sizeof *control || control->flags || !car ||
+        s->drive.gear_max < 1 || s->drive.gear < -1 || s->drive.gear >= 31 ||
+        s->drive.gear_effective < -1 || s->drive.gear_effective >= 31) {
+        ++gearbox.failures;
+        return 0;
+    }
+    gearbox.elapsed += ms;
+    gearbox.selected |= 1u << (1 + s->drive.gear);
+    gearbox.engaged |= 1u << (1 + s->drive.gear_effective);
+    if (gearbox.pass) return 0;
+    *control = gearbox.control;
+    return 1;
+}
+
+int GearboxProbe(const char *args, MmlReply *reply, void *) {
+    const auto p = json::parse(args);
+    const auto op = p.value("op", "read");
+    auto *car = H->player_car(M);
+    MmlGearboxState state{sizeof state};
+    const bool driven = H->car_gearbox_state(M, car, &state) != 0;
+    int ok = 0;
+    if (op == "hold" || op == "provide") {
+        MmlGearboxControl control{sizeof control, p.value("flags", 0u), p.value("gear", 0), p.value("pedal", 0.f)};
+        const auto priority = p.value("priority", 0);
+        if (op == "hold") ok = H->car_gearbox_set(M, car, priority, &control);
+        else if ((ok = H->car_gearbox_provider(M, priority, Transmission, &gearbox)) != 0) {
+            gearbox = {};
+            gearbox.control = control;
+            gearbox.pass = p.value("pass", false);
+        }
+    } else if (op == "release") ok = H->car_gearbox_provider(M, 0, nullptr, nullptr);
+    else if (op == "read") ok = 1;
+    return Reply(reply, {{"ok",ok},{"driven",driven},{"calls",gearbox.calls},{"elapsed",gearbox.elapsed},
+        {"selected",gearbox.selected},{"engaged",gearbox.engaged},{"failures",gearbox.failures},
+        {"gear",state.drive.gear},{"effective",state.drive.gear_effective},{"max",state.drive.gear_max},
+        {"auto",state.automatic},{"limit",state.clutch_limit},{"flags",state.flags},{"target",state.target},
+        {"result",state.result},{"pedal",state.pedal}});
+}
+
 int RoadProbe(const char *, MmlReply *reply, void *) {
     void *player = H->human_player(M);
     int seat = -1;
@@ -1457,6 +1505,7 @@ int StatsSample(const char *, MmlReply *reply, void *) {
     if (!H->stats_get(M,MML_SAVE_SLOT,&slot) || !H->stats_get(M,MML_SAVE_PROFILE,&total) ||
         !H->profile_progress(M,&p)) return 1;
     return Reply(reply, {{"profile",p.profile},{"saves",p.saves},{"earned",slot.money_earned},
+                         {"save_dir",MML_HAS(H, save_dir) ? H->save_dir() : ""},
                          {"spent",slot.money_spent},{"played",slot.played_s},{"total",total.money_earned}});
 }
 
@@ -1898,6 +1947,9 @@ MML_EXPORT int mml_mod_load(const MmlHost *h, MmlMod *m) {
         H->command(M,"textures","Scan and prefetch native materials or read the texture audit",Textures,nullptr);
     if (MML_HAS(h, scene_residency_camera) && MML_HAS(h, scene_residency_state) && MML_HAS(h, scene_residency))
         H->command(M,"city","Request native streaming domains and inspect availability",City,nullptr);
+    if (MML_HAS(h, car_gearbox_state) && MML_HAS(h, car_gearbox_set) &&
+        MML_HAS(h, car_gearbox_provider) && MML_HAS(h, player_car))
+        H->command(M,"gearbox","Exercise native selector, pedal and per-input callbacks",GearboxProbe,nullptr);
     if (MML_HAS(h, vehicle_contact_threshold))
         H->command(M,"telemetry","Observe native substeps, contacts and FFB arbitration",Telemetry,nullptr);
     if (MML_HAS(h, gfx_pass) && MML_HAS(h, gfx_ui))

@@ -10,6 +10,40 @@ pub use sys::MmlCarInteraction as CarInteraction;
 pub use sys::MmlRoadSeat as RoadSeat;
 pub use sys::MmlCarDynamics as CarDynamics;
 pub use sys::MmlCarDriveState as CarDriveState;
+pub use sys::MmlGearboxState as GearboxState;
+
+/// A direct shift holds manual mode. A mode alone keeps native up/down buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GearboxSelector {
+    Gear(i32),
+    Manual,
+    Automatic,
+}
+
+/// Use a selector, a clutch pedal (0 released to 1 fully down), or both.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GearboxControl {
+    pub selector: Option<GearboxSelector>,
+    pub pedal: Option<f32>,
+}
+
+impl GearboxControl {
+    fn native(self) -> sys::MmlGearboxControl {
+        let (mode, gear) = match self.selector {
+            Some(GearboxSelector::Gear(g)) => (sys::MML_GEARBOX_GEAR, g),
+            Some(GearboxSelector::Manual) => (sys::MML_GEARBOX_MANUAL, 0),
+            Some(GearboxSelector::Automatic) => (sys::MML_GEARBOX_AUTOMATIC, 0),
+            None => (0, 0),
+        };
+        sys::MmlGearboxControl {
+            size: core::mem::size_of::<sys::MmlGearboxControl>() as u32,
+            flags: mode | if self.pedal.is_some() { sys::MML_GEARBOX_CLUTCH } else { 0 },
+            gear,
+            pedal: self.pedal.unwrap_or(0.0),
+        }
+    }
+}
+
 pub use sys::MmlWheelContact as WheelContact;
 pub use sys::{MmlVehicleTelemetry as VehicleTelemetry, MmlWheelTelemetry as WheelTelemetry,
               MmlFfbState as FfbState, MmlFfbDevice as FfbDevice};
@@ -46,6 +80,17 @@ impl<'a> VehicleStep<'a> {
 
 unsafe extern "C-unwind" fn on_vehicle<F: Fn(&mut VehicleStep) -> bool>(s: *mut sys::MmlVehicleStep, user: *mut c_void) -> c_int {
     guard("a vehicle hook", || (*(user as *const F))(&mut VehicleStep(&mut *s)) as c_int)
+}
+
+unsafe extern "C-unwind" fn on_gearbox<F: Fn(Actor, u32, &GearboxState) -> Option<GearboxControl>>(
+    car: *mut c_void, ms: u32, state: *const GearboxState, control: *mut sys::MmlGearboxControl, user: *mut c_void,
+) -> c_int {
+    guard("a gearbox provider", || {
+        let Some(car) = Actor::from_ptr(car) else { return 0; };
+        let Some(command) = (*(user as *const F))(car, ms, &*state) else { return 0; };
+        *control = command.native();
+        1
+    })
 }
 
 unsafe extern "C-unwind" fn on_support<F: Fn(Actor) -> u32>(car: *mut c_void, user: *mut c_void) -> u32 {
@@ -125,6 +170,40 @@ impl Host {
         let mut state: CarDriveState = unsafe { core::mem::zeroed() };
         state.size = core::mem::size_of::<CarDriveState>() as u32;
         (unsafe { f(self.module, car.as_ptr(), &mut state) } != 0).then_some(state)
+    }
+    /// Only available while the local player occupies the driver's seat.
+    pub fn car_gearbox_state(&self, car: Actor) -> Option<GearboxState> {
+        let f = host_fn!(self, car_gearbox_state)?;
+        let mut state: GearboxState = unsafe { core::mem::zeroed() };
+        state.size = core::mem::size_of::<GearboxState>() as u32;
+        (unsafe { f(self.module, car.as_ptr(), &mut state) } != 0).then_some(state)
+    }
+    /// Replace this owner's request for this drive. Check state for acceptance and engagement.
+    pub fn car_gearbox_set(&self, car: Actor, priority: i32, command: GearboxControl) -> bool {
+        let Some(f) = host_fn!(self, car_gearbox_set) else { return false; };
+        let ok = unsafe { f(self.module, car.as_ptr(), priority, &command.native()) != 0 };
+        if ok { slot("gearbox", ptr::null_mut()); }
+        ok
+    }
+    /// Choose a command before each native driver input. Return None to pass this update.
+    /// The callback receives the driver's car, elapsed game milliseconds and the previous state.
+    pub fn car_gearbox_provider<F>(&self, priority: i32, provider: F) -> bool
+    where F: Fn(Actor, u32, &GearboxState) -> Option<GearboxControl> + 'static {
+        let Some(f) = host_fn!(self, car_gearbox_provider) else { return false; };
+        let user = keep(provider);
+        let ok = unsafe {
+            f(self.module, priority, as_c!(on_gearbox::<F>, *mut c_void, u32, *const GearboxState,
+                *mut sys::MmlGearboxControl, *mut c_void; c_int), user) != 0
+        };
+        if ok { slot("gearbox", user); } else { release(user); }
+        ok
+    }
+    /// Release this owner's held request or provider, including while on foot.
+    pub fn car_gearbox_release(&self) -> bool {
+        let Some(f) = host_fn!(self, car_gearbox_set) else { return false; };
+        let ok = unsafe { f(self.module, ptr::null_mut(), 0, ptr::null()) != 0 };
+        if ok { slot("gearbox", ptr::null_mut()); }
+        ok
     }
     /// Request a physics step for a resting car without changing its velocity.
     pub fn vehicle_wake(&self, car: Actor) -> bool {
@@ -271,5 +350,58 @@ impl Host {
     }
     pub fn vehicle_body_set(&self, car: Actor, body: &VehicleBody) -> bool {
         unsafe { f!(self, vehicle_body)(self.module, car.as_ptr(), ptr::null_mut(), body) != 0 }
+    }
+}
+
+#[cfg(test)]
+mod gearbox_tests {
+    use super::*;
+    use core::mem::{offset_of, size_of, zeroed};
+
+    #[test]
+    fn optional_driver_and_direct_selection() {
+        unsafe extern "C" fn state(_: *mut sys::MmlMod, _: *mut c_void, s: *mut GearboxState) -> i32 {
+            (*s).drive.gear = 4;
+            (*s).drive.gear_effective = 3;
+            ((*s).size as usize == size_of::<GearboxState>()) as i32
+        }
+        unsafe extern "C" fn request(_: *mut sys::MmlMod, car: *mut c_void, priority: i32,
+                                    cmd: *const sys::MmlGearboxControl) -> i32 {
+            if cmd.is_null() { return car.is_null() as i32; }
+            (priority == -3 && (*cmd).size as usize == size_of::<sys::MmlGearboxControl>() &&
+                (*cmd).flags == sys::MML_GEARBOX_GEAR | sys::MML_GEARBOX_CLUTCH &&
+                (*cmd).gear == 0 && (*cmd).pedal == 0.75) as i32
+        }
+        let mut table: sys::MmlHost = unsafe { zeroed() };
+        table.car_gearbox_set = Some(request);
+        table.car_gearbox_state = Some(state);
+        table.size = offset_of!(sys::MmlHost, car_gearbox_state) as u32;
+        let old = Host { raw: &table, module: ptr::null_mut() };
+        let car = Actor::from_ptr(core::ptr::NonNull::<u8>::dangling().as_ptr().cast()).unwrap();
+        let cmd = GearboxControl { selector: Some(GearboxSelector::Gear(0)), pedal: Some(0.75) };
+        assert!(old.car_gearbox_state(car).is_none());
+        assert!(!old.car_gearbox_set(car, -3, cmd) && !old.car_gearbox_release());
+        assert!(!old.car_gearbox_provider(1, |_, _, _| None));
+        table.size = size_of::<sys::MmlHost>() as u32;
+        let host = Host { raw: &table, module: ptr::null_mut() };
+        let d = host.car_gearbox_state(car).unwrap().drive;
+        assert_eq!((d.gear, d.gear_effective), (4, 3));
+        assert!(host.car_gearbox_set(car, -3, cmd) && host.car_gearbox_release());
+    }
+
+    #[test]
+    fn provider_handoff() {
+        fn invoke<F: Fn(Actor, u32, &GearboxState) -> Option<GearboxControl>>(f: F) -> (i32, sys::MmlGearboxControl) {
+            let mut s: GearboxState = unsafe { zeroed() };
+            s.drive.gear_max = 4;
+            let mut c = sys::MmlGearboxControl::default();
+            let car = core::ptr::NonNull::<u8>::dangling().as_ptr().cast();
+            let rc = unsafe { on_gearbox::<F>(car, 7, &s, &mut c, core::ptr::from_ref(&f).cast_mut().cast()) };
+            (rc, c)
+        }
+        let (rc, cmd) = invoke(|_, ms, s| (ms == 7 && s.drive.gear_max == 4).then_some(
+            GearboxControl { selector: Some(GearboxSelector::Gear(-1)), pedal: None }));
+        assert_eq!((rc, cmd.flags, cmd.gear), (1, sys::MML_GEARBOX_GEAR, -1));
+        assert_eq!(invoke(|_, _, _| None).0, 0);
     }
 }

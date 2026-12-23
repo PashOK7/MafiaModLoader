@@ -500,6 +500,39 @@ typedef struct MmlCarDriveState {
     float steer_angle, steer_wanted, steer_max, clutch;
 } MmlCarDriveState;
 
+/* Player transmission. Choose at most one selector flag, with or without
+ * CLUTCH. GEAR holds a manual target and consumes the stock shift buttons.
+ * MANUAL and AUTOMATIC lock only the mode. CLUTCH is an independent pedal. */
+#define MML_GEARBOX_GEAR       1u
+#define MML_GEARBOX_MANUAL     2u
+#define MML_GEARBOX_AUTOMATIC  4u
+#define MML_GEARBOX_CLUTCH     8u
+
+typedef struct MmlGearboxControl {
+    uint32_t size, flags;
+    int gear;       /* -1 reverse, 0 neutral, 1..drive.gear_max */
+    float pedal;    /* 0 released, 1 fully depressed */
+} MmlGearboxControl;
+
+#define MML_GEARBOX_IDLE       0
+#define MML_GEARBOX_ACCEPTED   1
+#define MML_GEARBOX_REFUSED    2
+typedef struct MmlGearboxState {
+    uint32_t size;
+    MmlCarDriveState drive; /* selected gear, actual gear and physical coupling */
+    int automatic;
+    float clutch_limit;     /* native coupling command after input response */
+    uint32_t flags;         /* controls applied on the last driver update */
+    int target, result;     /* GEAR only. Acceptance precedes engagement. */
+    float pedal;            /* CLUTCH only. Requested pedal before response. */
+} MmlGearboxState;
+
+/* Called before the player's native driving input. Borrowed arguments.
+ * Fill control (size supplied) and return 1 to contribute for this update,
+ * 0 to pass. Use the existing action API to read the original bindings.
+ * Avoid re-entering the game or changing registrations in this callback. */
+typedef int (*MmlGearboxFn)(void *car, uint32_t elapsed_ms, const MmlGearboxState *state, MmlGearboxControl *control, void *user);
+
 typedef enum MmlWheelContactFlags {
     MML_WHEEL_GROUNDED = 1u,
     MML_WHEEL_TOUCHED = 2u,      /* suspension at its compression stop (legacy name) */
@@ -2812,6 +2845,20 @@ typedef struct MmlHost {
      * MML_EVENT_FRAME follows display, MML_EVENT_MISSION_TICK follows play. */
     int (*pacing_state)(MmlMod *mod, MmlPacingState *out);
     int (*pacing_policy)(MmlMod *mod, const MmlPacingPolicy *policy);
+    /* Active profile and slot directory in UTF-8, with a trailing backslash.
+     * Stable for the host lifetime. Check MML_HAS on older or partial hosts.
+     * Use save_put/save_get for per-mod data. */
+    const char *(*save_dir)(void);
+    /* Game thread. Check MML_HAS for each method. Only the player's driver
+     * seat qualifies. Set size first. A nonzero return from set queues a
+     * held request. Read state to check the native decision and engagement.
+     * Each owner has one request or provider. NULL releases either. A held
+     * request ends on driver exit. Providers follow the local driver across
+     * cars. Greater priority wins, first registration breaks ties, separately
+     * for the selector and the clutch. Unload and fault release both. */
+    int (*car_gearbox_state)(MmlMod *mod, void *car, MmlGearboxState *out);
+    int (*car_gearbox_set)(MmlMod *mod, void *car, int priority, const MmlGearboxControl *control);
+    int (*car_gearbox_provider)(MmlMod *mod, int priority, MmlGearboxFn fn, void *user);
 } MmlHost;
 
 #define MML_ACTOR_MESH_HIDDEN_ROOT 0x1u

@@ -769,6 +769,16 @@ void archiveRanges() {
         CHECK(m.seek(src, 2, nullptr, FILE_BEGIN, true, false) == 2);
         m.forgetHandles();
         CHECK(!m.view(src, false) && !m.cursor && SetFilePointer(src, 0, nullptr, FILE_CURRENT) == 2);
+        CHECK(!m.retireViews());
+        CHECK(m.seek(src, 1, nullptr, FILE_BEGIN, true, false) == 1 && m.cursor);
+        CHECK(!m.retireViews() && m.cursor);
+        CHECK(m.read(src, out, 1, &done) && done == 1 && out[0] == 'e');
+        CHECK(m.finish() && m.retireViews() && !m.cursor && !m.view(src, true));
+        CHECK(!m.retireViews() && SetFilePointer(src, 0, nullptr, FILE_CURRENT) == 2);
+        CHECK(m.read(src, out, 2, &done) && done == 2 && !memcmp(out, "st", 2));
+        CHECK(m.seek(src, 0, nullptr, FILE_BEGIN, true, false) == 0 && !m.cursor);
+        CHECK(m.read(src, out, 4, &done) && done == 4 && !memcmp(out, "test", 4));
+        CHECK(m.served == 5 && m.requests == 9 && !m.failed && !m.wrong);
     }
     Cache c;
     CHECK(CreateDirectoryW(L"hf1-cache-check", nullptr));
@@ -1304,6 +1314,22 @@ void loadReaders() {
         path[0] = 2;
         CHECK(!modelPath(raw, "MODELS\\Car.i3d", "Models\\car.i3d"));
         CHECK(!strcmp(label, "MODELS\\Car.i3d"));
+    }
+    {
+        PreparationCursor warm;
+        for (unsigned pos : {1u, 2u, 3u, 4u}) {
+            CHECK(warm.retry(pos, 0));
+            std::vector<unsigned> stack{4, 3, 2, 1, 0};
+            warm.order(stack);
+            CHECK(stack.back() == pos);
+            std::sort(stack.begin(), stack.end());
+            CHECK(stack == std::vector<unsigned>({0, 1, 2, 3, 4}));
+        }
+        CHECK(warm.retry(5, 1) && warm.retry(0, 2));
+        CHECK(warm.retry(5, 2) && warm.retry(4, 0) && !warm.retry(5, 2));
+        std::vector<unsigned> smaller{1, 0};
+        warm.order(smaller);
+        CHECK(smaller.back() == 0);
     }
     {
         char a[0x1a8]{}, b[0x1a8]{}, x[0x120]{}, y[0x120]{};

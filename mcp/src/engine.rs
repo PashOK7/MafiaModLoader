@@ -37,7 +37,8 @@ fn architecture(mut file: impl Read + Seek) -> std::io::Result<bool> {
 
 fn registered(dir: &Path, build: Option<&str>) -> bool {
     crate::game::labs().iter().any(|(id, path)| {
-        matches!(id.as_str(), X86 | X64) && build.is_none_or(|b| b == id)
+        let family = if id.starts_with("mafia-re-x64-") { X64 } else { id.as_str() };
+        matches!(family, X86 | X64) && build.is_none_or(|b| b == family)
             && path.canonicalize().is_ok_and(|p| Some(p) == dir.canonicalize().ok())
     })
 }
@@ -64,8 +65,42 @@ fn check(dir: &Path, name: &str, signature: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn game_leaf(identity: &Value) -> Result<&str, String> {
+    let name = identity["modules"]["game"].as_str().ok_or("missing discovered game")?;
+    if name.len() <= 4 || name.len() > 200 || !name.to_ascii_lowercase().ends_with(".exe") ||
+        name.starts_with([' ', '.']) ||
+        !name.chars().all(|c| c.is_alphanumeric() || "_. -()".contains(c)) ||
+        Path::new(name).file_name() != Some(std::ffi::OsStr::new(name)) {
+        return Err("invalid discovered game file name".into());
+    }
+    Ok(name)
+}
+
+// Never trust a list of launchable files supplied by the game directory.
+// Ask the verifier built in this checkout to rederive the entire identity.
+fn verify_installation(dir: &Path, identity: &Value) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    let name = game_leaf(identity)?;
+    let tool = crate::game::repo_root().ok_or("missing MML repo")?
+        .join("build/ports-x64/out/Release/MmlResolve.exe");
+    let output = std::process::Command::new(&tool).arg(dir.join(name))
+        .creation_flags(0x0800_0000).output()
+        .map_err(|e| format!("build {} first ({e})", tool.display()))?;
+    let result: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|_| "MmlResolve did not return a discovery report")?;
+    if !output.status.success() || result["compatible"] != true || result["machine"] != "x64" {
+        return Err(format!("engine discovery refused {name}: {}", result.get("error")
+            .unwrap_or(&result["rejected"])));
+    }
+    if ["modules", "images", "music", "save_dir"].iter().any(|k| identity[*k] != result[*k]) {
+        return Err("engine modules changed since staging".into());
+    }
+    Ok(name.to_owned())
+}
+
 pub struct Launch {
     pub build: &'static str,
+    pub executable: String,
     pub defer_window: bool,
     pub args: &'static str,
     pub environment: Option<Vec<u16>>,
@@ -191,7 +226,12 @@ pub fn prepare(dir: &Path, fullscreen: Option<bool>, background: bool, start: Op
     let local = &manifest["files"];
     let runtime = if build == X64 { dir.join(RUNTIME) } else { dir.to_owned() };
     check(&runtime, "MmlEngine.dll", &local["MmlEngine.dll"])?;
-    for path in [dir.join("Game.exe"), runtime.join("MmlEngine.dll")] {
+    let executable = match manifest.get("discovery") {
+        Some(id) if build == X64 => verify_installation(dir, id)?,
+        Some(_) => return Err("unexpected discovery marker for source build".into()),
+        None => "Game.exe".to_owned(),
+    };
+    for path in [dir.join(&executable), runtime.join("MmlEngine.dll")] {
         if amd64(&path).map_err(|e| e.to_string())? != (build == X64) {
             return Err(format!("architecture mismatch for {} in {build}", path.display()));
         }
@@ -203,12 +243,14 @@ pub fn prepare(dir: &Path, fullscreen: Option<bool>, background: bool, start: Op
         if fullscreen == Some(true) || !dir.join("A1.dta").is_file() {
             return Err("source lab needs its own game data and uses the game's display settings".into());
         }
-        return Ok(Some(Launch { build, defer_window: false, args: "",
+        return Ok(Some(Launch { build, executable, defer_window: false, args: "",
             environment: Some(child_environment(dir, None, false, background, start)) }));
     }
-    let hf1: Value = serde_json::from_str(HF1).expect("embedded Hf1 fingerprints");
-    for (name, sum) in hf1["images"].as_object().expect("Hf1 images") {
-        check(dir, name, sum)?;
+    if manifest.get("discovery").is_none() {
+        let hf1: Value = serde_json::from_str(HF1).expect("embedded Hf1 fingerprints");
+        for (name, sum) in hf1["images"].as_object().expect("Hf1 images") {
+            check(dir, name, sum)?;
+        }
     }
     for name in ["MmlD3D8.dll", "MmlD3D9.dll"] {
         check(&runtime, name, &local[name])?;
@@ -218,14 +260,15 @@ pub fn prepare(dir: &Path, fullscreen: Option<bool>, background: bool, start: Op
     }
     // Hf1 explicitly rejects a forward slash after the drive colon.
     let dir = std::path::absolute(dir).map_err(|e| e.to_string())?;
-    let root = dir.parent().ok_or("missing parent asset folder")?;
+    let root = if dir.join("A1.dta").is_file() { dir.as_path() }
+        else { dir.parent().ok_or("missing asset folder")? };
     let absolute = dir.join(RUNTIME).join("MmlD3D8.dll");
     let path: Vec<u16> = absolute.as_os_str().encode_wide().collect();
     if !root.join("A1.dta").is_file() || path.len() >= 32768 || path.get(1..3) != Some(&[58, 92][..]) {
-        return Err("Hf1 requires A1.dta in the parent and a drive-qualified Windows path".into());
+        return Err("Hf1 needs A1.dta in the game directory or its parent and a drive-qualified Windows path".into());
     }
     Ok(Some(Launch {
-        build,
+        build, executable,
         defer_window: background && !fullscreen.unwrap_or(false),
         args: " --steam-menu",
         environment: Some(child_environment(&dir, Some(root), fullscreen.unwrap_or(!background), background, start)),
@@ -271,6 +314,18 @@ mod tests {
             assert_eq!(pairs.iter().filter(|s| s.starts_with("MAFIA_RE_FULLSCREEN=")).count(), usize::from(full));
         }
         assert_eq!(std::env::var_os("MAFIA_RE_D3D8_X64"), saved);
+    }
+
+    #[test]
+    fn dynamic_executable_must_be_a_local_leaf() {
+        for name in ["..\\game.exe", "game.exe:copy.exe", "A/file.exe", ".exe",
+                     "test.dll", "folder\\..\\name.exe", "x.exe\0bad", "ab\"c.exe", "A:game.exe"] {
+            assert!(game_leaf(&serde_json::json!({"modules":{"game":name}})).is_err(), "{name}");
+        }
+        for name in ["Another build.exe", "\u{041c}\u{0430}\u{0444}\u{0438}\u{044f} 64.exe"] {
+            let v = serde_json::json!({"modules":{"game":name}});
+            assert_eq!(game_leaf(&v).unwrap(), name);
+        }
     }
 
     #[test]

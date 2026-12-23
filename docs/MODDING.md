@@ -83,8 +83,9 @@ mml::entry!(load);   // mml_mod_api, mml_mod_load, mml_mod_unload
   services between mods. What the host keeps for a time is borrowed for that time (a mesh's arrays inside the
   closure `scene_pieces` calls, a model's while the `Model` lives); a member an older loader lacks is a panic that
   names it (`mml::host_fn!(host, member)` asks first: `None`).
-- **The game itself**, [`mml::game`](../sdk/rust/mml/src/game/mod.rs): `Game::detect(host)` tells the builds by
-  their code as `game::Detect` does, then `g.exe`, `g.ls3d`, `g.racing` are `game_build.h`'s and `racing.h`'s
+- **The game itself**, [`mml::game`](../sdk/rust/mml/src/game/mod.rs). On retail,
+  `Game::detect(host)` obtains the host's verified layout tables just like C++ `game::Detect`.
+  Then `g.exe`, `g.ls3d` and `g.racing` are `game_build.h`'s and `racing.h`'s
   tables for the build running (`g.exe.missionPtr`, `g.exe.vehSpeed`: the C++ names), `kActorFrame` and the other
   layouts, the scripts' commands' numbers (`g.script_opcode("detector_inrange")`), and game.h's helpers member for
   member: `player`, `player_car`, `last_car`, `list_actors`, `actor_world_pos`, `children` and `descendants`
@@ -1634,6 +1635,11 @@ H->music_game(M, 0);                                                          /*
 
 ### Control: keys kept from the game, the player locked, a car's physics replaced
 
+For manual gates, reverse, neutral, clutch pedals or a custom automatic
+policy, use the [driver transmission API](GEARBOX.md). It works with the
+native vehicle solver. Check `car_gearbox_state`, `car_gearbox_set` and
+`car_gearbox_provider` separately. The mod owns device access and bindings.
+
 ```c
 int up = H->key_code("Up");
 H->key_capture(M, up, 1);                        /* the game reads Up as up; the mod still sees it (key_down) */
@@ -1958,6 +1964,13 @@ H->subscribe(M, MML_EVENT_GAME_SAVING, OnEvent, NULL);
 H->subscribe(M, MML_EVENT_GAME_LOADED, OnEvent, NULL);
 H->save_put(M, MML_SAVE_PROFILE, "record", &best, sizeof best);   /* the profile's, written at once */
 ```
+
+A save directory can change between installations. For direct inspection,
+`MML_HAS(H, save_dir)` guards `H->save_dir()`, an absolute UTF-8 path with
+a trailing backslash. Rust offers `Host::save_dir()`. The Win32 worker
+receives the same path. The examples below use the original `savegame`
+name. [Automatic discovery](DISCOVERY.md) also handles `save64re`. Use
+`save_put` and `save_get` for normal mod data.
 
 - **`MML_SAVE_SLOT`** is the state of the game being played. The loader writes it beside every save the game writes
   (`savegame\mafia<profile>.<slot>.mml`) and reads it back when the game loads that save, whatever loads it (the
@@ -2798,10 +2811,11 @@ game::MissionName();  game::Player();  game::ActorWorldPos(actor);  game::ListAc
 std::vector<uint8_t> state;  game::CarStateSave(car.car, &state);  game::CarStateLoad(car.car, state);   // the whole car
 ```
 
-- Addresses and offsets differ between the game's builds: they are in `game_build.h`, per build
-  (`game::Exe().<name>`); never write an address into a mod. A field you need that is not there: find it
-  (`kb_search`, `kb_function`, `tap`, `mem_read` in the running game), add it to both tables, run
-  `tools/check_builds.py`, write it down in `knowledge/`.
+- Use `game::Exe().<name>` and `game::Ls3d()` on retail after detection. The loader
+  [finds the active locations](DISCOVERY.md) before mods start. Rebuild old low-level clients
+  that embed original addresses to use this mechanism. Portable SDK callers need no change.
+  New native fields require evidence in both reference layouts, updated discovery rules,
+  `tools/check_builds.py`, regenerated Rust bindings and a note in `knowledge/`.
 - These are direct reads of the game's memory: valid on the game thread while the mission runs
   (`H->mission_state() >= MML_MISSION_RUNNING`). Game objects die under you (missions close, the city streams):
   ask again every frame, never keep a pointer across `MML_EVENT_MISSION_CLOSE`. For a pointer that may be stale use
@@ -2830,7 +2844,7 @@ H->config_set(M, "finish", "{\"x\": 1.5, \"z\": -2}");           /* any JSON val
 - Agents change settings with `call config.set {"mod": "<id>", "key": "units", "value": "mph"}` and read them with
   `config.get`: no settings window is needed.
 - Never write into the mod's own folder: a deploy replaces it.
-- **Paths are UTF-8** (`game_dir`, `mod_dir`, `mod_data_dir`, `file_source`, `file_add`'s): players keep the game in
+- **Paths are UTF-8** (`game_dir`, `save_dir`, `mod_dir`, `mod_data_dir`, `file_source`, `file_add`'s): players keep the game in
   folders of any name (`C:\Игры\Mafia`). `fopen` and the ANSI functions (`CreateFileA`, `LoadLibraryA`...) read a
   path in the system's code page and fail on such a folder: open files with `mml/path.h`'s `mml_fopen(path, "rb")`,
   or widen the path (`mml_widen`) for the wide functions (`CreateFileW`, `FindFirstFileW`).

@@ -249,6 +249,7 @@ EXTERN Hf1SceneFrame:PROC
 EXTERN Hf1ChangeAfter:QWORD
 EXTERN Hf1ActorOriginal:QWORD
 EXTERN Hf1ActorCalls:QWORD
+EXTERN Hf1TrafficLocal:DWORD
 Hf1ActorGate PROC
     cmp edx, 9
     jne actor_native
@@ -271,7 +272,8 @@ actor_person:
     mov rdx, rbx
     jmp actor_take
 actor_traffic:
-    lea rdx, [rbp-10h]
+    movsxd rdx, DWORD PTR [Hf1TrafficLocal]
+    add rdx, rbp
     jmp actor_take
 actor_garage:
     lea rdx, [rsp+148h]

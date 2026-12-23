@@ -45,9 +45,11 @@ bool IsStorySave(const std::wstring &name, const wchar_t *prefix) {
 }
 
 bool StoryFiles(int profile, std::wstring &folder, std::vector<std::wstring> &files) {
-    wchar_t game[1024];
-    if (!mml_widen(host->game_dir(), game, ARRAYSIZE(game))) return false;
-    folder = std::wstring(game) + L"savegame";
+    wchar_t path[1024];
+    if (!mml_widen(host->save_dir(), path, ARRAYSIZE(path))) return false;
+    folder = path;
+    if (folder.size() <= 3 || folder.back() != L'\\') return false;
+    folder.pop_back();
     const DWORD folderFlags = GetFileAttributesW(folder.c_str());
     if (folderFlags == INVALID_FILE_ATTRIBUTES || !(folderFlags & FILE_ATTRIBUTE_DIRECTORY) ||
         (folderFlags & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
@@ -122,8 +124,8 @@ void OnPage(int id, void *) {
         if (!MoveFileW((folder + L"\\" + name).c_str(), (backup + L"\\" + name).c_str())) break;
     }
     if (moved == files.size()) {
-        host->log(mod, MML_LOG_INFO, "story_reset: moved %u files to savegame/%s",
-                  static_cast<unsigned>(moved), backupName.c_str());
+        host->log(mod, MML_LOG_INFO, "story_reset: moved %u files to %s%s",
+                  static_cast<unsigned>(moved), host->save_dir(), backupName.c_str());
         Finish("Story saves cleared. Choose New Game.", backupName.c_str());
         return;
     }
@@ -137,7 +139,7 @@ void OnPage(int id, void *) {
         RemoveDirectoryW(backup.c_str());
         Finish("Could not move a save. Saves are unchanged.");
     } else {
-        host->log(mod, MML_LOG_ERROR, "story_reset: rollback incomplete, see savegame/%s", backupName.c_str());
+        host->log(mod, MML_LOG_ERROR, "story_reset: rollback incomplete, see %s%s", host->save_dir(), backupName.c_str());
         Finish("Reset stopped. Some files are in the backup.", backupName.c_str());
     }
 }
@@ -175,8 +177,7 @@ void OpenPage(int, void *) {
 MML_EXPORT uint32_t mml_mod_api(void) { return MML_API_VERSION; }
 
 MML_EXPORT int mml_mod_load(const MmlHost *api, MmlMod *self) {
-    if (api->size < offsetof(MmlHost, profile_progress) + sizeof api->profile_progress ||
-        !api->profile_progress) return 1;
+    if (!MML_HAS(api, profile_progress) || !MML_HAS(api, save_dir)) return 1;
     host = api;
     mod = self;
     return host->menu_item(mod, "mainmenu", 990104, "Reset Story Saves", OpenPage, nullptr) ? 0 : 1;

@@ -79,7 +79,18 @@ def struct_name(c):
 
 def struct_def(c, flds, doc):
     rows = ''.join('    pub %s: %s,\n' % (f, t) for f, t in flds)
-    return '%s#[derive(Debug)]\npub struct %s {\n%s}\n' % (doc, struct_name(c), rows)
+    ty = struct_name(c)
+    result = '%s#[repr(C)]\n#[derive(Debug, Clone, Copy)]\npub struct %s {\n%s}\n' % (doc, ty, rows)
+    if c != 'RacingLayout':
+        # The loader exports a Win32 name pointer and a flat numeric tail.
+        if flds[0] != ('name', TYPES['const char *']) or any(
+                t not in ('usize', 'i32', 'u32', 'f32') for _, t in flds[1:]):
+            sys.exit('unsupported retail layout for ' + c)
+        result += ('impl %s {\n    pub(super) const NATIVE_SIZE: u32 = %d;\n}\n'
+                   'const _: () = assert!(core::mem::offset_of!(%s, %s) == 8 && '
+                   'core::mem::size_of::<%s>() == %d);\n' %
+                   (ty, 4 * len(flds), ty, flds[1][0], ty, 4 * len(flds) + 4))
+    return result
 
 
 def constants(text, where):

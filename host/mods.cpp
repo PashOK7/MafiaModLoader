@@ -9,6 +9,7 @@
 // callbacks is unloaded at the next frame and logged; the game goes on. A load whose code a thread still runs after
 // its unload is not freed (that would crash the game) until the thread has left it.
 #include "host.h"
+#include "discovery/status.h"
 #include "loading.h"
 #include "pacing.h"
 #include "scene_owned.h"
@@ -103,6 +104,7 @@ struct Posted { MmlMod *mod; void (*fn)(void *); void *user; };
 std::mutex g_postMx;
 std::vector<Posted> g_posted;
 MmlHost g_host;
+std::string g_saveDir;
 struct SdkSurface {
     std::vector<std::string> functions, missing, events, missingEvents;
     uint32_t bytes = 8;
@@ -153,7 +155,7 @@ struct SdkSurface {
     std::string describe() const {
         json result{{"build", GameBuild()}, {"api", g_host.api_version}, {"pointer_bytes", sizeof(void *)},
                     {"host_bytes", g_host.size}, {"functions", functions}, {"missing", missing},
-                    {"events", events}, {"missing_events", missingEvents}};
+                    {"events", events}, {"missing_events", missingEvents}, {"discovery", discovery::status}};
 #ifdef MML_COMPAT32
         bool installed = compat32::available();
         result["compat32"] = {{"installed", installed}, {"pointer_bytes", 4},
@@ -258,6 +260,7 @@ void Faulted(MmlMod *m, const char *where, DWORD code) {
     if (GetCurrentThreadId() == MainThread()) {
         loading::service.release(m);
         pacing::service.release(m);
+        GearboxModGone(m);
 #if !defined(MML_ENGINE_PORT) || defined(_WIN64)
         ScopeLensModGone(m);
         FfbMute(m, false);
@@ -1711,6 +1714,7 @@ bool UnloadMod(ModEntry *e, const char *why) {
     m->alive = false;
     loading::service.release(m);
     pacing::service.release(m);
+    GearboxModGone(m);
 #ifdef MML_ENGINE_PORT
     HitsModGone(m);
     ControlModGone(m);
@@ -2596,6 +2600,21 @@ void ModsInit() {
     InstallContactThreshold();
     InstallFeedback();
 #endif
+    if (g_host.save_get) {
+        g_saveDir = SaveDirectory();
+        g_host.save_dir = []() -> const char * { return g_saveDir.c_str(); };
+    }
+    if (g_host.car_drive_state && g_host.road_seat_of && g_host.human_player && GearboxInstall()) {
+        g_host.car_gearbox_state = [](MmlMod *m, void *car, MmlGearboxState *out) -> int {
+            return Alive(m) && !m->entry->faulted && GearboxState(car, out);
+        };
+        g_host.car_gearbox_set = [](MmlMod *m, void *car, int priority, const MmlGearboxControl *control) -> int {
+            return Alive(m) && !m->entry->faulted && GearboxSet(m, car, priority, control);
+        };
+        g_host.car_gearbox_provider = [](MmlMod *m, int priority, MmlGearboxFn fn, void *user) -> int {
+            return Alive(m) && !m->entry->faulted && GearboxProvider(m, priority, fn, user);
+        };
+    }
     g_sdk.init();
     LiveCleanAll();
     Scan();
@@ -2651,6 +2670,7 @@ bool Subscribed(MmlEventType type) {
 }
 
 void Dispatch(const MmlEvent &ev, void (*afterDrawing)(void *), void *drawingState) {
+    if (ev.type == MML_EVENT_MISSION_TICK) GearboxTick();
     if (ev.type == MML_EVENT_HUMAN_HIT || ev.type == MML_EVENT_PEDESTRIAN_HIT) TransportObserveHumanHit();
 #ifndef MML_ENGINE_PORT
     CarTraceEvent(ev);
@@ -2738,6 +2758,7 @@ void RunPosted() {
 }
 
 bool ExecCommand(const std::string &method, const std::string &paramsJson, std::string *reply) {
+    if (method.compare(0, 8, "gearbox.") == 0) return GearboxMethod(method, paramsJson, reply);
     json params;
     try { params = paramsJson.empty() ? json() : json::parse(paramsJson); }
     catch (const std::exception &ex) { *reply = std::string("params: ") + ex.what(); return false; }

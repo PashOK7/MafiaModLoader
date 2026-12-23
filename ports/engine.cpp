@@ -1,5 +1,6 @@
 // The embedding engine owns the frame pump. No retail addresses or loader-lock work.
 #include "host.h"
+#include "discovery/status.h"
 #include "load_report.h"
 #include "frame_stats.h"
 #include "mml/engine_load.h"
@@ -12,6 +13,7 @@
 #include "mml/engine_surface.h"
 #ifdef _WIN64
 #include "hf1.h"
+#include "hf1_resolve.h"
 #include "hf1_skin.h"
 #include "hf1_cursor.h"
 #include "../compat32/server.h"
@@ -268,6 +270,10 @@ bool EngineSupportsEvent(MmlEventType type) {
 std::string EngineState(uint32_t bytes, const char *last) {
     return json{{"build", GameBuild()}, {"pointer_bytes", sizeof(uintptr_t)}, {"api", MML_API_VERSION},
                 {"host_bytes", bytes},
+#ifdef _WIN64
+                {"discovery", nativeHf1 ? hf1::bindings()->report : json(nullptr)},
+                {"installation", nativeHf1 ? hf1::bindings()->identity : json(nullptr)},
+#endif
                 {"files", EngineFilesReady()}, {"world", EngineWorldReady()}, {"draw", EngineDrawReady()}, {"input", EngineInputReady()},
                 {"device", (features & MML_ENGINE_DEVICE) != 0}, {"render", (features & MML_ENGINE_RENDER) != 0},
                 {"sdk_last", last},
@@ -450,6 +456,15 @@ int __cdecl mml_engine_start(unsigned abi, unsigned requested) {
         CrashFilterStart();
 #ifdef _WIN64
         nativeHf1 = (features & MML_ENGINE_PRESENT) && hf1::connect();
+        discovery::status = nullptr;
+        if (nativeHf1) {
+            discovery::status = hf1::bindings()->identity;
+            discovery::status["machine"] = "x64";
+            discovery::status.update(hf1::bindings()->report);
+        } else if (features & MML_ENGINE_PRESENT) {
+            discovery::status = {{"machine", "x64"}, {"compatible", false},
+                                 {"error", hf1::rejection().empty() ? "adapter unavailable" : hf1::rejection()}};
+        }
         if (nativeHf1) {
             features |= MML_ENGINE_MISSIONS | MML_ENGINE_PAUSE;
             if ((features & MML_ENGINE_DEVICE) && hf1::renderReady()) {

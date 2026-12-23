@@ -307,13 +307,13 @@
     "current": "0x2f3248",
     "cursor": "0x2f325c",
     "scale": "0x26c820",
-    "freerideLevel": "0x26d8a8",
     "controls": "0x20",
     "closing": "0x38",
     "track": "0x48"
   },
   "saves": {
     "manager": "0x26d5d0",
+    "levelRead": "0x21d9ea", "levelWrite": "0x21d5dd",
     "profile": "0x38",
     "name": "0x40", "raceCars": "0xa4", "stealCars": "0xa8", "freeCars": "0xac",
     "garage": "0xb0", "garageStride": "0x10", "freeLevel": "0x2d8",
@@ -750,6 +750,8 @@
     "vehEffective": "0x644",
     "vehGearMax": "0x650",
     "vehClutch": "0x6c4",
+    "vehAutomatic": "0x5b4",
+    "vehClutchValue": "0x6c8",
     "vehAxes": "0xe78",
     "vehFlags": "0x1d0",
     "vehStep": "0x5b0",
@@ -783,6 +785,12 @@
     "wheelCompress": "0xa8",
     "wheelLong": "0xac",
     "wheelLateral": "0xb0",
+    "setGear": ["0xd4fc0", "4c8bc183faff0f8ca4000000"],
+    "setClutch": ["0xd4c10", "f30f101594d515000f2fca773e0f57c0"],
+    "gearUp": ["0x1a0962", "e85946f3fff30f1086bc000000410f2e"],
+    "gearDown": ["0x1a0993", "e82846f3fff30f1083c400000080bf50"],
+    "clutchInput": ["0x1a0880", "e88b43f3fff30f1083cc000000410f2f"],
+    "modeInput": ["0x1a0b04", "88884c06000048833d0ec50d00000f85"],
     "move": ["0xe5200", "488bc4488958185556574154"],
     "contact": ["0x320f0", "488bc4555357488d68b84881"],
     "tyres": "0x273c78"
@@ -1003,7 +1011,8 @@
       "close": ["0x79cc0", "48895c24104889742418574883ec2048"],
       "lock": ["0x7d390", "48895c24084889742410574883ec3048"],
       "createClose": ["0x7a1a5", "ff5020897e50897e5440f6c740"],
-      "table": "0xad838"
+      "table": "0xad838",
+      "textureMethods": "0x99b18", "graphMethods": "0x97f20"
     },
     "sourceSearch": {
       "scan": ["0x59c9d", "418b687c85ed747a488d542420ffcd48"],
@@ -1085,6 +1094,7 @@
       "faceVector": ["0x1d45b2", "4c8bb7c80000004c897748448b4f4049c1e105"],
       "faceStep": ["0x1d47d0", "4983c6304d3bf00f8508feffff"],
       "modelHeader": ["0x61ed0", "8bc8e869cc02008b8424800000003534445300"],
+      "enumSlot": "0xc0f70",
       "enumFrames": ["0x1b050", "405355565741564883ec304883b94801"],
       "enumNode": ["0x1b0e0", "405355565741544155415641574883ec"],
       "enumReset": ["0x1b06e", "48c705f75e0a0000000000488b814801"],

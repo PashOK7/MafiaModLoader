@@ -87,12 +87,20 @@ struct AnimationSites {
                weight && previous && rest && left;
     }
 };
+// Both ends of a long motion filter are independently discovered within
+// the same function. The compiled distance between them is not an ABI.
+struct MotionBlock {
+    void *first{}, *resume{};
+    explicit operator bool() const { return first && resume; }
+};
 struct RecordSites {
     void *tick = nullptr, *eye = nullptr, *target = nullptr;
-    void *eyePoint = nullptr, *atPoint = nullptr, *direction = nullptr;
+    MotionBlock eyePoint{}, atPoint{};
+    void *direction = nullptr;
     void *human = nullptr, *blend = nullptr, *track = nullptr;
     void *actor = nullptr, *vehicle = nullptr, *speed = nullptr, *prop = nullptr;
-    void *humanStart = nullptr, *actorStart = nullptr, *vehicleStart = nullptr, *propStart = nullptr;
+    void *humanStart = nullptr, *actorStart = nullptr;
+    MotionBlock vehicleStart{}, propStart{};
     bool complete() const {
         return tick && eye && target && eyePoint && atPoint && direction &&
                human && blend && track && actor && vehicle && speed && prop &&
@@ -102,7 +110,8 @@ struct RecordSites {
 struct ShotSites {
     void *dynamic = nullptr, *box = nullptr, *skeleton = nullptr, *rank = nullptr;
     const void *trace = nullptr, *aabb = nullptr, *obb = nullptr, *body = nullptr;
-    void *scatter = nullptr, *spring = nullptr, *hit = nullptr;
+    void *scatter = nullptr, *hit = nullptr;
+    MotionBlock spring{};
     const void *line = nullptr;
     bool complete() const {
         return dynamic && box && skeleton && rank && trace && aabb && obb && body &&
@@ -121,7 +130,8 @@ struct WeatherSites {
     void *update = nullptr;
     const void *caller = nullptr;
     const unsigned *tick = nullptr;
-    void *rain = nullptr, *alpha = nullptr, *wind = nullptr, *sway = nullptr;
+    void *rain = nullptr, *alpha = nullptr, *wind = nullptr;
+    MotionBlock sway{};
     bool complete() const { return update && caller && tick && rain && alpha && wind && sway; }
 };
 struct RoadSites {
@@ -136,7 +146,7 @@ struct DriveSites {
     bool complete() const { return control && throttle && brake && start && end && steer && steerCall; }
 };
 struct FollowingSites {
-    void *foot{}, *behind{}, *around{}, *velocity{}, *cabin{}, *pitch{}, *velocityPitch{};
+    MotionBlock foot{}, behind{}, around{}, velocity{}, cabin{}, pitch{}, velocityPitch{};
     float *direction{}, *position{}, *distance{}, *tilt{}, *stability{};
     bool complete() const {
         return foot && behind && around && velocity && cabin && pitch && velocityPitch &&
@@ -171,7 +181,8 @@ struct MotionSites {
     RigidSites rigid{};
     void *manualBrake{}, *autoBrake{}, *reverseBrake{}, *parkingBrake{};
     const void *singleSolve{}, *repeatedSolve{};
-    void *displacement{}, *clutchSelect{};
+    MotionBlock displacement{};
+    void *clutchSelect{};
     void *contact[6]{};
     MenuMotion menu{};
     void *decelerate = nullptr, *accelerate = nullptr, *turn = nullptr;
@@ -433,6 +444,7 @@ struct Sites {
         struct ActorFrames {
             void *create = nullptr;
             const void *calls[6]{};
+            int trafficLocal = 0;
         } actors;
         void *blockDuplicate = nullptr;
         const void *afterBlockDuplicate = nullptr;
@@ -523,6 +535,7 @@ struct Sink {
     void (*entryTick)(bool) = nullptr;
     void (*inventory)(MmlLoadingState &) = nullptr;
     int (*residentRead)(const char *, uint32_t, void *, uint32_t, uint32_t *) = nullptr;
+    void (*driver)(void *, unsigned, float *, float *, void (*)(void *, unsigned, float *, float *)) = nullptr;
 };
 
 void loadIo(bool begin, load_lookup::Mode mode) noexcept;

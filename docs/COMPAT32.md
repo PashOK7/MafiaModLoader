@@ -19,12 +19,19 @@ the worker and reject unsatisfied manifest requirements before load.
 
 ## Coverage
 
-The December 22 Hf1 host supplies **329 of 329** functions in the
+The December 23 x64 host supplies **333 of 333** functions in the
 public `MmlHost` and **43 of 43** event types. On a matching installation
 `sdk.capabilities` returns empty `missing` and `missing_events` arrays.
-The Win32 compatibility worker exposes **305** of these functions.
-The following table covers the last 23 native additions since the
-306-function build. Nineteen also work from existing Win32 SDK binaries.
+The Win32 compatibility worker exposes **309** of these functions.
+Both clients can now query `save_dir` for the installed game's [actual
+save folder](DISCOVERY.md#sdk-and-support-reports). Update the matching
+host and worker together. The append-only layout preserves older mod DLLs.
+All three [driver transmission functions](GEARBOX.md) cross the worker
+boundary. A Win32 provider receives a car token, a copy of the snapshot
+and a writable command. The worker keeps the callback and its context.
+
+The table covers the 23 native additions shipped before `save_dir`.
+Nineteen also work from existing Win32 SDK binaries.
 
 | Area | SDK functions | Hf1 native | Win32 worker |
 | --- | --- | ---: | ---: |

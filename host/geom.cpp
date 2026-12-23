@@ -13,6 +13,7 @@
 // Bridge methods (game thread): geom.hide {pattern, where}, geom.show {handle}, geom.state, geom.survey (what the
 // frame draws, by texture: {} starts one, {id} reads it), geom.capture ({pattern} starts one, {id} reads it).
 #include "host.h"
+#include "discovery/live.h"
 #include "d3dmirror.h"
 #include <d3d9.h>
 #include <algorithm>
@@ -973,7 +974,7 @@ bool SafeChildren(void *frame,std::vector<void *> *children){
 bool SafeBounds(void *visual,BoundUpdate update,float lo[3],float hi[3]){
     __try{
         if(!(At<uint32_t>(visual,0x1D8)&0x40000u)){
-            if(!update)update=NativeBoundUpdate(GetModuleHandleW(L"LS3DF.dll"));
+            if(!update)update=NativeBoundUpdate(discovery::scene());
             if(!update)return false;
             update(visual);
         }
@@ -1217,7 +1218,7 @@ bool CollectSources(MmlMod *mod,const float *lo,const float *hi,MmlSceneCollecti
     if(!scene)return false;
 #else
     const auto &l=game::Ls3d();void *scene=*reinterpret_cast<void **>(g_drawLs3dBase+l.renderScene);if(!scene)return false;
-    const bool batchPrepare=game::g_ls3d==&game::kLs3d10;
+    const bool batchPrepare=game::Ls3d10();
 #endif
     if(At<int>(helper,src::used)<0||At<int>(helper,src::used)>200000)return false;
     const bool useDisk=(g_collectFlags&MML_SCENE_COLLECT_XZ_DISK)!=0;

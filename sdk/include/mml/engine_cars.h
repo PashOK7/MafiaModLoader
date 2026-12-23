@@ -25,6 +25,12 @@ typedef struct MmlEngineCars {
     unsigned wheelMount, wheelHub, wheelRadius, wheelFlat;
     unsigned wheelExtend, wheelCompress, wheelLong, wheelLateral;
     int samples, contacts;
+    /* Optional driver input (thiscall on i386, Windows x64 on AMD64).
+     * Setters take the vehicle subobject. Return nonzero on acceptance. */
+    void *player_drive;
+    unsigned vehAutomatic, vehClutchValue;
+    int (__cdecl *set_gear)(void *vehicle, int gear);
+    int (__cdecl *set_clutch)(void *vehicle, float coupling);
 } MmlEngineCars;
 
 #endif

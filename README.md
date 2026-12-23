@@ -6,11 +6,17 @@ test a change and reload a mod while the game runs.
 
 | Game | Where to start |
 |---|---|
-| **Mafia-RE x64** · Toiko Ultra Hotfix 1 | [Verify the build, compile from `main` and install](docs/HF1_QUICKSTART.md). Experimental native x64 support. |
+| **Mafia-RE x64** · Toiko Hf1 and compatible derivatives | [Build and install](docs/HF1_QUICKSTART.md) or [check another installation](docs/DISCOVERY.md). Experimental native x64 support. |
 | **Retail 1.2 and 1.0** · Steam/GOG and original | [Player runtime](https://github.com/PashOK7/MafiaModLoader/releases/latest) or [build the retail loader](#retail-quick-start). |
+
+The loader [locates engine functions at startup](docs/DISCOVERY.md) on retail
+and x64. Tested derivatives include Standard, Mods and Deluxe7 from the
+Mafia 2027 package. A changed engine ABI can still require adapter work.
 
 For x64 mods see [LoadRemover in C](mods/examples/load_remover/README.md) and
 [FPS Unlock in C++](mods/examples/fps_unlock/x64.md). Both use the shared SDK.
+The [transmission SDK](docs/GEARBOX.md) covers direct gear selection, clutch input
+and per-driver control policies on both architectures.
 The x64 host also [recognizes existing Win32 SDK mods](docs/COMPAT32.md) when their
 requirements are available. See [current validation and known issues](docs/STATUS.md).
 

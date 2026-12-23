@@ -29,6 +29,12 @@ The retail `deploy` command is scoped to the ASI host.
 4. Use `mods.list` to check each DLL's runtime and load errors. Try
    [LoadRemover](../mods/examples/load_remover/README.md) for a complete
    load, change and unload cycle that keeps the FPS client active.
+5. Before replacing a staged runtime, check the selected folder and PID.
+   `game_close` waits for process exit. Its optional `wait_s` sets the grace
+   period in seconds, from 1 to 120 with a default of 10. The engine tests
+   use 45 to allow pending resource work to drain. Only `pid <n> closed`
+   indicates a normal exit with code zero. A timeout, forced stop or
+   nonzero exit invalidates a test run.
 
 ## Codex
 

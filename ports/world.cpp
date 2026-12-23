@@ -319,6 +319,8 @@ Json list() {
 }
 } // namespace engine
 using namespace engine;
+
+void *HumanPlayer() { return engine::player(); }
 void *ActorFrame(void *actor) { return engine::frame(actor); }
 int FrameWorld(void *f, float out[16]) { return engine::matrix(f, out); }
 int WorldNear(const float *at, float radius, int type, void **out, int cap) {
@@ -385,7 +387,7 @@ bool EngineWorldReady() { return world.size != 0; }
 
 void EngineWorldInstall(MmlHost &api) {
     if (!EngineWorldReady()) return;
-    api.human_player = [](MmlMod *m) { return valid(m) ? player() : nullptr; };
+    api.human_player = [](MmlMod *m) { return valid(m) ? HumanPlayer() : nullptr; };
     api.humans_list = [](MmlMod *m, void **out, int cap) { return valid(m) ? people(out, cap) : 0; };
     api.actor_frame = [](MmlMod *m, void *p) { return valid(m) ? frame(p) : nullptr; };
     api.frame_world = [](MmlMod *m, void *f, float *out) { return valid(m) ? matrix(f, out) : 0; };

@@ -22,6 +22,7 @@ void resetFollowing();
 void finishFollowing(void (*log)(const char *));
 bool vehicleStep(void *vehicle, float seconds, int (*overrideStep)(void *, float));
 bool splice(void *site, unsigned bytes, void (*detour)(), void *&original, void *&resume);
+bool splice(MotionBlock block, void (*detour)(), void *&original, void *&resume);
 using Solver = bool (*)(void *, float, float, float, float, float, float);
 bool integrate(void *v, float dt, float drag, float front, float rear, float f, float r, Solver next);
 void finishTrials(void (*log)(const char *));

@@ -87,7 +87,7 @@ pub fn resolve(game: &str) -> Result<PathBuf, String> {
     let labs = labs();
     if let Some((_, dir)) = labs.iter().find(|(b, _)| b == game) { return Ok(dir.clone()); }
     let dir = PathBuf::from(game);
-    if dir.join("Game.exe").exists() { return Ok(dir); }
+    if dir.join("Game.exe").is_file() || dir.join("mml/engine.json").is_file() { return Ok(dir); }
     let known: Vec<String> = labs.iter().map(|(b, d)| format!("\"{b}\" ({})", d.display())).collect();
     Err(format!("game \"{game}\": not a lab ({}) nor a folder with Game.exe", if known.is_empty() { "none in mml.config.json".into() } else { known.join(", ") }))
 }
@@ -125,7 +125,7 @@ pub fn alive(pid: u32) -> bool {
 /// activating it afterwards: start.json's "background").
 pub fn launch(background: bool, port: Option<&crate::engine::Launch>) -> Result<(u32, Option<crate::engine::WindowStart>), String> {
     let dir = game_dir()?;
-    let exe = dir.join("Game.exe");
+    let exe = dir.join(port.map_or("Game.exe", |p| p.executable.as_str()));
     if !exe.exists() { return Err(format!("no {}", exe.display())); }
     let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
     let app = wide(exe.as_os_str());
@@ -182,22 +182,77 @@ unsafe extern "system" fn close_windows(hwnd: HWND, lparam: LPARAM) -> i32 {
     1
 }
 
-pub async fn close(pid: u32, force: bool) -> Result<String, String> {
-    if !force {
-        unsafe { EnumWindows(Some(close_windows), pid as LPARAM); }
-        for _ in 0..40 {
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            if !alive(pid) { return Ok(format!("pid {pid} closed")); }
+// Hold one process handle across WM_CLOSE, the grace period and forced exit.
+// TerminateProcess only requests termination. Wait for the process to release
+// its files before allowing the caller to restore the previous runtime.
+fn close_process(pid: u32, force: bool, wait_s: u32) -> Result<String, String> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    if !(1..=120).contains(&wait_s) { return Err("game_close wait_s must be 1..120".into()); }
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid);
+        if handle.is_null() { return Err(format!("cannot open pid {pid} to close it (error {})", GetLastError())); }
+        let process = OwnedHandle::from_raw_handle(handle);
+        let h = process.as_raw_handle();
+        let wait = |ms| match WaitForSingleObject(h, ms) {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_TIMEOUT => Ok(false),
+            _ => Err(format!("cannot wait for pid {pid} (error {})", GetLastError())),
+        };
+        if !force {
+            EnumWindows(Some(close_windows), pid as LPARAM);
+            if wait(wait_s * 1000)? {
+                let mut code = 0;
+                if GetExitCodeProcess(h, &mut code) == 0 { return Err(format!("cannot read exit code for pid {pid}")); }
+                return Ok(if code == 0 { format!("pid {pid} closed") } else { format!("pid {pid} exited with code {code:#x}") });
+            }
+        }
+        let terminated = TerminateProcess(h, 1) != 0;
+        if !terminated && !wait(0)? { return Err(format!("TerminateProcess failed for pid {pid}")); }
+        if !wait(10000)? { return Err(format!("pid {pid} has not finished terminating")); }
+    }
+    Ok(if force { format!("pid {pid} ended") } else { format!("pid {pid} ended (it did not close in {wait_s} s)") })
+}
+
+pub async fn close(pid: u32, force: bool, wait_s: u32) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || close_process(pid, force, wait_s)).await.map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    #[test]
+    fn waits_for_real_exit() {
+        // Only the child of this test blocks on its private pipe.
+        const CHILD: &str = "MML_TEST_CLOSE_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            std::io::stdin().read_line(&mut String::new()).unwrap();
+            return;
+        }
+        let child = || Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "game::close_tests::waits_for_real_exit"])
+            .env(CHILD, "1").stdin(Stdio::piped()).stdout(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW).spawn().unwrap();
+        let mut normal = child();
+        let pid = normal.id();
+        assert!(close_process(pid, false, 0).is_err());
+        assert!(close_process(pid, false, 121).is_err());
+        drop(normal.stdin.take());
+        assert_eq!(close_process(pid, false, 10).unwrap(), format!("pid {pid} closed"));
+        assert!(normal.try_wait().unwrap().unwrap().success());
+        for force in [true, false] {
+            let mut stalled = child();
+            let pid = stalled.id();
+            let result = close_process(pid, force, 1).unwrap();
+            assert!(result.starts_with(&format!("pid {pid} ended")));
+            assert_eq!(stalled.try_wait().unwrap().unwrap().code(), Some(1));
         }
     }
-    unsafe {
-        let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
-        if h.is_null() { return Err(format!("cannot open pid {pid} to end it")); }
-        let ok = TerminateProcess(h, 1) != 0;
-        CloseHandle(h);
-        if !ok { return Err(format!("TerminateProcess failed for pid {pid}")); }
-    }
-    Ok(format!("pid {pid} ended{}", if force { "" } else { " (it did not close in 10 s)" }))
 }
 
 /// The game's build as the loader last told it ("game: Mafia 1.0" in its log; "1.2" when not told): the knowledge

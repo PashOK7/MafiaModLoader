@@ -97,6 +97,25 @@ struct ModelTemplate {
     }
 };
 
+// LS3DF may create multiple packed maps on a new installation. A change
+// always invalidates the entire pool. Remember only queue progress across
+// new snapshots, so another missing map need not replay the same prefix.
+// No entry is skipped, including when a new catalogue changes the order.
+struct PreparationCursor {
+    unsigned models = 0, images = 0, stalled = 0;
+
+    bool retry(unsigned position, unsigned image) {
+        if (position <= models && image <= images) return ++stalled <= 2;
+        models = (std::max)(models, position);
+        images = (std::max)(images, image);
+        return true;
+    }
+    void order(std::vector<unsigned> &stack) const {
+        if (models && models < stack.size())
+            std::rotate(stack.begin(), stack.end() - models, stack.end());
+    }
+};
+
 class Props {
     using Clock = std::chrono::steady_clock;
     using Create = void *(*)(void *, int);
@@ -117,6 +136,7 @@ class Props {
         std::vector<unsigned> pending;
         std::unordered_map<std::string, unsigned> index;
         unsigned active = 0, rejected = 0, batches = 0;
+        unsigned frontier = 0;
         size_t extra = capacity;
         Clock::duration work{}, longest{};
         std::string cwd, root;
@@ -274,7 +294,7 @@ class Props {
     std::unique_ptr<Pool> pool;
     bool stopped = false, building = false;
     bool issuedAny = false;
-    unsigned rescans = 0;
+    PreparationCursor cursor;
     void *issued = nullptr;
     Slot *issuing = nullptr;
     const char *path = nullptr;
@@ -312,11 +332,13 @@ class Props {
         do {
             if (p.ready()) break;
             p.reject = false;
-            if (p.pending.empty() || (!p.next && !p.requests.empty() && !p.requests.front().second)) {
+            if (p.pending.empty() || (p.next < p.requests.size() &&
+                    (p.next < cursor.images || (!p.next && !p.requests.front().second)))) {
                 acquired |= p.prepareImage(sites);
                 continue;
             }
             const auto idx = p.pending.back();
+            p.frontier = (std::max)(p.frontier, idx + 1);
             p.pending.pop_back();
             if (idx >= p.extra && (!room || !list || list->count >= 4096)) {
                 ++p.rejected;
@@ -340,15 +362,11 @@ class Props {
         } while (!p.ready() && !p.dirty && ++count < 64 && Clock::now() - start < budget);
         building = false;
         if (!p.stable()) {
-            // LS3DF may write a previously absent packed map on the
-            // first warm-up. Never reuse the old directory snapshot or
-            // the affected batch. Restart only before the first handout.
-            const bool retry = !p.dirty && menu && !issuedAny && rescans < 2;
+            // A fresh pass must advance the bounded queue frontier.
+            // Keep the original allowance for a pair of transient changes.
+            const bool retry = !p.dirty && menu && !issuedAny && cursor.retry(p.frontier, p.next);
             stop(&sink, p.dirty ? "image changed" : "loose directory");
-            if (retry) {
-                ++rescans;
-                stopped = false;
-            }
+            if (retry) stopped = false;
             return;
         }
         if (acquired && sink.textureSource(&p.archives) != p.device) return stop(&sink, "archive identity");
@@ -426,7 +444,7 @@ public:
         // Clear ownership before Release can call the texture hooks.
         auto release = std::move(pool);
     }
-    void reset() noexcept { stop(); stopped = issuedAny = false; rescans = 0; }
+    void reset() noexcept { stop(); stopped = issuedAny = false; cursor = {}; }
     void check(const Sites &sites, const Sink &sink) noexcept {
         if (!pool) return;
         try {
@@ -453,7 +471,11 @@ public:
                 if (!pool->init(sites, sink)) return stop(&sink, "unsupported source");
                 if (sink.loadTrace) sink.loadTrace("props preparing");
             }
-            if (pool->ready() && pool->stage < catalog->stage) pool->extend(*catalog, sites);
+            if (pool->ready() && pool->stage < catalog->stage) {
+                const bool fresh = !pool->stage;
+                pool->extend(*catalog, sites);
+                if (fresh) cursor.order(pool->pending);
+            }
             prepare(sites, sink, open, start, menu);
         } catch (...) { stop(&sink, "allocation failed"); }
     }

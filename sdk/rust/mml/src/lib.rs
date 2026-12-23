@@ -738,6 +738,11 @@ impl Host {
     pub fn game_dir(&self) -> String {
         unsafe { text(f!(self, game_dir)()) }
     }
+    /// Directory of the current game's profiles and saves, including the trailing backslash.
+    /// Older hosts and engines without save services return None.
+    pub fn save_dir(&self) -> Option<String> {
+        host_fn!(self, save_dir).map(|get| unsafe { text(get()) })
+    }
     pub fn id(&self) -> String {
         unsafe { text(f!(self, mod_id)(self.module)) }
     }
@@ -1252,7 +1257,7 @@ pub mod people;
 pub mod world;
 
 pub use control::{CarDriveState, CarDynamics, CarInteraction, RailwayMotionState, RoadSeat, TransportOccupant, TransportShot,
-    VehicleBody, VehicleStep, WheelContact, VehicleTelemetry, WheelTelemetry, FfbState, FfbDevice};
+    GearboxControl, GearboxSelector, GearboxState, VehicleBody, VehicleStep, WheelContact, VehicleTelemetry, WheelTelemetry, FfbState, FfbDevice};
 pub use data::{Model, ModelMesh, Progress, Stats};
 pub use gfx::{AtmosphereSettings, AtmosphereState, GeomCapture, GfxFrame, MeshPiece, ShaderRule, ViewCamera};
 pub use media::{Marker, MenuControl, SoundState};

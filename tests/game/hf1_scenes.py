@@ -135,6 +135,7 @@ def pick(g, root, profile, slot, mode, seconds, command, before_select=None, *, 
 
 
 READY = re.compile(r"Hf1 RAM: ready (\d+)/(\d+) entries, (\d+) bytes, ([\d.]+) ms")
+PRELOAD_STOP = re.compile(r"Hf1 RAM: (?:stopped at |preload unavailable)[^\r\n]*")
 STREAM = re.compile(r"Hf1 startup stream: (\d+)/(\d+) reads, (\d+) bytes, (\d+) checked, "
                     r"(\d+) mismatches, (\d+) failed")
 PREPARED = re.compile(r"Hf1 load: props ready (\d+)/(\d+) rejected (\d+) in (\d+) batches "
@@ -143,7 +144,14 @@ PREPARED = re.compile(r"Hf1 load: props ready (\d+)/(\d+) rejected (\d+) in (\d+
 
 def preload_ready(root):
     log = root / "mml/logs/mml.log"
-    match = ep.wait_until(lambda: READY.search(log.read_text(encoding="utf-8", errors="replace")), bool, 90)
+    def status():
+        text = log.read_text(encoding="utf-8", errors="replace")
+        stopped = PRELOAD_STOP.search(text)
+        if stopped:
+            raise RuntimeError("full preload required by this test, " + stopped[0])
+        return READY.search(text)
+
+    match = ep.wait_until(status, bool, 90)
     count, total, size, ms = match.groups()
     ep.require(0 < int(count) <= int(total) and 0 < int(size) <= 6 << 30, match.groups())
     result = dict(ready=int(count), names=int(total), size=int(size), ms=float(ms))

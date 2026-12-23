@@ -42,6 +42,40 @@ class SourceTests(unittest.TestCase):
                     hf1.verify(self.root)
             self.assertEqual({f.name: f.read_bytes() for f in self.root.iterdir()}, files)
 
+    def test_require_the_same_process_and_a_clean_exit(self):
+        from unittest.mock import Mock, call
+        with patch.object(sys, "path", [str(ROOT / "tests/game"), *sys.path]):
+            import engine_ports as ep
+        g = Mock(target="mafia-re-x64-isolated")
+        lab = dict(game=g.target, dir=str(self.root), running=True, pid=123)
+        for wrong in (dict(pid=124), dict(running=False), dict(dir=str(self.root.parent))):
+            g.tool.reset_mock()
+            g.tool.side_effect = [dict(labs=[lab | wrong])]
+            with self.assertRaisesRegex(RuntimeError, "test process"):
+                ep.close_checked(g, self.root, 123)
+            g.tool.assert_called_once_with("game_status")
+        for reply in ("pid 123 ended", "pid 123 exited with code 0x1", "pid 124 closed"):
+            g.tool.side_effect = [dict(labs=[lab]), reply]
+            with self.assertRaisesRegex(RuntimeError, "unclean"):
+                ep.close_checked(g, self.root, 123)
+        g.tool.reset_mock()
+        g.tool.side_effect = [dict(labs=[lab]), "pid 123 closed"]
+        ep.close_checked(g, self.root, 123)
+        self.assertEqual(g.tool.call_args_list, [call("game_status"), call("game_close", wait_s=45)])
+
+    def test_terminal_preload_result_is_reported_immediately(self):
+        with patch.object(sys, "path", [str(ROOT / "tests/game"), *sys.path]):
+            import hf1_scenes as scenes
+        for reason in ("stopped at memory limit", "stopped at library limit", "preload unavailable"):
+            with patch.object(Path, "read_text", return_value="Hf1 RAM: " + reason) as read, \
+                    patch.object(scenes.ep.time, "sleep", side_effect=AssertionError("waited after failure")):
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    scenes.preload_ready(self.root)
+                read.assert_called_once()
+        ok = "Hf1 RAM: released temporary archive views\nHf1 RAM: ready 5/7 entries, 1200 bytes, 2.0 ms"
+        with patch.object(Path, "read_text", return_value=ok):
+            self.assertEqual(scenes.preload_ready(self.root), dict(ready=5, names=7, size=1200, ms=2.0))
+
     def test_bad_arguments(self):
         for args in (["verify", "--patch", "a"], ["verify", "--game", "b", "--retail", "c"],
                      ["verify", "--patch", "a", "--game", "b"], ["build", "-j", "0"]):

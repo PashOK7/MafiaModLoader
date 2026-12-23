@@ -99,14 +99,11 @@ int Hf1Follow(const Bytes *camera, unsigned site, float *work, float seconds) {
 
 bool installFollowing(const FollowingSites &s) {
     sites = s;
-#define HOOK(site, size, name) splice(s.site, size, Hf1Gate##name, Hf1Old##name, Hf1Next##name)
-    return HOOK(foot, 0x2028dc-0x202793, FootView) &&
-           HOOK(behind, 0x1fee3c-0x1fed20, BehindView) &&
-           HOOK(around, 0x1ff56f-0x1ff4df, AroundView) &&
-           HOOK(velocity, 0x1ffe15-0x1ffcfc, VelocityView) &&
-           HOOK(cabin, 0x20054d-0x2004e9, CabinView) &&
-           HOOK(pitch, 0x1feb77-0x1feb46, BehindPitch) &&
-           HOOK(velocityPitch, 0x1ff9ca-0x1ff9a0, VelocityPitch);
+#define HOOK(site, name) splice(s.site, Hf1Gate##name, Hf1Old##name, Hf1Next##name)
+    return HOOK(foot, FootView) && HOOK(behind, BehindView) &&
+           HOOK(around, AroundView) && HOOK(velocity, VelocityView) &&
+           HOOK(cabin, CabinView) && HOOK(pitch, BehindPitch) &&
+           HOOK(velocityPitch, VelocityPitch);
 #undef HOOK
 }
 

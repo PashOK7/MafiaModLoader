@@ -158,6 +158,9 @@ struct CloseArgs {
     /// Kill at once instead of asking the window to close first.
     #[serde(default)]
     force: Option<bool>,
+    /// Seconds to allow a graceful exit before forcing it (1..120, default 10).
+    #[serde(default)]
+    wait_s: Option<u32>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1051,12 +1054,12 @@ impl Server {
         Err(format!("Game.exe (pid {pid}) runs but the start did not finish in {wait} s (call start.state, menu.state)"))
     }
 
-    /// Close the game: its window asked to close, killed (by its exact pid) if it does not within 10 s.
+    /// Close the game by its bridge PID. Wait for process exit, including after a forced stop.
     #[tool(annotations(destructive_hint = true))]
     async fn game_close(&self, Parameters(a): Parameters<CloseArgs>) -> Out {
         let pid = game::bridge_pid().ok_or("no mml\\bridge.json: the game has not run with the loader")?;
         if !game::alive(pid) { return Ok(format!("pid {pid} is not running")); }
-        let r = game::close(pid, a.force.unwrap_or(false)).await;
+        let r = game::close(pid, a.force.unwrap_or(false), a.wait_s.unwrap_or(10)).await;
         self.bridge.reset().await;
         r
     }
@@ -1355,7 +1358,7 @@ impl Server {
                                    if now.is_some() { "it is in another mission" } else { "it is not running" }));
             };
             if self.bridge.call("ping", json!({}), 1500).await.is_ok() {
-                self.game_close(Parameters(CloseArgs { force: None })).await?;
+                self.game_close(Parameters(CloseArgs { force: None, wait_s: None })).await?;
             }
             let la: LaunchArgs = serde_json::from_value(json!({"profile": profile, "go": "freeride", "kind": kind,
                                                                 "police": 0, "traffic": 0, "pedestrians": 0}))

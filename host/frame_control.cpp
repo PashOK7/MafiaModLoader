@@ -1,4 +1,5 @@
 #include "host.h"
+#include "discovery/live.h"
 #ifndef MML_ENGINE_PORT
 #include "mml/game/game.h"
 #endif
@@ -183,12 +184,10 @@ int FrameQuatFromMatrix(const float matrix[16], float quat[4]) {
     if (!matrix || !quat || !game::g_ls3d) return 0;
     using Make = void(__stdcall *)(float *, const float *);
     static const auto make = reinterpret_cast<Make>(
-        GetProcAddress(GetModuleHandleW(L"LS3DF.dll"), "?Make@S_quat@@QAGXABUS_matrix@@@Z"));
+        GetProcAddress(discovery::scene(), "?Make@S_quat@@QAGXABUS_matrix@@@Z"));
     if (!make) return 0;
-    __try {
-        make(quat, matrix);
-        return 1;
-    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    auto convert = [&] { make(quat, matrix); };
+    return Guarded(convert) ? 1 : 0;
 }
 
 int FramePoseBatch(void *root, const MmlFramePoseWrite *writes, int count) {

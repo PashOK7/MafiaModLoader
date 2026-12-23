@@ -41,6 +41,7 @@
 // under it, how often the game opened it), files.which {name}, files.read {name, game, offset, size} (any file as
 // the game reads it, or the game's own: an archive's entry by its name).
 #include "host.h"
+#include "discovery/live.h"
 #if defined(MML_ENGINE_PORT) && defined(_WIN64)
 #include "engine_file_probe.h"
 #endif
@@ -432,7 +433,7 @@ void EngineFilesStop() {
 
 void FilesInit() {
     g_gameDirLower = Lower(AcpPath(GameDir()));   // (the game's own names are in the system's code page)
-    HMODULE rw = GetModuleHandleA("rw_data.dll");
+    HMODULE rw = discovery::archive();
     if (!rw) { HWARN("files: rw_data.dll is not loaded: the mods' files are not given to the game"); return; }
 #if defined(MML_ENGINE_PORT) && defined(_WIN64)
     constexpr auto openName = "dtaOpen", readName = "dtaRead", seekName = "dtaSeek", closeName = "dtaClose";
@@ -446,19 +447,19 @@ void FilesInit() {
     if (!open || !gDtaRead || !gDtaSeek || !gDtaClose) { HWARN("files: rw_data.dll's dtaOpen, dtaRead, dtaSeek, dtaClose are not found"); return; }
 #ifdef MML_ENGINE_PORT
     if (g_linked) return;
-    auto game = GetModuleHandleW(nullptr), ls = GetModuleHandleW(L"LS3DF.dll");
+    auto game = GetModuleHandleW(nullptr), ls = discovery::scene();
     if (!ls) { HWARN("files: missing LS3DF reader"); return; }
     oDtaOpen = open;
     oCreateFileA = reinterpret_cast<CreateFileAFn>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "CreateFileA"));
     g_fileLinks[0] = {FindImportSlot(rw, "kernel32.dll", "CreateFileA"),
                       reinterpret_cast<void *>(oCreateFileA), reinterpret_cast<void *>(hkCreateFileA)};
-    g_fileLinks[1] = {FindImportSlot(game, "rw_data.dll", openName),
+    g_fileLinks[1] = {FindImportSlot(game, discovery::live.archive.c_str(), openName),
                       reinterpret_cast<void *>(open), reinterpret_cast<void *>(hkDtaOpen)};
-    g_fileLinks[2] = {FindImportSlot(ls, "rw_data.dll", openName),
+    g_fileLinks[2] = {FindImportSlot(ls, discovery::live.archive.c_str(), openName),
                       reinterpret_cast<void *>(open), reinterpret_cast<void *>(hkDtaOpen)};
 #ifdef _WIN64
     const auto split = g_gameDirLower.find_last_of('\\', g_gameDirLower.size() - 2);
-    if (split != std::string::npos && g_gameDirLower.substr(split + 1) == "mafia-re-x64\\")
+    if (split != std::string::npos && (discovery::live.resolved || g_gameDirLower.substr(split + 1) == "mafia-re-x64\\"))
         g_assetDirLower = g_gameDirLower.substr(0, split + 1);
 #endif
     for (const auto &link : g_fileLinks) {

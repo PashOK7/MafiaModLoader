@@ -2,6 +2,7 @@
 // Mods retain first refusal in the host's dtaOpen chain. The engine
 // still selects loose overrides, archive entries and texture formats.
 #include "host.h"
+#include "discovery/live.h"
 #include "engine_file_probe.h"
 #include "hf1.h"
 #include "hf1_maps.h"
@@ -148,9 +149,33 @@ struct Preload {
     unsigned files = 0;
     unsigned empty = 0, missing = 0, skipped = 0, incomplete = 0, duplicate = 0;
     static constexpr uint64_t gib = 1ull << 30;
-    static bool headroom(uint64_t n) {
-        MEMORYSTATUSEX m{sizeof m};
+    static bool headroom(uint64_t n, MEMORYSTATUSEX &m) {
+        m = {sizeof m};
         return GlobalMemoryStatusEx(&m) && m.ullAvailPhys > 4 * gib + n && m.ullAvailPageFile > 2 * gib + n;
+    }
+    static bool headroom(uint64_t n) {
+        MEMORYSTATUSEX m;
+        return headroom(n, m);
+    }
+    bool room(uint64_t n, bool initial = false) const {
+        MEMORYSTATUSEX m{};
+        if (!initial && bytes + n > 6 * gib) {
+            HLOG("Hf1 RAM: stopped at library limit, keeping the page reader (ready %llu, next %llu bytes)", bytes, n);
+            return false;
+        }
+        if (headroom(n, m)) return true;
+        // Only the startup worker reaches this branch, under gate, after
+        // dtaOpen returned. No game or mod borrows a mapping pointer.
+        if (!initial && startupMapping && startupMapping->retireViews()) {
+            const auto before = m.ullAvailPhys;
+            const bool ok = headroom(n, m);
+            HLOG("Hf1 RAM: released temporary archive views, physical available %llu to %llu bytes", before, m.ullAvailPhys);
+            if (ok) return true;
+        }
+        HLOG("Hf1 RAM: stopped at memory limit, keeping the page reader "
+             "(ready %llu, request %llu, physical available %llu, commit available %llu bytes)",
+             bytes, n, m.ullAvailPhys, m.ullAvailPageFile);
+        return false;
     }
     bool prepare(const std::string &name) {
         File file{};
@@ -173,7 +198,7 @@ struct Preload {
                 return true;
             }
         }
-        if (bytes + file.length > 6 * gib || !headroom(file.length)) return false;
+        if (!room(file.length)) return false;
         auto out = std::make_unique_for_overwrite<unsigned char[]>(file.length);
         for (uint32_t i = 0; i < file.length;) {
             if (i) yieldToGame(access);
@@ -274,7 +299,6 @@ struct Preload {
             auto prepare = [&](const auto &list) {
                 for (auto *name : list) {
                     if (p.prepare(*name)) continue;
-                    if (!p.cancel.load()) HLOG("Hf1 RAM: stopped at memory limit, keeping the page reader");
                     std::lock_guard lock(p.gate);
                     p.listed = false;
                     p.samples.reset();
@@ -363,7 +387,10 @@ struct Preload {
             if (p.cancel.load()) return 0;
             HLOG("Hf1 RAM: %u empty, %u missing, %u unsupported, %u incomplete, %u duplicate or unstamped",
                  p.empty, p.missing, p.skipped, p.incomplete, p.duplicate);
-            if (!p.files) return 0;
+            if (!p.files) {
+                HWARN("Hf1 RAM: preload unavailable, no readable archive entries");
+                return 0;
+            }
             {
                 std::lock_guard access(p.gate);
                 if (soundDriver) HLOG("Hf1 samples: ready %zu/%u mono, %llu bytes, %u failed, %zu hints",
@@ -407,13 +434,23 @@ struct Preload {
         samples.wider(moreSamples);
         wchar_t dir[32768];
         const DWORD n = GetEnvironmentVariableW(L"MAFIA_RE_ROOT", dir, static_cast<DWORD>(std::size(dir)));
-        if (!n || n >= std::size(dir) || !headroom(4 * gib)) return;
+        if (!n || n >= std::size(dir)) {
+            HWARN("Hf1 RAM: preload unavailable, missing asset root");
+            return;
+        }
+        if (!room(4 * gib, true)) return;
         root = host::Utf8Of(dir) + "\\";
         open = reinterpret_cast<Open>(GetProcAddress(rw, "dtaOpen"));
         close = reinterpret_cast<Close>(GetProcAddress(rw, "dtaClose"));
-        if (open && close) {
-            library = std::make_shared<pack::Library>();
-            worker = CreateThread(nullptr, 0, run, this, 0, nullptr);
+        if (!open || !close) {
+            HWARN("Hf1 RAM: preload unavailable, missing archive exports");
+            return;
+        }
+        library = std::make_shared<pack::Library>();
+        worker = CreateThread(nullptr, 0, run, this, 0, nullptr);
+        if (!worker) {
+            HWARN("Hf1 RAM: preload unavailable, cannot start worker (%lu)", GetLastError());
+            library.reset();
         }
     }
     void stop() noexcept {
@@ -812,7 +849,7 @@ StartupReader::StartupReader() {
     char tier[32]{};
     if (!api.openEntry || scope || GetEnvironmentVariableA("MML_HF1_LOAD", tier, sizeof tier) >= sizeof tier ||
         !strcmp(tier, "pack") || !strcmp(tier, "native-stream")) return;
-    const auto rw = GetModuleHandleW(L"rw_data.dll");
+    const auto rw = discovery::archive();
     if (!rw) return;
     std::unique_lock access(preload.gate);
     preload.yieldToGame(access);
@@ -921,11 +958,11 @@ void sceneReader(uint32_t handle, bool model) noexcept {
     // always forwards to the originals, including on all other threads.
     if (!c->sceneTried) {
         c->sceneTried = true;
-        const auto game = GetModuleHandleW(nullptr), ls = GetModuleHandleW(L"LS3DF.dll");
-        c->linked = ls && c->gameSeek.attach(game, "dtaSeek", onSceneSeek, "rw_data.dll") &&
-            c->gameDone.attach(game, "dtaClose", onSceneClose, "rw_data.dll") &&
-            c->lsSeek.attach(ls, "dtaSeek", onSceneSeek, "rw_data.dll") &&
-            c->lsDone.attach(ls, "dtaClose", onSceneClose, "rw_data.dll");
+        const auto game = GetModuleHandleW(nullptr), ls = discovery::scene();
+        c->linked = ls && c->gameSeek.attach(game, "dtaSeek", onSceneSeek, discovery::live.archive.c_str()) &&
+            c->gameDone.attach(game, "dtaClose", onSceneClose, discovery::live.archive.c_str()) &&
+            c->lsSeek.attach(ls, "dtaSeek", onSceneSeek, discovery::live.archive.c_str()) &&
+            c->lsDone.attach(ls, "dtaClose", onSceneClose, discovery::live.archive.c_str());
     }
     if (!c->linked) return;
     if (model) c->model.bindModel(handle, data, f.length);
@@ -1143,7 +1180,7 @@ static void readerScope(bool begin, load_lookup::Mode mode, bool idle = false) n
             }
             c->catalog = preload.idleMaps.get();
         } else c->localMaps.prepare();
-        auto ls = GetModuleHandleW(L"LS3DF.dll"), rw = GetModuleHandleW(L"rw_data.dll");
+        auto ls = discovery::scene(), rw = discovery::archive();
         if (!ls || !rw || !c->lsFind.attach(ls, "FindFirstFileA", onFind) ||
             !c->lsAttributes.attach(ls, "GetFileAttributesA", onAttributes) ||
             !c->rwAttributes.attach(rw, "GetFileAttributesA", onAttributes)) {
@@ -1167,8 +1204,8 @@ static void readerScope(bool begin, load_lookup::Mode mode, bool idle = false) n
                        !c->rwSeek.attach(rw, "SetFilePointer", onFileSeek)))
             HWARN("Hf1 file mappings unavailable, using native reads");
         if ((c->trace || c->cacheReads) && api.read &&
-            (!c->lsRead.attach(ls, "dtaRead", onRead, "rw_data.dll") ||
-             !c->gameRead.attach(GetModuleHandleW(nullptr), "dtaRead", onRead, "rw_data.dll"))) {
+            (!c->lsRead.attach(ls, "dtaRead", onRead, discovery::live.archive.c_str()) ||
+             !c->gameRead.attach(GetModuleHandleW(nullptr), "dtaRead", onRead, discovery::live.archive.c_str()))) {
             c->cacheReads = false;
             HWARN("Hf1 archive cache unavailable");
         }

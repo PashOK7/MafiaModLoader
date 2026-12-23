@@ -4,13 +4,13 @@ For a fresh checkout, follow the [Hf1 source guide](HF1_QUICKSTART.md).
 It covers exact file identification, build dependencies, staging, playing
 and writing a native mod. This page records the underlying evidence.
 
-Two isolated Windows labs have live coverage and stand-in tests.
 Both native ports are experimental. The retail hosts for 1.2 and 1.0
-remain supported. The original installer was never run.
+remain supported. The original installer was never run. See
+[engine discovery](DISCOVERY.md) for additional x64 installations.
 
 For the current Hf1 runtime, see [native SDK and Win32 mod coverage](COMPAT32.md#coverage).
-Hf1 supplies all 329 functions and 43 events. The Win32 compatibility worker
-supplies 305 functions. Counts below describe the builds at the time of each
+Hf1 supplies all 333 functions and 43 events. The Win32 compatibility worker
+supplies 309 functions. Counts below describe the builds at the time of each
 experiment. The reconstructed source comparison has its own scope.
 
 ## Source coverage for the current SDK
@@ -130,14 +130,23 @@ names and nine save paths. All three variants use `save64re` in place
 of `savegame`. The two modified file layers reference `MAFIA_RE_MODS`
 and `LOOSE`. The included log records 295 loose file entries.
 
-The current launcher and staging tool require full image matches.
-The runtime also looks up `LS3DF.dll` and verifies module identity.
-The standard variant fails the existing archive reader import check.
-Both modified games already fail the mission Open check. File renaming
-alone cannot supply compatibility. The standard variant is a candidate
-for an additional verified package profile with module and save path
-mapping. Both modified variants need separate game and engine validation.
-No supplied program was run.
+The original checks required a full Hf1 image match. The standard
+variant failed the old archive reader check and both modified games
+failed the original mission Open check. The December 22 review used
+only local files.
+
+On December 23 [the runtime resolver](DISCOVERY.md) identified 842
+locations on all three games. Standard kept the same reference addresses.
+Mods and Deluxe7 moved 648 each. Deluxe7 also changed the stack slot used
+for a traffic filename. The two changed renderers already provide native
+Vorbis playback. The adapter verifies the worker's close and join paths
+and leaves that decoder active.
+
+A separate registered lab used only the verified EXEs and their engine
+libraries from the ZIP with a private copy of game resources and saves.
+All three reached the main menu, loaded save 490 and passed the native and
+Win32 mod, save-dialog, free-ride collision and audio checks. The supplied
+third-party launchers and their mod collections were outside these runs.
 
 ### Automatic recognition experiment
 
@@ -176,7 +185,7 @@ the method identifies candidates for all five. The short UnInit
 prefix alone matched 147 range starts in each game. A candidate still
 needs validation of reference targets, calling conventions, object
 layouts, lifetimes and behavior. These counts do not measure SDK
-coverage. Neither runtime detection nor profile acceptance changed.
+coverage. This was an offline study. The runtime work followed on December 23.
 
 ## Native adapters and verification
 

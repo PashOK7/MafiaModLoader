@@ -7,6 +7,36 @@ read in the disassembly at the address named; **game**: seen in the running game
 `fps_unlock.stepprobe` (below). The decompile of `Move` and `DoWheelsCollision` is unreliable (Hex-Rays' stack
 analysis failed in both: parameters are misnamed and uses of the step are missing): read the disassembly.
 
+## Local driver transmission (2026-12-23)
+
+The [gearbox service](../../docs/GEARBOX.md) encloses one native player
+input call. These are disassembly witnesses from the reference games.
+Use the resolved adapter or the source overlay for a running process.
+
+| Witness | Retail 1.2 VA | Retail 1.0 VA | Hf1 RVA |
+|---|---:|---:|---:|
+| `C_player::AI_drive` | `5917F0` | `4C91F0` | `1A0510` |
+| Native gear selection | `4CB070` | `5173A0` | `D4FC0` |
+| Native pedal response | `4CB460` | `517790` | `D4C10` |
+| Automatic byte in the vehicle | `+4CC` | `+548` | `+5B4` |
+| Clutch command float in the vehicle | `+5E0` | `+65C` | `+6C8` |
+
+Both retail driver routines take elapsed time and two input arrays,
+with a 12-byte stack pop. Hf1 uses the same driver entry as the first
+control measurement. The calls at RVAs `1A0962` and `1A0993` share a
+selection target. The clutch call at `1A0880` applies the game's response
+to the complement of pedal depression. The switch at `1A0B04` accesses
+automatic mode. The driver consumes shift edges 45 through 48 and mode
+edge 57. Suppress only the competing edges during its call.
+
+Read back the selected gear after a shift. A damaged transmission can
+report success without changing its target. The ratio transmitting torque
+can lag the selected gear. In the [live test](../../tests/game/gearbox.py)
+both readings moved directly from fourth to second with no third gear.
+A real neutral persisted under competing native inputs. The deterministic
+[driver fixture](../../ports/tests/gearbox.cpp) covers a broken gearbox
+and excessive RPM separately.
+
 ## The step, from the frame to the integrator
 
 - **code** `C_car::AI` 0x41F780 (thiscall(car, ms)) sets the controls (`SetPower`, `SetBrake`, `SetSteer`,

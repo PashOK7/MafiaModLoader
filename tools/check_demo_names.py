@@ -7,8 +7,9 @@ reproduced in any manner or medium, in whole or in part"), and its CodeView symb
 names stay on the machine that has the demo (knowledge/ls3df.dll/demo*.local.csv, made by tools/kb_demo.py); the
 repository names those functions by names of its own. This check reads the demo's names from those local files and
 looks for each one that no other source gives (MafiaReverse's functions.csv, the other projects' external.csv, the
-SDK's game_build.h vocabulary, the Windows SDK's headers the sources include) in every file git tracks: a match is a name of the demo's that leaked. Without the
-local files (a machine without the demo) there is nothing to check against: it says so and passes.
+SDK's vocabulary and Windows headers) in every file git tracks. In the two Mafia-RE integration tools, also
+check the exact upstream sources used by those tools. Missing evidence cannot exempt a match.
+When no local demo index exists, report that there are no names to check.
 """
 import csv
 import os
@@ -66,9 +67,9 @@ def public(name):
 
 
 def sdk_names():
-    """Every name the Windows SDK's headers that the repository's sources include declare (dxva2api.h's
-    IDirect3DDeviceManager9::ResetDevice, the demo's LS3D also has a ResetDevice): Windows' names are anyone's. Only
-    the headers included by name (every header of the SDK is 25 s to read), from the newest SDK on this machine."""
+    """Read the selected Windows Kit's explicitly included headers and the UCRT heap API.
+    Some CRT entry points are looked up dynamically by their exported name.
+    """
     kits = os.path.join(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)'), 'Windows Kits', '10', 'Include')
     versions = sorted(v for v in os.listdir(kits) if v.startswith('10.')) if os.path.isdir(kits) else []
     if not versions:
@@ -76,10 +77,9 @@ def sdk_names():
     included = subprocess.run(['git', 'grep', '-h', '-o', '-E', r'#include\s*<[^>]+>', '--', '*.c', '*.cpp', '*.h', '*.hpp',
                                '*.inc'], cwd=ROOT, capture_output=True, text=True).stdout
     headers = {m.group(1) for m in re.finditer(r'<([^>]+)>', included)}
+    headers.add('corecrt_malloc.h')
     names = set()
     for header in headers:
-        # The universal CRT ships alongside the platform headers in the
-        # selected Windows Kit. Read only headers included by the project.
         for sub in ('um', 'shared', 'ucrt'):
             path = os.path.join(kits, versions[-1], sub, header)
             if os.path.isfile(path):
@@ -97,6 +97,37 @@ def parts(name):
     if len(last) >= 9 and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', last) and not last.startswith(('m_', 'Get', 'Set')):
         out.add(last)
     return out
+
+
+# Limit upstream evidence to the code that actually consumes it. A match in a
+# separate mod, document or host still needs its own independent source.
+UPSTREAM = {
+    'tools/audit_hf1_timing.py': ('ls3df/I3D/visuals/I3d_mirror.cpp',),
+    'tools/build_mafia_re.py': ('ls3df/I3D/render/render_state.h', 'ls3df/I3D/visuals/I3d_shadow.cpp',
+                                'ls3df/I3D/visuals/I3d_singlemesh.cpp'),
+}
+
+
+def upstream_names(source, revision):
+    """Read exact pinned Git objects without trusting working copies or using the network."""
+    proven = {}
+    if not (source / '.git').exists() or not re.fullmatch('[a-f0-9]{40}', revision):
+        return proven
+    for target, paths in UPSTREAM.items():
+        names = set()
+        for path in paths:
+            record = subprocess.run(['git', '--no-replace-objects', '-C', str(source), 'cat-file', 'blob',
+                                     revision + ':' + path], capture_output=True,
+                                    env=dict(os.environ, GIT_NO_LAZY_FETCH='1'))
+            if record.returncode:
+                continue
+            text = record.stdout.decode('utf-8', errors='replace')
+            code = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', ' ', text, flags=re.S)
+            for name in re.findall(r'[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*', code, re.ASCII):
+                names.add(name)
+                names.update(name.split('::'))
+        proven[target] = names
+    return proven
 
 
 def main():
@@ -133,12 +164,15 @@ def main():
     rest = own - plain
     pattern = rest and re.compile(r'(?<![A-Za-z0-9_])(' + '|'.join(re.escape(p) for p in sorted(rest, key=len, reverse=True))
                                   + r')(?![A-Za-z0-9_])')
+    from build_mafia_re import SOURCE, REVISION
+    evidence = upstream_names(SOURCE, REVISION)
     hits = {}
     for rel in files:
         if not rel or not rel.lower().endswith(TEXT) or '.local.' in rel:
             continue
         try:
-            text = open(os.path.join(ROOT, rel), encoding='utf-8', errors='replace').read()
+            with open(os.path.join(ROOT, rel), encoding='utf-8', errors='replace') as source:
+                text = source.read()
         except OSError:
             continue
         for i, line in enumerate(text.split('\n'), 1):
@@ -150,7 +184,8 @@ def main():
             if pattern:
                 found += [m.group(1) for m in pattern.finditer(line)]
             for n in found:
-                hits.setdefault(n, []).append('%s:%d' % (rel, i))
+                if n not in evidence.get(rel, ()):
+                    hits.setdefault(n, []).append('%s:%d' % (rel, i))
     if '--list' in sys.argv:
         for n in sorted(hits, key=lambda k: -len(hits[k])):
             print('%-50s %3d  %s' % (n, len(hits[n]), ', '.join(hits[n][:4])))

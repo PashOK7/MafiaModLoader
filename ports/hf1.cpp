@@ -1,5 +1,6 @@
-// Optional mission lifecycle for the reviewed Windows x64 release.
+// Mission lifecycle for the validated Hf1 ABI family.
 #include "host.h"
+#include "discovery/live.h"
 #include "hf1.h"
 #include "optics.h"
 #include "force_feedback.h"
@@ -12,7 +13,7 @@
 #include "hf1_pack.h"
 #include "load_report.h"
 #include "hf1_audio.h"
-#include "hf1_profile.h"
+#include "hf1_resolve.h"
 #include "mml/engine.h"
 #include "mml/engine_surface.h"
 #include "mml/engine_world.h"
@@ -112,11 +113,14 @@ HMODULE decoderModule(const Json &images) {
 }
 
 bool bindAudio(HMODULE ls, const Json &ogg, const Json &images, OggSites sites) {
-    auto stub = GetModuleHandleW(L"vorbisfile.dll");
-    if (!stub || !matches(stub, images.at("vorbisfile.dll")) || !sites.worker || !sites.close ||
+    auto *plan = bindings();
+    if (!plan || plan->nativeMusic) return false;
+    auto name = plan->identity.at("modules").at("audio").get<std::string>();
+    auto stub = GetModuleHandleA(name.c_str());
+    if (!stub || !matches(stub, plan->identity.at("images").at(name)) || !sites.worker || !sites.close ||
         !sites.destroy || !sites.fill) return false;
     auto *empty = GetProcAddress(stub, "ov_open_callbacks");
-    if (reinterpret_cast<uintptr_t>(empty) != reinterpret_cast<uintptr_t>(stub) + 0x1000) return false;
+    if (!empty) return false;
     auto *base = reinterpret_cast<unsigned char *>(ls);
     for (size_t i = 0; i != sites.imports.size(); ++i) {
         auto *jump = base + number(ogg.at("imports")) + i * 6;
@@ -243,6 +247,10 @@ struct ResourceLayout {
     void (*pauseCity)(void *, bool);
 } res{};
 MmlEngineCars cars{};
+bool (*nativeSetGear)(void *, int);
+bool (*nativeSetClutch)(void *, float);
+int setGear(void *vehicle, int gear) { return nativeSetGear(vehicle, gear); }
+int setClutch(void *vehicle, float coupling) { return nativeSetClutch(vehicle, coupling); }
 MmlEngineControl control{};
 void (*lockControls)(void *, bool);
 void (*breath)(void *);
@@ -1127,8 +1135,7 @@ void pause() {
 } // namespace
 
 bool fileLayerMatches() {
-    auto rw = GetModuleHandleW(L"rw_data.dll");
-    return rw && matches(rw, Json::parse(profileJson).at("images").at("rw_data.dll"));
+    return bindings() && discovery::archive();
 }
 
 namespace {
@@ -1157,11 +1164,12 @@ unsigned reportMHz() {
 }
 
 void startClock() {
-    auto ls = GetModuleHandleW(L"LS3DF.dll");
-    if (!ls || startupClock.installed || GetEnvironmentVariableW(L"MML_HF1_NATIVE_CLOCK", nullptr, 0)) return;
-    const auto profile = Json::parse(profileJson);
-    const auto &images = profile.at("images");
-    if (!matches(nullptr, images.at("Game.exe")) || !matches(ls, images.at("LS3DF.dll"))) return;
+    if (startupClock.installed || GetEnvironmentVariableW(L"MML_HF1_NATIVE_CLOCK", nullptr, 0)) return;
+    auto *plan = bindings();
+    if (!plan) return;
+    auto ls = discovery::scene();
+    if (!ls) return;
+    const auto &profile = plan->profile;
     auto checked = [&](const char *name) -> unsigned char * {
         const auto &site = profile.at("cpuReport").at(name);
         auto *p = reinterpret_cast<unsigned char *>(ls) + number(site.at(0));
@@ -1194,14 +1202,16 @@ bool connect() {
         MH_Uninitialize();
         startupClock = {};
     }
-    auto ls = GetModuleHandleW(L"LS3DF.dll");
-    if (!ls) return false;
-    const auto profile = Json::parse(profileJson);
-    const auto &images = profile.at("images");
-    if (!matches(nullptr, images.at("Game.exe")) || !matches(ls, images.at("LS3DF.dll"))) {
-        HLOG("Unknown engine image. Mission adapter disabled.");
+    auto *plan = bindings();
+    if (!plan) {
+        HWARN("Engine discovery failed: %.2048s", rejection().c_str());
         return false;
     }
+    HLOG("Engine discovery %s %s", plan->identity.at("modules").dump().c_str(), plan->report.dump().c_str());
+    auto ls = discovery::scene();
+    if (!ls) return false;
+    const auto &profile = plan->profile;
+    const auto &images = profile.at("images");
     const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
     const auto &mission = profile.at("mission");
     auto address = [&](const Json &entry, HMODULE module = nullptr) -> void * {
@@ -1234,7 +1244,7 @@ bool connect() {
     if (!read || !actor || !corner || !fileLayerMatches() ||
         !host::MemRead(reinterpret_cast<uintptr_t>(read + 2), &displacement, sizeof displacement) ||
         !host::MemRead(reinterpret_cast<uintptr_t>(read + 6 + displacement), &target, sizeof target) ||
-        !target || target != GetProcAddress(GetModuleHandleW(L"rw_data.dll"), "dtaRead")) {
+        !target || target != GetProcAddress(discovery::archive(), "dtaRead")) {
         HLOG("Unexpected Hf1 segment reader. Mission adapter disabled.");
         return false;
     }
@@ -1284,7 +1294,7 @@ bool connect() {
                   reinterpret_cast<decltype(Layout::makeQuat)>(GetProcAddress(ls, "?Make@S_quat@@QEAAXAEBUS_matrix@@@Z"))};
     const auto &names = profile.at("loadLookup");
     const auto &archive = names.at("archives");
-    const auto module = GetModuleHandleW(L"rw_data.dll");
+    const auto module = discovery::archive();
     const auto rw = reinterpret_cast<uintptr_t>(module);
     auto *readEntry = address(archive.at("read"), module);
     auto *seekEntry = address(archive.at("seek"), module);
@@ -1324,6 +1334,7 @@ bool connect() {
             auto &a = sites.lookup.actors;
             const auto &spec = names.at("actorFrames");
             a.create = address(spec.at("create"), ls);
+            a.trafficLocal = plan->trafficLocal;
             constexpr const char *actorSites[]{"traffic", "garage", "restore", "police", "person", "walker"};
             for (unsigned i = 0; i < std::size(actorSites); ++i) {
                 auto *site = static_cast<unsigned char *>(address(spec.at(actorSites[i])));
@@ -1365,8 +1376,8 @@ bool connect() {
             sites.lookup.textureTable = reinterpret_cast<const void *>(reinterpret_cast<uintptr_t>(ls) + number(t.at("table")));
             if (load_lookup::mode() == load_lookup::Mode::Fast && wcscmp(tier, L"no-transfer") &&
                 wcscmp(tier, L"progress") && wcscmp(tier, L"blink")) {
-                sites.lookup.textureMethods = reinterpret_cast<const unsigned char *>(ls) + 0x99b18;
-                sites.lookup.graphMethods = reinterpret_cast<const unsigned char *>(ls) + 0x97f20;
+                sites.lookup.textureMethods = reinterpret_cast<const unsigned char *>(ls) + number(t.at("textureMethods"));
+                sites.lookup.graphMethods = reinterpret_cast<const unsigned char *>(ls) + number(t.at("graphMethods"));
                 sites.lookup.textureLock = address(t.at("lock"), ls);
                 auto *call = static_cast<unsigned char *>(address(t.at("createClose"), ls));
                 if (call) sites.lookup.afterCreateClose = call + 3;
@@ -1423,6 +1434,16 @@ bool connect() {
                         after("gameClock", 18), after("gameDisplay", 3), after("menuClock", 20),
                         after("menuDisplay", 3), after("raceClock", 17), after("raceDisplay", 3),
                         after("creditsClock", 20), after("creditsDisplay", 3), capture + 7 + offset};
+        auto block = [&](const Json &entry, HMODULE module = nullptr) -> MotionBlock {
+            auto *first = address(entry, module);
+            if (!first) return {};
+            auto role = module ? discovery::Scene : discovery::Game;
+            auto at = static_cast<discovery::Rva>(number(entry.at(0)));
+            auto i = plan->resumes.find({role, at});
+            if (i == plan->resumes.end()) return {};
+            const auto image = module ? reinterpret_cast<uintptr_t>(module) : base;
+            return {first, reinterpret_cast<void *>(image + i->second)};
+        };
         auto &motion = sites.pacing.motion;
         motion = {address(p.at("movement")), address(p.at("vehicle")), address(p.at("vehicleUpdate")),
                   address(p.at("sweep")), address(p.at("inOwner")), address(p.at("rotation"), ls)};
@@ -1454,7 +1475,7 @@ bool connect() {
                 motion.clutchSelect = address(pedals.at("clutchSelect"));
             if (address(pedals.at("velocitySum")) && address(pedals.at("turnSum")) &&
                 address(pedals.at("zeroTravel")) && address(pedals.at("turnDelta")) &&
-                address(pedals.at("carHold"))) motion.displacement = address(pedals.at("displacement"));
+                address(pedals.at("carHold"))) motion.displacement = block(pedals.at("displacement"));
             motion.manualBrake = address(pedals.at("manualBrake"));
             motion.autoBrake = address(pedals.at("autoBrake"));
             motion.reverseBrake = address(pedals.at("reverseBrake"));
@@ -1497,9 +1518,9 @@ bool connect() {
             address(follow.at("frontOut")) && address(follow.at("aroundIn")) && address(follow.at("aroundOut")) &&
             address(follow.at("velocityIn")) && address(follow.at("velocityOut")) && address(follow.at("cabinOut")) &&
             address(follow.at("pitchOut")) && address(follow.at("velocityPitchOut")))
-            motion.following = {address(follow.at("foot")), address(follow.at("behind")), address(follow.at("around")),
-                                address(follow.at("velocity")), address(follow.at("cabin")), address(follow.at("pitch")),
-                                address(follow.at("velocityPitch")), history("oldDir", 8), history("oldPos", 9),
+            motion.following = {block(follow.at("foot")), block(follow.at("behind")), block(follow.at("around")),
+                                block(follow.at("velocity")), block(follow.at("cabin")), block(follow.at("pitch")),
+                                block(follow.at("velocityPitch")), history("oldDir", 8), history("oldPos", 9),
                                 history("oldDistance", 9), history("oldCabin", 8), history("stability", 8)};
         motion.scriptInterval = address(p.at("scriptInterval"));
         const auto &rigid = p.at("rigid");
@@ -1541,7 +1562,7 @@ bool connect() {
                        after("shotObb", 21), after("shotBody", 23)};
         if (address(p.at("scatterEnd")) && address(p.at("scatterStride"))) {
             motion.shot.scatter = address(p.at("scatter"));
-            motion.shot.spring = address(p.at("scatterStep"));
+            motion.shot.spring = block(p.at("scatterStep"));
             motion.shot.hit = address(p.at("scatterHit"));
             motion.shot.line = after("scatterLine", 25);
         }
@@ -1572,7 +1593,7 @@ bool connect() {
             motion.weather = {address(p.at("weather"), ls), weatherCall + 8,
                               reinterpret_cast<unsigned *>(weatherTime + 6 + rel),
                               address(p.at("weatherRain"), ls), address(p.at("weatherAlpha"), ls),
-                              address(p.at("weatherWind"), ls), address(p.at("weatherSway"), ls)};
+                              address(p.at("weatherWind"), ls), block(p.at("weatherSway"), ls)};
         }
         if (address(p.at("fireStep")) && address(p.at("fireHeld"))) {
             motion.fireEnd = address(p.at("fireEnd"));
@@ -1591,12 +1612,11 @@ bool connect() {
             address(rec.at("slope")) && address(rec.at("keys"))) motion.scale = address(p.at("scaleTime"));
         motion.record = {
             address(rec.at("tick")), address(rec.at("eye")), address(rec.at("target")),
-            address(rec.at("eyeOut")) ? address(rec.at("eyePoint")) : nullptr,
-            address(rec.at("atOut")) ? address(rec.at("atPoint")) : nullptr, address(rec.at("direction")),
+            block(rec.at("eyePoint")), block(rec.at("atPoint")), address(rec.at("direction")),
             address(rec.at("human")), address(rec.at("blend")), address(rec.at("track")),
             address(rec.at("actor")), address(rec.at("vehicle")), address(rec.at("speed")), address(rec.at("prop")),
             address(rec.at("humanStart")), address(rec.at("actorStart")),
-            address(rec.at("vehicleStart")), address(rec.at("propStart"))};
+            block(rec.at("vehicleStart")), block(rec.at("propStart"))};
         const auto &anim = p.at("animation");
         auto caller = [&](const char *name, int size, HMODULE module = nullptr) -> const void * {
             auto *site = static_cast<unsigned char *>(address(anim.at(name), module));
@@ -1722,7 +1742,7 @@ bool connect() {
                     if (fastEntry && wcscmp(tier, L"no-walk") && address(startup.at("enumReset"), ls) &&
                         address(startup.at("enumRemoved"), ls))
                         st.entry.traversal = {address(startup.at("enumFrames"), ls), address(startup.at("enumNode"), ls),
-                            reinterpret_cast<void *volatile *>(reinterpret_cast<uintptr_t>(ls) + 0xc0f70),
+                            reinterpret_cast<void *volatile *>(reinterpret_cast<uintptr_t>(ls) + number(startup.at("enumSlot"))),
                             !wcscmp(tier, L"check-walk")};
                     if (fastEntry && wcscmp(tier, L"no-sectors"))
                         st.entry.sectors = {
@@ -1892,6 +1912,26 @@ bool connect() {
         carField("wheelMount"), carField("wheelHub"), carField("wheelRadius"), carField("wheelFlat"),
         carField("wheelExtend"), carField("wheelCompress"), carField("wheelLong"), carField("wheelLateral"),
         0, 0};
+    // These are independent proofs. Require both gear buttons, the pedal
+    // and the mode switch in the same driver's unwind range. The relocation
+    // graph also checks that the direct calls lead to the selected setters.
+    auto *playerDrive = address(profile.at("loadLookup").at("startup").at("drive"));
+    nativeSetGear = reinterpret_cast<decltype(nativeSetGear)>(address(carData.at("setGear")));
+    nativeSetClutch = reinterpret_cast<decltype(nativeSetClutch)>(address(carData.at("setClutch")));
+    auto inDrive = [&](const char *key) {
+        auto site = reinterpret_cast<DWORD64>(address(carData.at(key)));
+        DWORD64 module = 0;
+        auto *entry = site ? RtlLookupFunctionEntry(site, &module, nullptr) : nullptr;
+        return entry && module == base && module + entry->BeginAddress == reinterpret_cast<DWORD64>(playerDrive);
+    };
+    if (playerDrive && nativeSetGear && nativeSetClutch && inDrive("gearUp") && inDrive("gearDown") &&
+        inDrive("clutchInput") && inDrive("modeInput")) {
+        cars.player_drive = playerDrive;
+        cars.vehAutomatic = carField("vehAutomatic");
+        cars.vehClutchValue = carField("vehClutchValue");
+        cars.set_gear = setGear;
+        cars.set_clutch = setClutch;
+    }
     const auto &resourcesData = profile.at("resources");
     res = {draw.driver, reinterpret_cast<void *>(base + number(resourcesData.at("models"))),
         reinterpret_cast<void *>(base + number(resourcesData.at("animations"))),
@@ -1988,7 +2028,7 @@ bool connect() {
         sites.lookup.search.complete() && wcscmp(tier, L"lookup") && wcscmp(tier, L"vehicles") ? loadIo : nullptr,
         drainArchives, readChanges, textureSource, readySample, propReader, sceneModel, preparedBlock, preparedLight,
         sceneReader, wcscmp(tier, L"no-streaming") && wcscmp(tier, L"no-tick-priority") ? entryTick : nullptr,
-        loadingInventory, loadingRead};
+        loadingInventory, loadingRead, host::GearboxDrive};
     const auto &nativeCam = profile.at("nativeCamera");
     managerOffset = static_cast<unsigned>(number(nativeCam.at("manager")));
     nativeCamera = {sizeof nativeCamera, reinterpret_cast<const void *>(base + number(nativeCam.at("records"))),
@@ -2469,10 +2509,17 @@ bool connect() {
             if (mode == MML_HUMAN_STATE_AIR) mode = MML_HUMAN_STATE_STAND;
         }
     };
+    // Share the first-control observer when installed. Other hook groups
+    // can still use the host's normal input detour independently.
+    const auto &playerInput = sites.lookup.startup.entry;
+    if (playerInput.complete()) host::GearboxRouted(playerInput.drive);
     cars.samples = sites.move != nullptr;
     cars.contacts = sites.contact != nullptr;
     const auto &ogg = profile.at("ogg");
-    if (res.pauseCity && bindAudio(ls, ogg, images, {address(ogg.at("worker"), ls),
+    if (res.pauseCity && plan->nativeMusic) {
+        resources.size = sizeof(resources);
+        HLOG("IShow uses the verified native Vorbis decoder.");
+    } else if (res.pauseCity && bindAudio(ls, ogg, images, {address(ogg.at("worker"), ls),
             address(ogg.at("close"), ls), address(ogg.at("destroy"), ls), address(ogg.at("fill"), ls),
             {}, address(ogg.at("initial"), ls)})) {
         resources.size = sizeof(resources);
@@ -2507,7 +2554,7 @@ bool connect() {
     if (!pageReady) HWARN("Hf1 menu pages disabled: GM_Menu entry mismatch.");
     if (!bindMenus({reinterpret_cast<void **>(base + menuField("current")),
                     reinterpret_cast<const float *>(base + menuField("scale")),
-                    reinterpret_cast<unsigned *>(base + menuField("freerideLevel")),
+                    reinterpret_cast<unsigned *>(base + number(save.at("manager")) + number(save.at("freeLevel"))),
                     reinterpret_cast<void *>(base + number(save.at("manager"))),
                     menuField("controls"), menuField("closing"), menuField("track"), number(save.at("profile")),
                     reinterpret_cast<const int *>(base + menuField("cursor"))}, pageReady ? &pageFactory : nullptr))
@@ -2703,7 +2750,7 @@ bool connect() {
                     (sites.controlsUpdate ? MML_ENGINE_INPUT_ACTIONS : 0u)))
         HLOG("Hf1 input bindings unavailable.");
     const auto &ff = profile.at("feedback");
-    const auto joy = GetModuleHandleW(L"IJoy.dll");
+    const auto joy = discovery::controller();
     if (!input.controls || !joy || !address(ff.at("update"), joy) ||
         !host::EngineFeedbackBind({address(ff.at("start")), address(ff.at("stop")),
             reinterpret_cast<const int *>(base + number(ff.at("effects"))),
@@ -2752,15 +2799,14 @@ extern "C" __declspec(dllexport) LRESULT CALLBACK MmlEngineWindowStart(int code,
 int __cdecl mml_engine_window(void *window, unsigned *width, unsigned *height) {
     try {
         HWND hwnd = static_cast<HWND>(window);
-        auto ls = GetModuleHandleW(L"LS3DF.dll");
+        const auto *plan = hf1::bindings();
+        if (!plan) return 0;
+        auto ls = discovery::scene();
         DWORD pid = 0;
         if (!hwnd || !ls || !width || !height || *width || *height ||
             GetWindowThreadProcessId(hwnd, &pid) != GetCurrentThreadId() || pid != GetCurrentProcessId())
             return 0;
-        const auto profile = hf1::Json::parse(hf1::profileJson);
-        const auto &images = profile.at("images");
-        if (!hf1::matches(nullptr, images.at("Game.exe")) || !hf1::matches(ls, images.at("LS3DF.dll")))
-            return 0;
+        const auto &profile = plan->profile;
         auto field = [&](const char *key) { return hf1::number(profile.at("render").at(key)); };
         if (hf1::at<HWND>(ls, field("window")) != hwnd) return 0;
         wchar_t background[2]{};

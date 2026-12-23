@@ -53,6 +53,13 @@ pub const MML_HUMAN_STATE_STAND: u32 = 1;
 pub const MML_HUMAN_STATE_MOVE: u32 = 2;
 pub const MML_HUMAN_STATE_AIR: u32 = 3;
 pub const MML_HUMAN_STATE_RUN_JUMP: u32 = 11;
+pub const MML_GEARBOX_GEAR: u32 = 1;
+pub const MML_GEARBOX_MANUAL: u32 = 2;
+pub const MML_GEARBOX_AUTOMATIC: u32 = 4;
+pub const MML_GEARBOX_CLUTCH: u32 = 8;
+pub const MML_GEARBOX_IDLE: u32 = 0;
+pub const MML_GEARBOX_ACCEPTED: u32 = 1;
+pub const MML_GEARBOX_REFUSED: u32 = 2;
 pub const MML_TIRE_STEERED: u32 = 1;
 pub const MML_TIRE_DRIVEN: u32 = 2;
 pub const MML_TIRE_HANDBRAKE: u32 = 4;
@@ -1918,6 +1925,69 @@ const _: () = {
     ["Offset of field: MmlCarDriveState::clutch"]
         [::core::mem::offset_of!(MmlCarDriveState, clutch) - 56usize];
 };
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MmlGearboxControl {
+    pub size: u32,
+    pub flags: u32,
+    pub gear: ::core::ffi::c_int,
+    pub pedal: f32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlGearboxControl"][::core::mem::size_of::<MmlGearboxControl>() - 16usize];
+    ["Alignment of MmlGearboxControl"][::core::mem::align_of::<MmlGearboxControl>() - 4usize];
+    ["Offset of field: MmlGearboxControl::size"]
+        [::core::mem::offset_of!(MmlGearboxControl, size) - 0usize];
+    ["Offset of field: MmlGearboxControl::flags"]
+        [::core::mem::offset_of!(MmlGearboxControl, flags) - 4usize];
+    ["Offset of field: MmlGearboxControl::gear"]
+        [::core::mem::offset_of!(MmlGearboxControl, gear) - 8usize];
+    ["Offset of field: MmlGearboxControl::pedal"]
+        [::core::mem::offset_of!(MmlGearboxControl, pedal) - 12usize];
+};
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MmlGearboxState {
+    pub size: u32,
+    pub drive: MmlCarDriveState,
+    pub automatic: ::core::ffi::c_int,
+    pub clutch_limit: f32,
+    pub flags: u32,
+    pub target: ::core::ffi::c_int,
+    pub result: ::core::ffi::c_int,
+    pub pedal: f32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of MmlGearboxState"][::core::mem::size_of::<MmlGearboxState>() - 88usize];
+    ["Alignment of MmlGearboxState"][::core::mem::align_of::<MmlGearboxState>() - 4usize];
+    ["Offset of field: MmlGearboxState::size"]
+        [::core::mem::offset_of!(MmlGearboxState, size) - 0usize];
+    ["Offset of field: MmlGearboxState::drive"]
+        [::core::mem::offset_of!(MmlGearboxState, drive) - 4usize];
+    ["Offset of field: MmlGearboxState::automatic"]
+        [::core::mem::offset_of!(MmlGearboxState, automatic) - 64usize];
+    ["Offset of field: MmlGearboxState::clutch_limit"]
+        [::core::mem::offset_of!(MmlGearboxState, clutch_limit) - 68usize];
+    ["Offset of field: MmlGearboxState::flags"]
+        [::core::mem::offset_of!(MmlGearboxState, flags) - 72usize];
+    ["Offset of field: MmlGearboxState::target"]
+        [::core::mem::offset_of!(MmlGearboxState, target) - 76usize];
+    ["Offset of field: MmlGearboxState::result"]
+        [::core::mem::offset_of!(MmlGearboxState, result) - 80usize];
+    ["Offset of field: MmlGearboxState::pedal"]
+        [::core::mem::offset_of!(MmlGearboxState, pedal) - 84usize];
+};
+pub type MmlGearboxFn = ::core::option::Option<
+    unsafe extern "C" fn(
+        car: *mut ::core::ffi::c_void,
+        elapsed_ms: u32,
+        state: *const MmlGearboxState,
+        control: *mut MmlGearboxControl,
+        user: *mut ::core::ffi::c_void,
+    ) -> ::core::ffi::c_int,
+>;
 impl MmlWheelContactFlags {
     pub const MML_WHEEL_GROUNDED: MmlWheelContactFlags = MmlWheelContactFlags(1);
 }
@@ -8481,11 +8551,35 @@ pub struct MmlHost {
             policy: *const MmlPacingPolicy,
         ) -> ::core::ffi::c_int,
     >,
+    pub save_dir: ::core::option::Option<unsafe extern "C" fn() -> *const ::core::ffi::c_char>,
+    pub car_gearbox_state: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            car: *mut ::core::ffi::c_void,
+            out: *mut MmlGearboxState,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub car_gearbox_set: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            car: *mut ::core::ffi::c_void,
+            priority: ::core::ffi::c_int,
+            control: *const MmlGearboxControl,
+        ) -> ::core::ffi::c_int,
+    >,
+    pub car_gearbox_provider: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            priority: ::core::ffi::c_int,
+            fn_: MmlGearboxFn,
+            user: *mut ::core::ffi::c_void,
+        ) -> ::core::ffi::c_int,
+    >,
 }
 #[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of MmlHost"][::core::mem::size_of::<MmlHost>() - 1324usize];
+    ["Size of MmlHost"][::core::mem::size_of::<MmlHost>() - 1340usize];
     ["Alignment of MmlHost"][::core::mem::align_of::<MmlHost>() - 4usize];
     ["Offset of field: MmlHost::size"][::core::mem::offset_of!(MmlHost, size) - 0usize];
     ["Offset of field: MmlHost::api_version"]
@@ -9086,11 +9180,18 @@ const _: () = {
         [::core::mem::offset_of!(MmlHost, pacing_state) - 1316usize];
     ["Offset of field: MmlHost::pacing_policy"]
         [::core::mem::offset_of!(MmlHost, pacing_policy) - 1320usize];
+    ["Offset of field: MmlHost::save_dir"][::core::mem::offset_of!(MmlHost, save_dir) - 1324usize];
+    ["Offset of field: MmlHost::car_gearbox_state"]
+        [::core::mem::offset_of!(MmlHost, car_gearbox_state) - 1328usize];
+    ["Offset of field: MmlHost::car_gearbox_set"]
+        [::core::mem::offset_of!(MmlHost, car_gearbox_set) - 1332usize];
+    ["Offset of field: MmlHost::car_gearbox_provider"]
+        [::core::mem::offset_of!(MmlHost, car_gearbox_provider) - 1336usize];
 };
 #[cfg(target_pointer_width = "64")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of MmlHost"][::core::mem::size_of::<MmlHost>() - 2640usize];
+    ["Size of MmlHost"][::core::mem::size_of::<MmlHost>() - 2672usize];
     ["Alignment of MmlHost"][::core::mem::align_of::<MmlHost>() - 8usize];
     ["Offset of field: MmlHost::size"][::core::mem::offset_of!(MmlHost, size) - 0usize];
     ["Offset of field: MmlHost::api_version"]
@@ -9701,6 +9802,13 @@ const _: () = {
         [::core::mem::offset_of!(MmlHost, pacing_state) - 2624usize];
     ["Offset of field: MmlHost::pacing_policy"]
         [::core::mem::offset_of!(MmlHost, pacing_policy) - 2632usize];
+    ["Offset of field: MmlHost::save_dir"][::core::mem::offset_of!(MmlHost, save_dir) - 2640usize];
+    ["Offset of field: MmlHost::car_gearbox_state"]
+        [::core::mem::offset_of!(MmlHost, car_gearbox_state) - 2648usize];
+    ["Offset of field: MmlHost::car_gearbox_set"]
+        [::core::mem::offset_of!(MmlHost, car_gearbox_set) - 2656usize];
+    ["Offset of field: MmlHost::car_gearbox_provider"]
+        [::core::mem::offset_of!(MmlHost, car_gearbox_provider) - 2664usize];
 };
 pub type MmlModLoadFn = ::core::option::Option<
     unsafe extern "C" fn(host: *const MmlHost, mod_: *mut MmlMod) -> ::core::ffi::c_int,

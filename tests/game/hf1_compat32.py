@@ -29,11 +29,12 @@ EFFECTS = ("storm", "wind", "exhaust_fx")
 
 
 @contextmanager
-def retail_mods(effects=False, optics=False):
-    folder = lab.destination(lab.config(), lab.X64)
+def retail_mods(effects=False, optics=False, target=lab.X64):
+    folder = lab.destination(lab.config(), lab.X64, target)
     original = lab.payload(lab.X64)
     current = (folder / lab.MARKER).read_bytes()
     marker = json.loads(current)
+    executable = marker.get("discovery", {}).get("modules", {}).get("game")
     # The lab may also carry optional providers. Keep all their hashes.
     before, changes = {}, {}
     for mod in (("sniper_lens",) if optics else EFFECTS if effects else (*MODS, PROBE)):
@@ -56,11 +57,11 @@ def retail_mods(effects=False, optics=False):
     test = original | changes
     test[lab.MARKER] = lab.manifest(json.loads(original[lab.MARKER]) |
                                     {"payload": {k: lab.sha(v) for k, v in test.items() if k != lab.MARKER}})
-    lab.stage(folder, test, lab.X64)
+    lab.stage(folder, test, lab.X64, executable)
     try:
         yield
     finally:
-        lab.stage(folder, original, lab.X64)
+        lab.stage(folder, original, lab.X64, executable)
         require(current == (folder / lab.MARKER).read_bytes() and
                 all((folder / k).read_bytes() == data for k, data in before.items()), "restore failed")
 
@@ -584,6 +585,9 @@ def exercise(g, folder, profile, args):
     if "skin_get" in sdk["functions"]:
         row = c("mod.load", id=PROBE)
         require((row.get("runtime") == "compat32") == args.win32, row)
+        if "save_dir" in sdk["functions"]:
+            directory = (c("engine.state").get("installation") or {}).get("save_dir", "savegame")
+            require(c(PROBE + ".stats")["save_dir"] == str(folder / directory) + "\\", directory)
         sample = c(PROBE + ".port_sample")
         require(sample["job"] and sample["skin"]["valid"] and sample["stopped"] == 2, sample)
         timing = sample["frames"]
@@ -614,9 +618,7 @@ def foreground(args):
     finally:
         try:
             if pid:
-                active = next(r for r in game.tool("game_status")["labs"] if r["game"] == lab.X64)
-                if active["pid"] == pid and Path(active["dir"]).resolve() == folder:
-                    game.tool("game_close")
+                s.ep.close_checked(game, folder, pid)
         finally:
             game.close()
 

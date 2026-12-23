@@ -130,7 +130,7 @@ int CmdCar(const char *args, MmlReply *r, void *) {
         !H->mem_read(v + e.vehVelocity, vel, sizeof vel))
         return Fail(r, "not a car (the address is not an actor of type 4, or cannot be read)");
     float speed = R<float>(v + e.vehSpeed), steerMax = R<float>(v + e.vehSteerMax), steer = R<float>(v + e.vehSteer);
-    const bool original = &e == &game::kExe10; // SetSteer and UpdateSteeringWheels use these fields in both builds.
+    const bool original = game::Exe10(); // SetSteer and UpdateSteeringWheels use these fields in both builds.
     float health = R<float>(v + e.vehEngineHealth), healthMax = R<float>(v + e.vehEngineHealthMax);
     bool engine = R<uint8_t>(v + e.vehEngineOn) != 0;
     uintptr_t frame = R<uintptr_t>(car + game::kActorFrame);

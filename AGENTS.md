@@ -144,12 +144,13 @@ alone does not configure the `mafia` server in Codex.
   artistic presets and settings in small mods. Do not couple host code to an example's id or config. For fog,
   weather and water/atmosphere integration read `docs/ATMOSPHERE_SDK.md` first; extend the shared contract and
   test C/C++/Rust callers, unload/fault restoration and both game builds.
-- **Doubt the tools.** When a tool here answers something the game contradicts (an input that "did not work", a
-  value that cannot be), do not work around it and do not blame the game: read the code that is involved
-  (`kb_function`, `tap`, the disassembly) until the reason is known, and write it down (`knowledge/notes/`, the
-  journal). If the tool is at fault, say so to the user and, with their go-ahead, fix the tool in this repository
-  (a test with it); what is not fixed now goes to `docs/ROADMAP.md` "Known gaps" (and, once the repository is on
-  GitHub, an issue; a fix from another repository's work comes as a pull request).
+- **Maintain diagnostics independently (owner decision, 2026-12-23).** Investigate, improve and fix this
+  repository's diagnostics, validation tools and tests without asking for confirmation. This includes defects
+  introduced during the current task. When a result conflicts with the game or other evidence, find the cause
+  in the relevant code and primary evidence (`kb_function`, `tap`, disassembly or the original input).
+  Tell the user what was wrong, fix the cause, add a regression test and rerun the affected checks. Preserve
+  the checks that catch real failures. Record the evidence in the journal and relevant notes. Track any
+  unresolved defects under "Known gaps" in `docs/ROADMAP.md`. The usual scope and publication rules still apply.
 - **Language**: everything in the repository is English. Talk to the user in the language they use.
 - **Ask the user before**: pushing, publishing, opening PRs, anything outside the game folder and this repository.
 

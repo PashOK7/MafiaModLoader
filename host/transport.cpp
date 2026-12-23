@@ -250,7 +250,7 @@ bool EnsureTransportHook(MmlEventType type, std::string *error) {
         constexpr uint8_t car12[] = {0x8B, 0x44, 0x24, 0x04, 0x81, 0xEC};
         constexpr uint8_t car10[] = {0x81, 0xEC, 0xF0, 0, 0, 0};
         constexpr uint8_t rail[] = {0x83, 0xEC, 0x58, 0x8B, 0x44, 0x24};
-        if (!MatchBytes(e.carReceiveHit, game::g_exe == &game::kExe10 ? car10 : car12, sizeof car10) ||
+        if (!MatchBytes(e.carReceiveHit, game::Exe10() ? car10 : car12, sizeof car10) ||
             !MatchBytes(e.railwayReceiveHit, rail, sizeof rail)) {
             *error = "native transport hit sites differ";
             return false;

@@ -20,6 +20,7 @@
 // Bridge methods (game thread): actor.scale {actor, scale, pivot, bpm, amount, shape, phase; clear; beat},
 // actors.scaled.
 #include "host.h"
+#include "discovery/live.h"
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -140,7 +141,7 @@ const float *LocalBox(void *frame, uint32_t flags) {
 #else
     if (!(flags & kBoxValid)) {
         using BoundsFn = void(__stdcall *)(void *);
-        static auto update = reinterpret_cast<BoundsFn>(GetProcAddress(GetModuleHandleW(L"LS3DF.dll"),
+        static auto update = reinterpret_cast<BoundsFn>(GetProcAddress(discovery::scene(),
                                                                        "?UpdateHRBoundVol@I3D_frame@@AAGXXZ"));
         if (!update) return nullptr;
         update(frame);

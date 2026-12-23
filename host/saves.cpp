@@ -29,6 +29,7 @@
 // mission opened again only when the point is another mission's; then the slot is put back, the one-shot flag that
 // skips the next script save cleared (the point was not made by a script), the files removed, RESTORE_LOADED told.
 #include "host.h"
+#include "discovery/live.h"
 #include <cstdio>
 #include <cctype>
 #include <cstring>
@@ -47,6 +48,8 @@
 using json = nlohmann::json;
 
 namespace host {
+std::string SaveDirectory() { return GameDir() + discovery::live.saves + "\\"; }
+
 namespace {
 
 using Blobs = std::map<std::string, std::map<std::string, std::string>>;   // mod id -> key -> bytes
@@ -109,18 +112,18 @@ int SlotNow() { return game::g_exe ? ManagerInt(E().saveSlot) : -1; }
 
 std::string SlotFile(int profile, int slot) {
     char b[64];
-    snprintf(b, sizeof b, "savegame\\mafia%03d.%03d.mml", profile, slot);
-    return GameDir() + b;
+    snprintf(b, sizeof b, "mafia%03d.%03d.mml", profile, slot);
+    return SaveDirectory() + b;
 }
 std::string ProfileFile(int profile) {
     char b[64];
-    snprintf(b, sizeof b, "savegame\\mafia%03d.sav.mml", profile);
-    return GameDir() + b;
+    snprintf(b, sizeof b, "mafia%03d.sav.mml", profile);
+    return SaveDirectory() + b;
 }
 std::string GameSaveFile(int profile, int slot) {
     char b[64];
-    snprintf(b, sizeof b, "savegame\\mafia%03d.%03d", profile, slot);
-    return GameDir() + b;
+    snprintf(b, sizeof b, "mafia%03d.%03d", profile, slot);
+    return SaveDirectory() + b;
 }
 
 bool ReadBlobs(const std::string &path, Blobs *out) {
@@ -280,8 +283,8 @@ void Deleted(int profile) {
         std::lock_guard<std::recursive_mutex> g(g_lock);
         PathDelete(ProfileFile(profile));
         char pat[64];
-        snprintf(pat, sizeof pat, "savegame\\mafia%03d.*.mml", profile);
-        for (const FoundFile &fd : ListDir(GameDir() + pat)) PathDelete(GameDir() + "savegame\\" + fd.name);
+        snprintf(pat, sizeof pat, "mafia%03d.*.mml", profile);
+        for (const FoundFile &fd : ListDir(SaveDirectory() + pat)) PathDelete(SaveDirectory() + fd.name);
         g_profiles.erase(profile);
     }
 }
@@ -520,9 +523,7 @@ int ProfileSaves(int *slots, int max) {
     if (profile < 0) return 0;
     int n = 0;
     for (int s = 0; s < 600; s++) {
-        char name[64];
-        snprintf(name, sizeof name, "savegame\\mafia%03d.%03d", profile, s);
-        if (!PathExists(GameDir() + name)) continue;
+        if (!PathExists(GameSaveFile(profile, s))) continue;
         if (slots && n < max) slots[n] = s;
         n++;
     }
@@ -564,7 +565,7 @@ bool EngineSaveEvent(int op, int profile, int slot, const char *alternate) {
         const std::string file = alternate;
         if (file.empty() || file.size() > 80 || file.starts_with('.') || file.find("..") != std::string::npos ||
             file.find_first_of("\\/:*?\"<>|") != std::string::npos || !file.ends_with(".sav")) return false;
-        path = GameDir() + "savegame\\" + file;
+        path = SaveDirectory() + file;
     }
     switch (op) {
     case MML_SAVE_WRITING:

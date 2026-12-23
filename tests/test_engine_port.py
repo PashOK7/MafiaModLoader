@@ -223,6 +223,9 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(api["pointer_bytes"], port.width)
         self.assertEqual(api["build"], port.build)
         self.assertIn("post", api["functions"])
+        # No stand-in advertises the complete driver binding.
+        for member in ("car_gearbox_state", "car_gearbox_set", "car_gearbox_provider"):
+            self.assertNotIn(member, api["functions"])
         for member in ("key_code", "key_down", "key_pressed", "action_slot", "action_held", "action_pressed", "hotkey"):
             self.assertEqual(member in api["functions"], port.world, member)
         if port.world:
@@ -271,7 +274,7 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(state["saves"], port.world)
         for name in ("timer_add", "interact_remove"):
             self.assertEqual(name in api["functions"], not present)
-        for name in ("zone_add", "zone_watch", "save_get", "profile_saves", "world_ray", "world_sweep",
+        for name in ("zone_add", "zone_watch", "save_get", "save_dir", "profile_saves", "world_ray", "world_sweep",
                      "world_shapes", "world_water", "material_name"):
             self.assertEqual(name in api["functions"], port.world)
         for event in ("HUMAN_DIED", "VEHICLE_ENTERED", "VEHICLE_LEFT", "HUMAN_FELL", "MONEY_CHANGED",
@@ -855,6 +858,18 @@ class EngineTest(unittest.TestCase):
 
     def test_present_only(self):
         self.check_pair(True)
+
+    def test_discovery(self):
+        for arch in ARCHES:
+            with self.subTest(arch=arch):
+                subprocess.run([binaries(arch) / "MmlDiscoveryTest.exe"], cwd=BUILD, timeout=10,
+                               check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+
+    def test_driver_transmission(self):
+        for arch in ARCHES:
+            with self.subTest(arch=arch):
+                subprocess.run([binaries(arch) / "EngineGearboxTest.exe"], cwd=BUILD, timeout=10,
+                               check=True, creationflags=subprocess.CREATE_NO_WINDOW)
 
     def test_feedback_manager(self):
         subprocess.run([binaries("x64") / "EngineFeedbackTest.exe"], cwd=BUILD, timeout=10,

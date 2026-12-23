@@ -14,6 +14,17 @@ own native-state restoration, depth and composition. `mods/examples/atmosphere` 
 weather tuning and uses only the public C ABI. No example id is referenced by the host. The same shared HLSL
 handles water's outgoing reflected ray and the bridge's incoming camera leg. See `docs/ATMOSPHERE_SDK.md`.
 
+[Driver transmission](GEARBOX.md) shares one implementation in
+[gearbox.cpp](../host/gearbox.cpp). The build adapters supply the player
+input routine, native gear and clutch setters and vehicle field offsets.
+Hf1 shares its existing first-control observer when available. Other
+bindings install a normal host detour. The local driver and car are checked
+on the game thread. Providers and held requests arbitrate mode and pedal
+independently. The host scopes button suppression to the original driver
+call, then passes the requested clutch limit through the engine setter.
+The vehicle solver owns engagement and RPM checks. The host releases
+claims on exit, destruction, mission close, reload and fault.
+
 ```
    agent (Claude Code, Codex, ...)                          the game process (32-bit)
    ───────────────────────────────                          ───────────────────────────────────────────
@@ -52,8 +63,9 @@ except the intro videos), on the game thread, where `LoadLibrary` is safe.
 
 - **Events.** The game's hooks (`game_hooks.cpp`) become `MmlEvent`s: `FRAME` (every frame), `MISSION_TICK`,
   `MISSION_CLOSE`, `ACTOR_DESTROYED`, `HUMAN_CREATED`, `HUMAN_HIT`; and the loader's own `SERVICES_CHANGED`,
-  `MOD_LOADED`. Addresses come from `sdk/include/mml/game/game_build.h` (per build; `game::Detect` picks the running
-  one by its code). An unknown build: no game events, everything else runs. `MISSION_OPEN`, `MISSION_LOADED`,
+  `MOD_LOADED`. [Engine discovery](DISCOVERY.md) verifies installed modules, fills the
+  active `game_build.h` tables and makes them available to retail C++ and Rust clients.
+  An incomplete selection prevents native game hooks. `MISSION_OPEN`, `MISSION_LOADED`,
   `GAME_PAUSED`, `GAME_RESUMED` and `CONFIG_CHANGED` are told below.
 - **Human lifetime** (`humans.cpp`). The constructor registry survives a scene close because CHANGE_MISSION
   can carry the same player object. Native destruction removes the entry. Scene close drops held/dirty/cached

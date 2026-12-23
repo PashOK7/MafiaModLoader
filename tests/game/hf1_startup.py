@@ -18,7 +18,7 @@ REPO = Path(__file__).resolve().parents[2]
 
 def lab(g):
     status = g.tool("game_status")
-    entry = next(r for r in status["labs"] if r["game"] == BUILD)
+    entry = next(r for r in status["labs"] if r["game"] == g.target)
     ep.require(Path(status["game_dir"]).resolve() == Path(entry["dir"]).resolve(), entry)
     return entry
 
@@ -26,11 +26,14 @@ def lab(g):
 def run(g, launcher_name, profile, use_config=False):
     entry = lab(g)
     root = Path(entry["dir"]).resolve(strict=True)
-    ep.require(not entry["running"] and not entry["pid"] and root.name.lower() == "mafia-re-x64", entry)
+    ep.require(not entry["running"] and not entry["pid"] and (root / "mml/engine.json").is_file(), entry)
     ep.require(launcher_name == Path(launcher_name).name and launcher_name.lower().endswith(".exe"), "launcher name")
-    launcher = root.parent / launcher_name
-    built = REPO / "build/ports-x64/out/Release/Hf1Launcher.exe"
-    ep.require(launcher.read_bytes() == built.read_bytes(), "launcher differs from the local build")
+    built = (REPO / "build/ports-x64/out/Release/Hf1Launcher.exe").read_bytes()
+    candidates = [root / launcher_name]
+    if root.name.lower() == "mafia-re-x64":
+        candidates.append(root.parent / launcher_name)
+    launcher = next((p for p in candidates if p.is_file() and p.resolve() == p and p.read_bytes() == built), None)
+    ep.require(launcher, "launcher differs from the local build")
     options = ["--profile", str(profile)]
     if use_config:
         config = json.loads((root / "mml/launcher.json").read_bytes())
@@ -71,12 +74,14 @@ def run(g, launcher_name, profile, use_config=False):
         ep.require(g.call("menu.state")["menus"][0]["name"] == "mainmenu", "wrong menu")
         ep.require(not g.call("events.since", seq=0, types="MOD_FAULTED")["events"], "mod fault")
         ep.require(timings.get("engine_ms", float("inf")) <= timings["menu_ms"], timings)
+        info = state.get("discovery")
+        if info is not None:
+            ep.require(info["compatible"] and not info["rejected"], info)
+            timings["discovery"] = info
         return dict(pid=pid, **timings)
     finally:
         if pid:
-            current = lab(g)
-            if current["pid"] == pid and Path(current["dir"]).resolve() == root:
-                g.tool("game_close")
+            ep.close_checked(g, root, pid)
 
 
 if __name__ == "__main__":
@@ -84,11 +89,12 @@ if __name__ == "__main__":
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--profile", type=int, default=4)
     parser.add_argument("--launcher", default="Game.exe")
+    parser.add_argument("--lab", default=BUILD, help="registered x64 lab id")
     parser.add_argument("--use-config", action="store_true", help="test the configured double-click profile")
     args = parser.parse_args()
     ep.require(args.runs > 0, "positive run count required")
     ep.require(0 <= args.profile <= 999, "invalid profile number")
-    game = ep.Game(BUILD, args.profile)
+    game = ep.Game(BUILD, args.profile, target=args.lab)
     try:
         for _ in range(args.runs):
             print(json.dumps(run(game, args.launcher, args.profile, args.use_config)), flush=True)

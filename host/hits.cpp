@@ -194,9 +194,8 @@ bool EnsureRay(std::string *err) {
         *err = g_rayWhy = "bullets not known for this build";
         return false;
     }
-    bool oldBuild = E().bulletRay == 0x5E4CAC;
-    uintptr_t terminal = oldBuild ? 0x5E56AF : 0x5A9D5F;
-    g_boneRayReturn = oldBuild ? 0x5E5771 : 0x5A9E21;
+    uintptr_t terminal = E().bulletTerminal;
+    g_boneRayReturn = E().boneRayReturn;
     uint8_t branch[6]{}, boneCall[5]{};
     int32_t rel = 0;
     if (MemRead(g_boneRayReturn - 5, boneCall, sizeof boneCall)) memcpy(&rel, boneCall + 1, sizeof rel);

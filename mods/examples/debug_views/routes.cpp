@@ -48,6 +48,7 @@
 #include <string>
 #include <vector>
 #include "mml/mml.h"
+#include "mml/game/game_build.h"
 #include "views.h"
 
 #define SECTION "routes."   // its settings' keys, under its section of the config
@@ -62,19 +63,15 @@ float g_range = 150.0f;
 double g_trailS = 10.0;          // the way kept, in seconds of the world's time
 double g_clock = 0;              // the world's time: the mission's ticks summed (seconds)
 
-// ---- the game's code, per build
+// The host resolves these before the first mod runs.
 struct Layout {
-    const char *build;
     uintptr_t pathTick;      // ai_path::Tick
     uintptr_t normal;        // ai_path: vector<ai_path_node>: begin, end at +4
     uintptr_t spec;          // ai_path: vector<ai_path_specnode>: begin, end at +4
     uintptr_t driverTick;    // C_driver::Tick
     uintptr_t trafficCall;   // C_traffic_car::AI's call of it (+0xD5B in both builds): the traffic's cars
 };
-constexpr Layout kLayouts[] = {
-    {"1.2", 0x005026C0, 0x1C, 0x2C, 0x0043C4F0, 0x004B099B},
-    {"1.0", 0x0040C970, 0x04, 0x14, 0x00483360, 0x004FC7DB},
-};
+Layout layout;
 uintptr_t g_trafficReturn = 0;   // where that call returns (0: not found in this Game.exe, every car is drawn)
 const Layout *g_layout = nullptr;
 // both builds' ai_path::Tick start so (sub esp,18h; push ebx/ebp/esi/edi; mov edi,[esp+30h]; mov bl,20h; mov esi,ecx;
@@ -637,8 +634,12 @@ int RoutesLoad(const MmlHost *host, MmlMod *mod) {
     H = host;
     M = mod;
     if (!MML_HAS(host, hook) || !MML_HAS(host, frame_world) || !MML_HAS(host, camera_ray)) return 1;   // a loader older than this mod
-    for (const Layout &l : kLayouts)
-        if (std::strcmp(host->game_build(), l.build) == 0) g_layout = &l;
+    if (game::Detect(host->module_base("LS3DF.dll"))) {
+        const auto &e = game::Exe();
+        layout = {e.routePathTick, static_cast<uintptr_t>(e.routeNormal), static_cast<uintptr_t>(e.routeSpecial),
+                  e.routeDriverTick, e.routeTrafficCall};
+        g_layout = &layout;
+    }
     if (!g_layout) {
         host->log(mod, MML_LOG_ERROR, "routes: game %s has no layout here", host->game_build());
         return 1;
