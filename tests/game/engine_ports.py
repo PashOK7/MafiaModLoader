@@ -1164,7 +1164,8 @@ def drops(g, root, profile):
     probe = "sdk_interop_probe"
     runtime = c("mod.load", id=probe).get("runtime", "native")
     required = {"dropped_items", "dropped_item_state", "dropped_item_control",
-                "dropped_item_grab", "dropped_item_pose", "dropped_item_pickup"}
+                "dropped_item_grab", "dropped_item_pose", "dropped_item_pickup",
+                "dropped_item_spawn"}
     sdk = c("sdk.capabilities")
     missing = required - set((sdk["compat32"] if runtime == "compat32" else sdk)["functions"])
     require(not missing, missing)
@@ -1222,6 +1223,15 @@ def drops(g, root, profile):
     finally:
         if files and all(path.read_bytes() == data for path, data in files.items()):
             g.tool("restore", delete=key)
+    direct_pos = [x + 1.0, y + 0.25, z + 0.6]
+    direct_rot = [math.cos(.3), 0, math.sin(.3), 0]
+    direct = drive(0, "spawn", item=item, loaded=2, reserve=5, pos=direct_pos, rotation=direct_rot)
+    require(direct["ok"] and direct["id"] > 0, direct)
+    direct_state = drive(direct["id"], "state")
+    require(direct_state["ok"] and direct_state["phase"] == 2 and direct_state["item"] == item and
+            direct_state["listed"] and direct_state["valid_box"], direct_state)
+    direct_rpc = c("items.spawn", item=item, pos=[x + 1.4, y + 0.25, z + 0.6])
+    require(direct_rpc.get("id", 0) > 0 and direct_rpc["id"] != direct["id"], direct_rpc)
     c("mod.unload", id=probe)
     return dict(item=item, phase=original["phase"], id=handle, restored=after["id"], runtime=runtime,
                 loaded=after["loaded"], reserve=after["reserve"], sequence=freed["release_sequence"])

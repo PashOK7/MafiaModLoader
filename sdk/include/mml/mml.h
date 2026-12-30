@@ -2859,6 +2859,14 @@ typedef struct MmlHost {
     int (*car_gearbox_state)(MmlMod *mod, void *car, MmlGearboxState *out);
     int (*car_gearbox_set)(MmlMod *mod, void *car, int priority, const MmlGearboxControl *control);
     int (*car_gearbox_provider)(MmlMod *mod, int priority, MmlGearboxFn fn, void *user);
+    /* Game thread. Spawn a native settled dropped inventory item directly into
+     * the world pickup registry without a thrower actor or script. item is a
+     * predmety.def ID (> 1). loaded/reserve < 0 use the item definition defaults.
+     * position is required world metres; rotation is optional [w,x,y,z]
+     * quaternion (NULL or near-zero defaults to identity). Returns the new
+     * session dropped-item ID (phase MML_DROP_PICKUP), or 0 on refusal. */
+    uint32_t (*dropped_item_spawn)(MmlMod *mod, int item, int loaded, int reserve,
+                                   const MmlVec3 *position, const float rotation[4]);
 } MmlHost;
 
 #define MML_ACTOR_MESH_HIDDEN_ROOT 0x1u

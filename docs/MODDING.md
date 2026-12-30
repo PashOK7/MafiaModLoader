@@ -1091,7 +1091,11 @@ its grab with zero requested velocity. Clients should release on loss of physica
 metres. Native inventory rules decide whether it fits. On success the world record is removed and
 the held weapon model is refreshed. The regular Action menu can still collect the item. Game saves
 store the moved native pickup and its ammunition, and restored pickups receive fresh tokens.
-Use `MML_HAS(H, dropped_item_pickup)` in C or C++. The Rust wrappers are in `mml::people`.
+`dropped_item_spawn` creates a settled native pickup directly in the world (`MML_DROP_PICKUP`) from a
+`predmety.def` item ID (`> 1`) without spawning a thrower NPC or running `human_throwitem`. Pass
+negative `loaded`/`reserve` to use the item definition defaults and `NULL` `rotation` for identity.
+Use `MML_HAS(H, dropped_item_pickup)` and `MML_HAS(H, dropped_item_spawn)` in C or C++. The Rust
+wrappers are in `mml::people`.
 
 #### Model geometry for physics
 

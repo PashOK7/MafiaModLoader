@@ -8,6 +8,8 @@
 #include "mml/game/game.h"
 #endif
 #include <algorithm>
+#include <cctype>
+#include <climits>
 #include <cmath>
 #include <intrin.h>
 #include <vector>
@@ -419,6 +421,256 @@ int DroppedItemPickup(MmlMod *mod, uint32_t id) {
     reinterpret_cast<StateFn>(E().droppedWeaponChanged)(player);
     return 1;
 #endif
+}
+
+bool ValidateSpawnArgs(int item, int tableCount, const MmlVec3 *position,
+                       const float rotation[4], float outQuat[4]) {
+    if (!position || !outQuat || item <= 1 || tableCount <= 2 || item >= tableCount) return false;
+    if (!std::isfinite(position->x) || !std::isfinite(position->y) || !std::isfinite(position->z)) return false;
+    if (!rotation) {
+        outQuat[0] = 1.0f; outQuat[1] = 0.0f; outQuat[2] = 0.0f; outQuat[3] = 0.0f;
+        return true;
+    }
+    for (int i = 0; i < 4; ++i) {
+        if (!std::isfinite(rotation[i])) return false;
+    }
+    const double n2 = static_cast<double>(rotation[0]) * rotation[0] +
+                      static_cast<double>(rotation[1]) * rotation[1] +
+                      static_cast<double>(rotation[2]) * rotation[2] +
+                      static_cast<double>(rotation[3]) * rotation[3];
+    if (!std::isfinite(n2) || n2 <= 1e-12) {
+        outQuat[0] = 1.0f; outQuat[1] = 0.0f; outQuat[2] = 0.0f; outQuat[3] = 0.0f;
+        return true;
+    }
+    const double inv = 1.0 / std::sqrt(n2);
+    for (int i = 0; i < 4; ++i) {
+        const float c = static_cast<float>(static_cast<double>(rotation[i]) * inv);
+        if (!std::isfinite(c)) return false;
+        outQuat[i] = c;
+    }
+    return true;
+}
+
+bool NormalizeItemModelName(const char *raw, size_t rawCap, char *out, size_t outCap) {
+    if (!raw || !out || rawCap == 0 || outCap < 6) return false;
+    size_t len = 0;
+    while (len < rawCap && raw[len] != '\0') ++len;
+    while (len > 0 && (raw[len - 1] == ' ' || raw[len - 1] == '\t' ||
+                       raw[len - 1] == '\r' || raw[len - 1] == '\n')) --len;
+    if (len == 0) return false;
+    for (size_t i = 0; i < len; ++i) {
+        const unsigned char ch = static_cast<unsigned char>(raw[i]);
+        if (ch < 0x20u || ch == 0x7Fu) return false;
+    }
+    bool hasExt = false;
+    if (len >= 4) {
+        const char a = static_cast<char>(std::tolower(static_cast<unsigned char>(raw[len - 4])));
+        const char b = static_cast<char>(std::tolower(static_cast<unsigned char>(raw[len - 3])));
+        const char c = static_cast<char>(std::tolower(static_cast<unsigned char>(raw[len - 2])));
+        const char d = static_cast<char>(std::tolower(static_cast<unsigned char>(raw[len - 1])));
+        hasExt = (a == '.' && b == '4' && c == 'd' && d == 's');
+    }
+    const size_t total = len + (hasExt ? 0u : 4u);
+    if (total + 1u > outCap) return false;
+    std::memcpy(out, raw, len);
+    if (!hasExt) std::memcpy(out + len, ".4ds", 4);
+    out[total] = '\0';
+    return true;
+}
+
+uint32_t ResolveSpawnAmmo(int requested, int32_t defVal) {
+    if (requested >= 0) return static_cast<uint32_t>(requested);
+    return defVal > 0 ? static_cast<uint32_t>(defVal) : 0u;
+}
+
+void InitSpawnedPickup(Pickup &pickup, void *frame, const MmlVec3 &pos,
+                       uint32_t item, uint32_t loaded, uint32_t reserve) {
+    std::memset(&pickup, 0, sizeof(pickup));
+    pickup.position = {pos.x, pos.y + 0.4f, pos.z};
+    pickup.reachSquared = 0.5f;
+    pickup.flags = 3u;
+    pickup.frame = frame;
+    pickup.item = item;
+    pickup.loaded = loaded;
+    pickup.reserve = reserve;
+    pickup.self = &pickup;
+}
+
+bool DroppedItemSpawnReady() {
+#ifdef MML_ENGINE_PORT
+    const auto &w = engine::world;
+    return EngineDropsReady() && EngineUseAddReady() && w.scene &&
+           w.frames && w.frames->access && w.frames->update &&
+           w.inventory && w.inventory->size >= offsetof(MmlEngineInventory, publish) &&
+           w.inventory->table && w.inventory->allocate &&
+           w.resources && w.resources->size >= offsetof(MmlEngineResources, create_show) &&
+           w.resources->create && w.resources->model && w.resources->sector &&
+           w.factory && w.factory->size >= offsetof(MmlEngineActors, orient) &&
+           w.factory->release && w.factory->unlink;
+#else
+    return g_available && game::g_exe && E().items && E().gameNew &&
+           E().i3dDriver && E().drvCreateFrame && E().modelCache && E().modelOpen &&
+           E().frameSetPos && E().sceneMoved && E().frameBounds && oAdd;
+#endif
+}
+
+#ifndef MML_ENGINE_PORT
+template <class F> bool GuardedDropped(const F &f) {
+    __try { f(); return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+#endif
+
+uint32_t DroppedItemSpawn(MmlMod *mod, int item, int loaded, int reserve,
+                          const MmlVec3 *position, const float rotation[4]) {
+    (void)mod;
+    if (!position || !OnThread() || MissionState() != MML_MISSION_RUNNING || g_settling != 0 ||
+        !DroppedItemSpawnReady()) return 0u;
+    float normQuat[4]{};
+    char rawModel[40]{};
+    char modelBuf[64]{};
+    int32_t defLoaded = 0, defReserve = 0;
+#ifdef MML_ENGINE_PORT
+    void *scene = nullptr;
+    if (!EngineUseHasRegistry() || !engine::attempt([&] { scene = engine::world.scene(); }) || !scene) return 0u;
+    const void *tablePtr = nullptr;
+    unsigned countUnsigned = 0u;
+    if (!engine::attempt([&] { countUnsigned = engine::world.inventory->table(&tablePtr); })) return 0u;
+    const int count = countUnsigned > static_cast<unsigned>(INT_MAX) ? INT_MAX : static_cast<int>(countUnsigned);
+    if (!tablePtr || !ValidateSpawnArgs(item, count, position, rotation, normQuat)) return 0u;
+    const uintptr_t recAddr = reinterpret_cast<uintptr_t>(tablePtr) + static_cast<size_t>(item) * 188u;
+    if (!MemRead(recAddr + 0x24u, rawModel, sizeof(rawModel)) ||
+        !MemRead(recAddr + 0x60u, &defLoaded, sizeof(defLoaded)) ||
+        !MemRead(recAddr + 0x64u, &defReserve, sizeof(defReserve))) return 0u;
+    if (!NormalizeItemModelName(rawModel, sizeof(rawModel), modelBuf, sizeof(modelBuf))) return 0u;
+    const uint32_t finalLoaded = ResolveSpawnAmmo(loaded, defLoaded);
+    const uint32_t finalReserve = ResolveSpawnAmmo(reserve, defReserve);
+    void *frame = nullptr;
+    int opened = -1;
+    bool placed = false;
+    auto releaseFrame = [&] {
+        if (!frame) return;
+        if (placed) engine::attempt([&] { engine::world.factory->unlink(frame); });
+        engine::attempt([&] { engine::world.factory->release(frame); });
+        frame = nullptr;
+    };
+    if (!engine::attempt([&] {
+        frame = engine::world.resources->create(9);
+        if (frame) opened = engine::world.resources->model(frame, modelBuf);
+    }) || !frame || opened != 0) {
+        releaseFrame();
+        return 0u;
+    }
+    const V3 vpos{position->x, position->y, position->z};
+    const Q desired{normQuat[0], normQuat[1], normQuat[2], normQuat[3]};
+    const V3 scale{1.0f, 1.0f, 1.0f};
+    if (!engine::attempt([&] {
+        placed = engine::placeFrame(frame, &vpos, &desired, &scale);
+        if (placed) engine::world.resources->sector(frame);
+    }) || !placed) {
+        releaseFrame();
+        return 0u;
+    }
+    Pickup *pickup = nullptr;
+    if (!engine::attempt([&] {
+        pickup = static_cast<Pickup *>(engine::world.inventory->allocate(static_cast<unsigned>(sizeof(Pickup))));
+    }) || !pickup) {
+        releaseFrame();
+        return 0u;
+    }
+    InitSpawnedPickup(*pickup, frame, *position, static_cast<uint32_t>(item), finalLoaded, finalReserve);
+    if (!EngineUseAdd(pickup)) {
+        releaseFrame();
+        return 0u;
+    }
+#else
+    void *world = game::Game();
+    void *mission = game::Mission();
+    void *scene = nullptr;
+    void *driver = nullptr;
+    if (!world || !mission ||
+        !GuardedDropped([&] {
+            scene = game::at<void *>(mission, game::kMissionScene);
+            driver = *reinterpret_cast<void **>(E().i3dDriver);
+        }) || !scene || !driver) return 0u;
+    uint8_t *tablePtr = nullptr;
+    int count = 0;
+    if (!MemRead(E().items, &tablePtr, sizeof(tablePtr)) ||
+        !MemRead(E().items + sizeof(void *), &count, sizeof(count))) return 0u;
+    if (!tablePtr || !ValidateSpawnArgs(item, count, position, rotation, normQuat)) return 0u;
+    const uintptr_t recAddr = reinterpret_cast<uintptr_t>(tablePtr) + static_cast<size_t>(item) * 188u;
+    if (!MemRead(recAddr + 0x24u, rawModel, sizeof(rawModel)) ||
+        !MemRead(recAddr + 0x60u, &defLoaded, sizeof(defLoaded)) ||
+        !MemRead(recAddr + 0x64u, &defReserve, sizeof(defReserve))) return 0u;
+    if (!NormalizeItemModelName(rawModel, sizeof(rawModel), modelBuf, sizeof(modelBuf))) return 0u;
+    const uint32_t finalLoaded = ResolveSpawnAmmo(loaded, defLoaded);
+    const uint32_t finalReserve = ResolveSpawnAmmo(reserve, defReserve);
+    using CreateFrameFn = void *(__stdcall *)(void *, int);
+    using OpenFn = int(__fastcall *)(uintptr_t, void *, void *, const char *, int, int, int, int);
+    using ReleaseFn = int(__stdcall *)(void *);
+    using LinkToFn = int(__stdcall *)(void *, void *, uint32_t);
+    using UpdateFn = int(__stdcall *)(void *);
+    using SetPosFn = void(__fastcall *)(void *, void *, const V3 *);
+    using NewFn = void *(__cdecl *)(size_t);
+    constexpr int kVtRelease = 0x00, kVtUpdate = 0x18, kVtLinkTo = 0x2C;
+    auto vt = [](void *obj, int off) -> void * { return (*reinterpret_cast<void ***>(obj))[off / 4]; };
+    void *frame = nullptr;
+    int opened = -1;
+    bool linkedToScene = false;
+    auto releaseFrame = [&] {
+        if (!frame) return;
+        GuardedDropped([&] { reinterpret_cast<LinkToFn>(vt(frame, kVtLinkTo))(frame, nullptr, 0); });
+        if (linkedToScene && scene) {
+            GuardedDropped([&] {
+                if (game::at<void *>(frame, 0x10C) == scene)
+                    reinterpret_cast<int(__stdcall *)(void *, void *)>(vt(scene, 0x60))(scene, frame);
+            });
+        }
+        GuardedDropped([&] { reinterpret_cast<ReleaseFn>(vt(frame, kVtRelease))(frame); });
+        frame = nullptr;
+        linkedToScene = false;
+    };
+    if (!GuardedDropped([&] {
+        frame = reinterpret_cast<CreateFrameFn>(vt(driver, E().drvCreateFrame))(driver, 9);
+        if (frame) opened = reinterpret_cast<OpenFn>(E().modelOpen)(E().modelCache, nullptr, frame, modelBuf, 0, 0, 0, 0);
+    }) || !frame || opened != 0) {
+        releaseFrame();
+        return 0u;
+    }
+    const V3 vpos{position->x, position->y, position->z};
+    const Q desired{normQuat[0], normQuat[1], normQuat[2], normQuat[3]};
+    if (!GuardedDropped([&] {
+        game::SetLocalRotation(frame, desired);
+        float *s = &game::at<float>(frame, game::kFrameScale);
+        s[0] = 1.0f; s[1] = 1.0f; s[2] = 1.0f;
+        uint32_t &fl = game::at<uint32_t>(frame, game::kFrameFlags);
+        fl = (fl & 0xBFFFFEC3u) | 0x40000008u;
+        reinterpret_cast<SetPosFn>(E().frameSetPos)(frame, nullptr, &vpos);
+        reinterpret_cast<UpdateFn>(vt(frame, kVtUpdate))(frame);
+        linkedToScene = true;
+        reinterpret_cast<SceneMovedFn>(E().sceneMoved)(scene, nullptr, frame);
+    })) {
+        releaseFrame();
+        return 0u;
+    }
+    Pickup *pickup = nullptr;
+    if (!GuardedDropped([&] {
+        pickup = static_cast<Pickup *>(reinterpret_cast<NewFn>(E().gameNew)(sizeof(Pickup)));
+    }) || !pickup) {
+        releaseFrame();
+        return 0u;
+    }
+    InitSpawnedPickup(*pickup, frame, *position, static_cast<uint32_t>(item), finalLoaded, finalReserve);
+    auto *registry = static_cast<uint8_t *>(world) + 0x29EC;
+    if (!GuardedDropped([&] { oAdd(registry, pickup); })) {
+        releaseFrame();
+        return 0u;
+    }
+#endif
+    Registered(pickup, MML_DROP_PICKUP);
+    const auto it = std::find_if(g_drops.begin(), g_drops.end(),
+                                 [pickup](const Drop &drop) { return drop.pickup == pickup; });
+    return it != g_drops.end() ? it->id : 0u;
 }
 
 } // namespace host

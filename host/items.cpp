@@ -15,8 +15,11 @@
 // Bridge methods (game thread): items.state, items.define.
 #include "host.h"
 #include <algorithm>
+#include <climits>
+#include <cmath>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <sstream>
 #include <vector>
@@ -282,7 +285,8 @@ std::string ItemOwner(int id) {
 }
 
 bool ItemsMethod(const std::string &method, const std::string &paramsJson, std::string *reply, bool *ok) {
-    if (method != "items.state" && method != "items.define" && method != "items.dropped" && method != "items.pickup")
+    if (method != "items.state" && method != "items.define" && method != "items.dropped" &&
+        method != "items.pickup" && method != "items.spawn")
         return false;
     *ok = false;
     json p = json::parse(paramsJson.empty() ? "null" : paramsJson, nullptr, false);
@@ -308,6 +312,73 @@ bool ItemsMethod(const std::string &method, const std::string &paramsJson, std::
             *reply = dump({{"items", list}});
         } else if (method == "items.pickup") {
             *reply = dump({{"collected", DroppedItemPickup(nullptr, p.value("id", 0u)) != 0}});
+        } else if (method == "items.spawn") {
+            auto parseInt32 = [&](const char *key, bool required, int defVal, int *out) -> bool {
+                if (!p.contains(key) || p[key].is_null()) {
+                    if (required) return false;
+                    *out = defVal;
+                    return true;
+                }
+                const json &v = p[key];
+                if (v.is_number_unsigned()) {
+                    const uint64_t u = v.get<uint64_t>();
+                    if (u > static_cast<uint64_t>(INT_MAX)) return false;
+                    *out = static_cast<int>(u);
+                    return true;
+                }
+                if (v.is_number_integer()) {
+                    const int64_t s = v.get<int64_t>();
+                    if (s < static_cast<int64_t>(INT_MIN) || s > static_cast<int64_t>(INT_MAX)) return false;
+                    *out = static_cast<int>(s);
+                    return true;
+                }
+                return false;
+            };
+            auto parseFloatArray = [](const json &arr, float *out, size_t n) -> bool {
+                if (!arr.is_array() || arr.size() != n) return false;
+                const double limit = static_cast<double>((std::numeric_limits<float>::max)());
+                for (size_t i = 0; i < n; ++i) {
+                    if (!arr[i].is_number()) return false;
+                    const double dv = arr[i].get<double>();
+                    if (!std::isfinite(dv) || std::fabs(dv) > limit) return false;
+                    out[i] = static_cast<float>(dv);
+                }
+                return true;
+            };
+            int item = 0, loaded = -1, reserve = -1;
+            if (!parseInt32("item", true, 0, &item)) {
+                *reply = "items.spawn: item must be a 32-bit integer";
+                return true;
+            }
+            if (!parseInt32("loaded", false, -1, &loaded)) {
+                *reply = "items.spawn: loaded must be a 32-bit integer";
+                return true;
+            }
+            if (!parseInt32("reserve", false, -1, &reserve)) {
+                *reply = "items.spawn: reserve must be a 32-bit integer";
+                return true;
+            }
+            float posArr[3]{};
+            if (!p.contains("pos") || !parseFloatArray(p["pos"], posArr, 3)) {
+                *reply = "items.spawn: pos must be [x, y, z] finite numbers";
+                return true;
+            }
+            const MmlVec3 pos{posArr[0], posArr[1], posArr[2]};
+            float rot[4]{};
+            bool hasRot = false;
+            if (p.contains("rotation") && !p["rotation"].is_null()) {
+                if (!parseFloatArray(p["rotation"], rot, 4)) {
+                    *reply = "items.spawn: rotation must be [w, x, y, z] finite numbers";
+                    return true;
+                }
+                hasRot = true;
+            }
+            const uint32_t id = DroppedItemSpawn(nullptr, item, loaded, reserve, &pos, hasRot ? rot : nullptr);
+            if (!id) {
+                *reply = "items.spawn refused";
+                return true;
+            }
+            *reply = dump({{"id", id}});
         } else if (method == "items.state") {
             Load();
             json list = json::array();

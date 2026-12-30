@@ -1026,6 +1026,12 @@ void InstallDroppedItems() {
     g_host.dropped_item_pickup = [](MmlMod *m, uint32_t id) -> int {
         return Alive(m) && !m->entry->faulted && DroppedItemPickup(m, id);
     };
+    if (DroppedItemSpawnReady()) {
+        g_host.dropped_item_spawn = [](MmlMod *m, int item, int loaded, int reserve,
+                                       const MmlVec3 *pos, const float rot[4]) -> uint32_t {
+            return Alive(m) && !m->entry->faulted ? DroppedItemSpawn(m, item, loaded, reserve, pos, rot) : 0u;
+        };
+    }
 }
 void InstallPropBodies() {
     g_host.prop_physics = H_PropPhysics;
@@ -2888,7 +2894,8 @@ bool ExecCommand(const std::string &method, const std::string &paramsJson, std::
          (method == "profile.progress" && g_host.profile_progress)) &&
         StatsMethod(method, paramsJson, reply, &ok)) return ok;
     if (((g_host.item_define && (method == "items.define" || method == "items.state")) ||
-         (g_host.dropped_items && (method == "items.dropped" || method == "items.pickup"))) &&
+         (g_host.dropped_items && (method == "items.dropped" || method == "items.pickup")) ||
+         (g_host.dropped_item_spawn && method == "items.spawn")) &&
         ItemsMethod(method, paramsJson, reply, &ok)) return ok;
     if (EngineWorldMethod(method, paramsJson, reply, &ok)) return ok;
     if (WorldMethod(method, paramsJson, reply, &ok)) return ok;

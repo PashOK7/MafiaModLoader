@@ -106,6 +106,21 @@ impl Host {
         host_fn!(self, dropped_item_pickup).is_some_and(|f| unsafe { f(self.module, id) } != 0)
     }
 
+    pub fn dropped_item_spawn(
+        &self,
+        item: i32,
+        loaded: i32,
+        reserve: i32,
+        position: &crate::Vec3,
+        rotation: Option<&[f32; 4]>,
+    ) -> Option<u32> {
+        let f = host_fn!(self, dropped_item_spawn)?;
+        let id = unsafe {
+            f(self.module, item, loaded, reserve, position, rotation.map_or(ptr::null(), |r| r.as_ptr()))
+        };
+        (id != 0).then_some(id)
+    }
+
     pub fn actor_state(&self, actor: Actor) -> Option<ActorState> {
         let f = host_fn!(self, actor_state)?;
         let mut state: ActorState = unsafe { core::mem::zeroed() };

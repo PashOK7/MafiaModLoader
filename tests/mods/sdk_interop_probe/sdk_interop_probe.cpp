@@ -1295,10 +1295,21 @@ int RoadProbe(const char *, MmlReply *reply, void *) {
 int DroppedItem(const char *args, MmlReply *reply, void *) {
     if (!MML_HAS(H, dropped_item_pickup)) return Reply(reply, {{"ok", false}});
     const auto p = json::parse(args);
-    const uint32_t id = p.at("id");
+    const uint32_t id = p.value("id", 0u);
     const auto op = p.at("op").get<std::string>();
     int ok = 0;
-    if (op == "state" && MML_HAS(H, dropped_items) && MML_HAS(H, dropped_item_state)) {
+    if (op == "spawn" && MML_HAS(H, dropped_item_spawn)) {
+        const auto position = Vec(p.at("pos"));
+        std::array<float, 4> rotation{1, 0, 0, 0};
+        const float *rotPtr = nullptr;
+        if (p.contains("rotation") && !p["rotation"].is_null()) {
+            rotation = p["rotation"].get<std::array<float, 4>>();
+            rotPtr = rotation.data();
+        }
+        const uint32_t spawned = H->dropped_item_spawn(
+            M, p.at("item").get<int>(), p.value("loaded", -1), p.value("reserve", -1), &position, rotPtr);
+        return Reply(reply, {{"ok", spawned != 0}, {"id", spawned}});
+    } else if (op == "state" && MML_HAS(H, dropped_items) && MML_HAS(H, dropped_item_state)) {
         MmlDroppedItem item{};
         item.size = sizeof item;
         if (!H->dropped_item_state(M, id, &item)) return Reply(reply, {{"ok", false}});
