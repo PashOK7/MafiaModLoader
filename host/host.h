@@ -826,6 +826,8 @@ bool DroppedItemImpactGroup(MmlMod *mod, void *frame, int *group);
 int DroppedItemPose(MmlMod *mod, uint32_t id, const MmlVec3 *position, const float rotation[4]);
 int DroppedItemGrab(MmlMod *mod, uint32_t id, bool held, const MmlVec3 *velocity);
 int DroppedItemPickup(MmlMod *mod, uint32_t id);
+bool DroppedItemSpawnReady();
+uint32_t DroppedItemSpawn(MmlMod *mod, int item, int loaded, int reserve, const MmlVec3 *position, const float rotation[4]);
 int ItemDefine(const std::string &mod, const MmlItemDef &def, std::string *err);   // the id, 0: refused
 int ItemAmmoCapacity(int item, int *magazine, int *reserve);
 int ItemFind(const std::string &mod, const std::string &name);

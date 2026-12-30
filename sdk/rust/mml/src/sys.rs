@@ -8575,11 +8575,21 @@ pub struct MmlHost {
             user: *mut ::core::ffi::c_void,
         ) -> ::core::ffi::c_int,
     >,
+    pub dropped_item_spawn: ::core::option::Option<
+        unsafe extern "C" fn(
+            mod_: *mut MmlMod,
+            item: ::core::ffi::c_int,
+            loaded: ::core::ffi::c_int,
+            reserve: ::core::ffi::c_int,
+            position: *const MmlVec3,
+            rotation: *const f32,
+        ) -> u32,
+    >,
 }
 #[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of MmlHost"][::core::mem::size_of::<MmlHost>() - 1340usize];
+    ["Size of MmlHost"][::core::mem::size_of::<MmlHost>() - 1344usize];
     ["Alignment of MmlHost"][::core::mem::align_of::<MmlHost>() - 4usize];
     ["Offset of field: MmlHost::size"][::core::mem::offset_of!(MmlHost, size) - 0usize];
     ["Offset of field: MmlHost::api_version"]
@@ -9187,11 +9197,13 @@ const _: () = {
         [::core::mem::offset_of!(MmlHost, car_gearbox_set) - 1332usize];
     ["Offset of field: MmlHost::car_gearbox_provider"]
         [::core::mem::offset_of!(MmlHost, car_gearbox_provider) - 1336usize];
+    ["Offset of field: MmlHost::dropped_item_spawn"]
+        [::core::mem::offset_of!(MmlHost, dropped_item_spawn) - 1340usize];
 };
 #[cfg(target_pointer_width = "64")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of MmlHost"][::core::mem::size_of::<MmlHost>() - 2672usize];
+    ["Size of MmlHost"][::core::mem::size_of::<MmlHost>() - 2680usize];
     ["Alignment of MmlHost"][::core::mem::align_of::<MmlHost>() - 8usize];
     ["Offset of field: MmlHost::size"][::core::mem::offset_of!(MmlHost, size) - 0usize];
     ["Offset of field: MmlHost::api_version"]
@@ -9809,6 +9821,8 @@ const _: () = {
         [::core::mem::offset_of!(MmlHost, car_gearbox_set) - 2656usize];
     ["Offset of field: MmlHost::car_gearbox_provider"]
         [::core::mem::offset_of!(MmlHost, car_gearbox_provider) - 2664usize];
+    ["Offset of field: MmlHost::dropped_item_spawn"]
+        [::core::mem::offset_of!(MmlHost, dropped_item_spawn) - 2672usize];
 };
 pub type MmlModLoadFn = ::core::option::Option<
     unsafe extern "C" fn(host: *const MmlHost, mod_: *mut MmlMod) -> ::core::ffi::c_int,

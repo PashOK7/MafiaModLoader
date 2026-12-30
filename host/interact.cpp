@@ -649,6 +649,14 @@ bool InteractMethod(const std::string &method, const std::string &paramsJson, st
 
 #ifdef MML_ENGINE_PORT
 bool EngineUseReady() { return actions.registry && EngineHudReady() && EngineZonesReady(); }
+bool EngineUseAddReady() { return actions.registry && actions.add; }
+bool EngineUseHasRegistry() { return Registry() != nullptr; }
+bool EngineUseAdd(void *record) {
+    if (!record || !EngineUseAddReady()) return false;
+    void *reg = Registry();
+    if (!reg) return false;
+    return engine::attempt([&] { actions.add(reg, record); });
+}
 bool EngineUseBind(const MmlEngineUse *p) {
     if (!p || p->size < sizeof actions || p->record_size != sizeof(UoRecord) ||
         !p->registry || !p->add || !p->erase) return false;

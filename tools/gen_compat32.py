@@ -78,7 +78,7 @@ def parse(header):
         callbacks["MmlProjectile" + part.capitalize() + "Fn"] = ("int", match[1])
     # Gearbox state and commands contain fixed-width values. Car handles are
     # tokens. Only the worker invokes the callback and owns its user pointer.
-    if len(methods) != 333:
+    if len(methods) != 334:
         raise ValueError("review any new MmlHost members for cross-process safety")
     return structs, methods, callbacks
 
