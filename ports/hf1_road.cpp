@@ -3,7 +3,7 @@
 #include "hf1_time.h"
 #include "../host/pacing.h"
 #include <windows.h>
-#include <MinHook.h>
+#include "hf1_hooks.h"
 #include <intrin.h>
 #include <cstring>
 
@@ -196,8 +196,7 @@ bool installRoad(const RoadSites &s, bool diagnostics, bool smooth) {
                     !splice(s.material, 7, Hf1GateRoadMaterial, Hf1OldRoadMaterial, Hf1NextRoadMaterial)))
         return false;
     return splice(s.rate, 5, Hf1GateWheelVelocity, Hf1OldWheelVelocity, Hf1NextWheelVelocity) &&
-           MH_CreateHook(s.wheels, reinterpret_cast<void *>(onWheels), reinterpret_cast<void **>(&wheelTest)) == MH_OK &&
-           MH_QueueEnableHook(s.wheels) == MH_OK;
+           queueEntry(s.wheels, onWheels, &wheelTest);
 }
 
 void resetRoad() {

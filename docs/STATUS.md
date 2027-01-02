@@ -7,6 +7,30 @@ and [FPS Unlock](../mods/examples/fps_unlock/x64.md). Both use the shared
 SDK. The current [retail release](https://github.com/PashOK7/MafiaModLoader/releases/tag/v0.1)
 is unchanged.
 
+## Local x64 ASI and Upscaler update on January 1, 2027
+
+The [optional x64 ASI](X64_STARTUP_PLAN.md) starts from all three tested
+Mafia 2027 launchers. Hf1's inner game requires its menu argument. MML
+still uses private DXVK. The [package guide](../tools/pack/README-MML-x64-ASI.txt)
+distinguishes a new installation from a December 25 portable update.
+Use the core-only update with the existing CMD if either WinMM filename
+is taken. Keep the retail ASI and retail mod folders. This local build
+has no new GitHub release.
+
+Upscaler binary 0.3.3 reports the active graphics adapter and actual
+provider. On a non-NVIDIA device a saved DLSS choice selects FSR when
+available. Explicit `fsr_version` choices use only providers listed for
+the device. The default remains automatic. Retail 1.0, retail 1.2,
+Mafia-RE x86 and Hf1 x64 passed the real-GPU Quality, DLAA, switch,
+reload and release checks on an RTX 3070. A new shutdown guard handles
+window close during scene loading. The x64 host permits SDK hooks at
+typed adapter entries, including all nine addresses that generated
+duplicate-hook warnings in the four January logs.
+
+The [remaining checks](ROADMAP.md#known-gaps) include a matching Radeon
+system, the original 26 mods and native DLSS Frame Generation. The exact
+cause of those reports is still unconfirmed. See the [January evidence](JOURNAL.md#2027-01-01-heavy-free-ride-and-window-close).
+
 ## Engine discovery and driver controls on December 23
 
 [Automatic discovery](DISCOVERY.md) passed both retail games and all three

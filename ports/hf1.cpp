@@ -68,6 +68,72 @@ std::string hex(const unsigned char *data, size_t count) {
     return result;
 }
 
+// The optional pixel path is independent of the required discovery set.
+// Look up the containing Create function through its verified Close call.
+// Four direct calls (base, mip, with and without a staging surface) must
+// converge on one conversion routine with the reviewed implementation.
+void *pixelWriter(HMODULE module, const void *closeCall) {
+    if (!closeCall) return nullptr;
+    DWORD64 base = 0;
+    auto entry = RtlLookupFunctionEntry(reinterpret_cast<DWORD64>(closeCall), &base, nullptr);
+    if (!entry || base != reinterpret_cast<DWORD64>(module) ||
+        entry->EndAddress - entry->BeginAddress > 65536) return nullptr;
+    auto *start = reinterpret_cast<unsigned char *>(base + entry->BeginAddress);
+    const auto length = entry->EndAddress - entry->BeginAddress;
+    unsigned char *target = nullptr;
+    unsigned calls = 0;
+    for (unsigned i = 4; i + 12 <= length; ++i) {
+        // mov [rsp+20h], eax or r15d followed by call rel32
+        if (start[i] != 0xe8 || start[i-4] != 0x89 || (start[i-3] != 0x44 && start[i-3] != 0x7c) ||
+            start[i-2] != 0x24 || start[i-1] != 0x20) continue;
+        if (std::memcmp(start+i+5, "\x0f\xb6\xf8", 3) &&
+            std::memcmp(start+i+5, "\x48\x8b\x4e\x28\x0f\xb6\xf8", 7)) continue;
+        int32_t rel;
+        std::memcpy(&rel, start + i + 1, 4);
+        auto p = reinterpret_cast<unsigned char *>(reinterpret_cast<uintptr_t>(start + i + 5) + rel);
+        if (target && p != target) return nullptr;
+        target = p;
+        ++calls;
+    }
+    if (calls != 4) return nullptr;
+    DWORD64 image = 0;
+    const auto pc = reinterpret_cast<DWORD64>(target);
+    auto body = RtlLookupFunctionEntry(pc, &image, nullptr);
+    if (!body || image != base || image + body->BeginAddress != pc) return nullptr;
+    std::array<unsigned char, 0xe26> code{};
+    if (!host::MemRead(pc, code.data(), code.size())) return nullptr;
+    // Normalize RIP displacements to the actual numeric constants and
+    // transform the switch entries to function-relative offsets.
+    for (int off : {0x1a, 0x103}) std::memset(code.data()+off, 0, 4);
+    for (int off : {0x15d, 0x164, 0xdf0, 0xdf4, 0xdf8, 0xdfc, 0xe00, 0xe04}) {
+        uint32_t rva;
+        std::memcpy(&rva, code.data()+off, 4);
+        rva -= body->BeginAddress;
+        std::memcpy(code.data()+off, &rva, 4);
+    }
+    for (int off : {0x21d,0x226,0x22f,0x343,0x40c,0x496,0x5fd,0x606,0x60f,0x618,0x621,
+                    0x67c,0x6c7,0x6e4,0x952,0x95b,0x964,0x96d,0x9db,0xa6c,0xb4c,0xbde,0xbf0}) {
+        int32_t rel;
+        std::memcpy(&rel, code.data()+off, 4);
+        auto address = pc + off + 4 + rel;
+        if (address < base || address - base > 0x1000000) return nullptr;
+        float value{};
+        if (off == 0x21d || off == 0x67c || off == 0x6c7 || off == 0x6e4 ||
+            off == 0x952 || off == 0x9db || off == 0xa6c || off == 0xbf0) {
+            double d{};
+            if (!host::MemRead(address, &d, sizeof d) || !(d == 4 || d == 8 || d == 128)) return nullptr;
+            value = static_cast<float>(d);
+        } else if (!host::MemRead(address, &value, sizeof value)) return nullptr;
+        std::memcpy(code.data()+off, &value, 4);
+    }
+    std::array<unsigned char,32> digest{};
+    if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, code.data(), static_cast<ULONG>(code.size()),
+                   digest.data(), static_cast<ULONG>(digest.size())) ||
+        hex(digest.data(),digest.size()) != "b408816cfdb5f5c7d9d20b0bf48d4b970a546427b8c45dfbdfa58676866e40bb")
+        return nullptr;
+    return target;
+}
+
 bool matchesFile(const std::wstring &path, const std::string &sha) {
     std::unique_ptr<FILE, decltype(&fclose)> f(_wfopen(path.c_str(), L"rb"), fclose);
     if (!f || _fseeki64(f.get(), 0, SEEK_END)) return false;
@@ -1373,6 +1439,10 @@ bool connect() {
             const auto &t = names.at("textureSearch");
             sites.lookup.textures = {address(t.at("scan"), ls), address(t.at("hit"), ls), address(t.at("miss"), ls)};
             sites.lookup.textureClose = address(t.at("close"), ls);
+            if (wcscmp(tier, L"native-pixels")) {
+                sites.lookup.pixelWriter = pixelWriter(ls, address(t.at("createClose"), ls));
+                if (!sites.lookup.pixelWriter) HLOG("Hf1 dither: unknown converter, using native pixels");
+            }
             sites.lookup.textureTable = reinterpret_cast<const void *>(reinterpret_cast<uintptr_t>(ls) + number(t.at("table")));
             if (load_lookup::mode() == load_lookup::Mode::Fast && wcscmp(tier, L"no-transfer") &&
                 wcscmp(tier, L"progress") && wcscmp(tier, L"blink")) {

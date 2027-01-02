@@ -47,6 +47,12 @@ claims on exit, destruction, mission close, reload and fault.
    mml-sidecar64.exe: optional 64-bit halves, built with the x64 preset; hosted beside the 32-bit game
 ```
 
+The [optional x64 ASI](X64_STARTUP_PLAN.md) validates the game and
+installation outside DllMain. It selects the same private renderer used
+by managed startup. It does not initialize a second SDK host. A mixed
+installation stores the portable instance in `MML64/mml`. The process
+image, asset paths and working directory stay in the game folder.
+
 ## The host (`host/`)
 
 Reusable mechanisms have a shared, append-only SDK contract. The host checks ownership,
@@ -91,6 +97,14 @@ except the intro videos), on the game thread, where `LoadLibrary` is safe.
   one hooked outermost. Adding or removing a link only rewrites pointers (innermost first), so the game's bytes are
   written once and a running detour always has a valid next step. Tested in every load and unload order
   (`tests/run_tests.py`).
+- **Hf1 x64 shared entries** (`ports/hf1_hooks.h`, `host/hooks.cpp`).
+  The adapter registers a typed function and its existing continuation
+  before mods load. It stays outermost to preserve native caller checks.
+  The first mod redirects the continuation through the normal chain.
+  Unloading the last consumer restores the exact original continuation.
+  Batch rollback and shutdown retire the registrations with the adapter.
+  Internal assembly gates remain private. `hooks.list` marks the first
+  link with `engine:true` even with no mod attached.
 - **Mods** (`mods.cpp`, `lifecycle.cpp`). Each load of a mod runs from its own folder,
   `mml\live\<id>_<pid>_<n>\`: its DLL (as `mod_<id>_<pid>_<n>.dll`) and copies of the other DLLs of its folder (its
   libraries, found next to it by `LOAD_WITH_ALTERED_SEARCH_PATH`; the folder is also the DLL directory during
@@ -109,6 +123,10 @@ except the intro videos), on the game thread, where `LoadLibrary` is safe.
   sidecar process; channels and shared textures connect it to the 32-bit owner. Build with the x64 preset.
   Host ownership/fault/unload handling stays separate from the mod's policy. `sidecar.state` reports the
   actual process/half state; the full contract is MODDING's "64-bit halves" section.
+  The helper owns `mml/live64` independently of the host's `mml/live`.
+  [Working copy recovery](MODDING.md#64-bit-halves-the-sidecar) runs on its
+  first hello, before loading a half. Retail can terminate the entire job on
+  process exit. Do not rely on an unload callback for disk cleanup.
 - **The bridge** (`bridge.cpp`): see `PROTOCOL.md`. Memory and log methods answer on the bridge's thread (even while
   the game thread hangs); mod commands wait for the game thread's next frame.
 - **Crashes** (`crash.cpp`): an unhandled exception is logged (module+offset, registers, a stack scan) and written as

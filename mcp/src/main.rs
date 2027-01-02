@@ -158,7 +158,7 @@ struct CloseArgs {
     /// Kill at once instead of asking the window to close first.
     #[serde(default)]
     force: Option<bool>,
-    /// Seconds to allow a graceful exit before forcing it (1..120, default 10).
+    /// Seconds to allow a graceful exit before forcing it (1..120, default 120 on Mafia-RE x64 and 10 otherwise).
     #[serde(default)]
     wait_s: Option<u32>,
 }
@@ -1057,9 +1057,19 @@ impl Server {
     /// Close the game by its bridge PID. Wait for process exit, including after a forced stop.
     #[tool(annotations(destructive_hint = true))]
     async fn game_close(&self, Parameters(a): Parameters<CloseArgs>) -> Out {
-        let pid = game::bridge_pid().ok_or("no mml\\bridge.json: the game has not run with the loader")?;
+        let (pid, wait_s) = game::close_target(a.wait_s).ok_or("no mml\\bridge.json: the game has not run with the loader")?;
         if !game::alive(pid) { return Ok(format!("pid {pid} is not running")); }
-        let r = game::close(pid, a.force.unwrap_or(false), a.wait_s.unwrap_or(10)).await;
+        if let Some(game) = game::portable_game(&game::game_dir()?) {
+            // A stale bridge and a recycled PID must not close another
+            // executable in a folder shared by several game variants.
+            let pong = self.bridge.call("ping", json!({}), 3000).await?;
+            let dir = pong["game_dir"].as_str().and_then(|d| std::fs::canonicalize(d).ok());
+            if pong["pid"] != pid || pong["engine_port"] != true || pong["build"] != "mafia-re-x64" ||
+                dir.is_none() || dir != game.canonicalize().ok() {
+                return Err("portable bridge does not belong to this game".into());
+            }
+        }
+        let r = game::close(pid, a.force.unwrap_or(false), wait_s).await;
         self.bridge.reset().await;
         r
     }

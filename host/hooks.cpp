@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include "MinHook.h"
 #ifdef _WIN64
@@ -38,11 +39,24 @@ struct Chain {
     uintptr_t target = 0;
     uint8_t *thunk = nullptr;
 #ifdef _WIN64
-    void *volatile &head() { return *reinterpret_cast<void *volatile *>(thunk + 8); }
+    // A verified engine adapter can already own this entry. Its original
+    // call is the head of the mod chain. Only that pointer is changed.
+    void **continuation = nullptr;
+    void *engineCallback = nullptr;
+    void *volatile &head() {
+        return continuation ? *continuation : *reinterpret_cast<void *volatile *>(thunk + 8);
+    }
 #else
     void *volatile entry = nullptr;
     void *volatile &head() { return entry; }
 #endif
+    bool delegated() const {
+#ifdef _WIN64
+        return continuation != nullptr;
+#else
+        return false;
+#endif
+    }
     void *trampoline = nullptr;        // MinHook's: the game's code
     std::vector<Link> links;           // outermost first
 };
@@ -434,6 +448,43 @@ std::string PatchList() {
     return out + "]";
 }
 
+#if defined(_WIN64) && defined(MML_ENGINE_PORT)
+// Called during the adapter's batch setup, before publishing any mod.
+// Keep the host callback outermost. Some of its decisions require the
+// native caller and must never see a mod's return address instead.
+bool ShareEngineEntry(void *site, void *callback, void **continuation) {
+    if (!site || !callback || !continuation || !*continuation) return false;
+    const auto target = reinterpret_cast<uintptr_t>(site);
+    std::lock_guard<std::recursive_mutex> lk(g_mx);
+    if (Find(target)) return false;
+    for (const auto *c : g_chains)
+        if (c->continuation == continuation) return false;
+    auto c = std::make_unique<Chain>();
+    c->target = target;
+    c->continuation = continuation;
+    c->engineCallback = callback;
+    c->trampoline = *continuation;
+    g_chains.push_back(c.get());
+    TrampolineSet(c->trampoline, target);
+    c.release();
+    return true;
+}
+
+// The enclosing adapter owns batch activation, rollback and teardown.
+// No individual mod owns the engine entry, including the last one out.
+void ForgetEngineEntries() {
+    std::lock_guard<std::recursive_mutex> lk(g_mx);
+    for (auto it = g_chains.begin(); it != g_chains.end();) {
+        auto *c = *it;
+        if (!c->delegated()) { ++it; continue; }
+        c->head() = c->trampoline;
+        TrampolineClear(c->trampoline);
+        it = g_chains.erase(it);
+        delete c;
+    }
+}
+#endif
+
 bool HookAdd(MmlMod *owner, uintptr_t target, void *detour, void **original, std::string *err) {
     return AddLink(owner, target, detour, original, kMiddle, err);
 }
@@ -465,7 +516,7 @@ bool RemoveLinks(MmlMod *owner, uintptr_t target, void *detour) {
         g_freeMids.push_back(e);
     }
     Relink(c);
-    if (c->links.empty()) {
+    if (c->links.empty() && !c->delegated()) {
         MH_DisableHook(reinterpret_cast<void *>(target));
         TrampolineClear(c->trampoline);
         MH_RemoveHook(reinterpret_cast<void *>(target));
@@ -495,8 +546,13 @@ std::string HookList() {
     for (size_t i = 0; i < g_chains.size(); i++) {
         const Chain *c = g_chains[i];
         out += (i ? "," : "") + std::string("{\"target\":\"") + DescribeAddress(c->target) + "\",\"links\":[";
+#if defined(_WIN64) && defined(MML_ENGINE_PORT)
+        if (c->delegated())
+            out += "{\"owner\":\"host\",\"engine\":true,\"detour\":\"" +
+                   DescribeAddress(reinterpret_cast<uintptr_t>(c->engineCallback)) + "\"}";
+#endif
         for (size_t k = 0; k < c->links.size(); k++)
-            out += (k ? "," : "") + std::string("{\"owner\":\"") + (c->links[k].owner ? ModIdOf(c->links[k].owner) : "host") +
+            out += (k || c->delegated() ? "," : "") + std::string("{\"owner\":\"") + (c->links[k].owner ? ModIdOf(c->links[k].owner) : "host") +
                    "\",\"detour\":\"" +
                    DescribeAddress(c->links[k].mid ? reinterpret_cast<uintptr_t>(c->links[k].mid->fn) : reinterpret_cast<uintptr_t>(c->links[k].detour)) +
                    (c->links[k].mid ? "\",\"mid\":true}" : "\"}");

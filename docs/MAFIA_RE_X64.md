@@ -1429,6 +1429,23 @@ driver and device reset paths. The menu-entry harness checks the
 process exit code after the adapter stops logging.
 Unsupported assets, live frames and changing state stay with Hf1.
 
+**Window close during loading.** The 2027 Mods LS3D progress code also
+pumps window messages from inside scene loading. A WM_CLOSE there took
+the graph shutdown path while the loader still owned the scene. The
+process recorded an orderly host stop, then failed at lsv73+5e31c in a
+late scene release during C runtime shutdown. The local stack contained
+the graph close return at +75186 and the game scene release at +1468e5.
+
+The x64 adapter subclasses the game's own top-level window on its owner
+thread. Store one request while scene work or rendering is in progress.
+Resume by posting the original WM_CLOSE at a safe outer boundary. Retry
+on a full message queue. Keep ordinary exits synchronous and leave
+destroy and session messages alone. The graph path still calls the
+engine's own Close and UnInit. Check both the load trace and the actual
+process exit code. The bridge can vanish before a late fault. For long
+loads the MCP close grace period defaults to 120 seconds on this port.
+An explicit wait_s still controls the deadline.
+
 For static block copies at Game+373a the call to Duplicate immediately
 precedes formatting the new instance name and SetName. Keep the copied
 hierarchy out of the name tree until then. Reuse an inherited name only

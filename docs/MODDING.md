@@ -461,6 +461,17 @@ and with dxwrapper. [Sniper Lens](../mods/examples/sniper_lens/README.md) shows 
 
 ### Effects over the frame (the graphics bridge)
 
+To select a GPU provider, inspect the adapter of the delivered frame.
+Check `MML_GFX_HAS(f, adapter_device)` before reading the optional PCI
+`f->adapter_vendor` and `f->adapter_device` suffix. Zero means unknown.
+Rust callers use `GfxFrame::adapter_ids()`. This identifies the adapter
+matched to the game by LUID, which can differ from the desktop adapter.
+A vendor ID alone does not establish feature support. Query the backend
+and wait for a successful submission. If a different mod owns
+`gfx_upscale`, leave its motion, jitter and presentation requests alone.
+The [Upscaler example](../mods/examples/antialiasing/README.md) keeps
+a user's preference separate from the active provider.
+
 The owner-scoped `scene_atmosphere` / `scene_atmosphere_state` SDK service accepts explicit, copied physical
 parameters; weather tuning and palette policy belong to mods (see `docs/ATMOSPHERE_SDK.md` and the small
 `mods/examples/atmosphere` example). Its frame constants append `atmosphere`, `atmosphere_color`, `atmosphere_info`,
@@ -3016,6 +3027,15 @@ mod of files alone: `"type": "files"`).
 
 ### Commands, the log, state, hooks, services
 
+On verified Hf1 x64 function entries, `hooks.list` can show an initial
+host link with `engine:true`. A native mod using the SDK's existing
+`hook` interface shares the entry. The adapter runs first, then the
+registered mod callbacks in chain order if the adapter continues the
+call. Use the original function pointer provided by the SDK. It can
+change when another mod is unloaded. The adapter keeps the entry after
+the last mod leaves. This does not grant Win32 callbacks a native x64
+calling convention or share arbitrary internal instruction sites.
+
 - `H->command(M, "status", "help text", fn, user)`: agents call it as `<id>.status` with JSON params; reply JSON
   text with `H->reply_append`, or `H->reply_error`. Give every mod a `status`: it is how an agent sees inside.
 - `H->log(M, MML_LOG_INFO, "lap %.3f", t)`: `<game>\mml\logs\mml.log`, read with `log_tail`.
@@ -3240,6 +3260,19 @@ smallest half alone, `mods/examples/side_picture` a mod in two halves that hands
   next frame, a fault in the 64-bit half that half alone: `MOD_FAULTED` with `"half": "x64"`, `mod.reload` brings it
   back); with `"entry64"` alone it is a 64-bit half alone. `mods.list` shows the
   half under `x64`, `sidecar.state` the sidecar and every half.
+- **Working copies.** The helper creates a private directory under
+  `mml/live64/<id>_<helper-pid>_<generation>` for each load. Keep the
+  entry folder self-contained. Regular resources and dependent DLLs are
+  copied for hot reload. PDB files and `.dll.before-*` backups stay at
+  the source. Directory junctions and links in a payload are refused.
+  The helper removes the copy at unload and retries interrupted work at
+  its next start. A retail game can terminate the helper before unload.
+  Seeing the most recent copy after closing that game is expected.
+  Older unmarked folders require a matching mod DLL and only recognized
+  binary files. New folders use an ownership marker. Active processes,
+  ambiguous contents and locked files are protected. See `live64:` in
+  `mml/sidecar.log` for the cleanup counts. A portable install uses
+  `MML64/mml` independently. There is no need to disable the retail ASI.
 - **The build**: the 64-bit half is built by the `x64` preset (`cmake --preset x64`, `cmake --build --preset
   x64-release`), `mml_mod64(<id> <sources...>)` in `CMakeLists.txt` (into `build/x64/out/mml/mods/<id>/x64/`); the
   32-bit half by the usual `mml_add_mod`. `deploy` merges both outputs into the mod's folder and copies the sidecar

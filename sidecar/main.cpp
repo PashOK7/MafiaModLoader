@@ -28,6 +28,7 @@
 #include "mml/side.h"
 #include "channel.h"
 #include "ring.h"
+#include "live.h"
 
 #pragma comment(lib, "d3d12.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -496,36 +497,37 @@ void Faulted(Half *h, const char *in, DWORD code) {
 
 // ---- loading: from a fresh copy of the half's folder, as the loader's lifecycle.cpp does for 32-bit DLLs
 bool CopyTree(const std::wstring &from, const std::wstring &to, std::string *err) {
-    CreateDirectoryW(to.c_str(), nullptr);
-    WIN32_FIND_DATAW fd;
-    HANDLE f = FindFirstFileW((from + L"*").c_str(), &fd);
-    if (f == INVALID_HANDLE_VALUE) return true;
-    bool ok = true;
-    do {
+    std::vector<WIN32_FIND_DATAW> items;
+    if (!live64::List(from, items)) { *err = "cannot list " + Utf8(from); return false; }
+    for (const auto &fd : items) {
         std::wstring n = fd.cFileName;
-        if (n == L"." || n == L"..") continue;
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ok = CopyTree(from + n + L"\\", to + n + L"\\", err) && ok;
-        else if (!CopyFileW((from + n).c_str(), (to + n).c_str(), FALSE)) {
-            *err = "copying " + Utf8(n) + " failed (" + std::to_string(GetLastError()) + ")";
-            ok = false;
+        const auto src = from + L"\\" + n, dst = to + L"\\" + n;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+            *err = "unexpected link in the runtime folder: " + Utf8(n);
+            return false;
         }
-    } while (FindNextFileW(f, &fd));
-    FindClose(f);
-    return ok;
-}
-void RemoveTree(const std::wstring &dir) {
-    WIN32_FIND_DATAW fd;
-    HANDLE f = FindFirstFileW((dir + L"*").c_str(), &fd);
-    if (f != INVALID_HANDLE_VALUE) {
-        do {
-            std::wstring n = fd.cFileName;
-            if (n == L"." || n == L"..") continue;
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) RemoveTree(dir + n + L"\\");
-            else DeleteFileW((dir + n).c_str());
-        } while (FindNextFileW(f, &fd));
-        FindClose(f);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (!CreateDirectoryW(dst.c_str(), nullptr)) { *err = "cannot create " + Utf8(dst); return false; }
+            if (!CopyTree(src, dst, err)) return false;
+        } else {
+            // Debug symbols and deployment backups stay in the source tree.
+            if (live64::Ends(n, L".pdb") || n.find(L".dll.before-") != std::wstring::npos) continue;
+            if (!CopyFileW(src.c_str(), dst.c_str(), TRUE) ||
+                ((fd.dwFileAttributes & FILE_ATTRIBUTE_READONLY) && !SetFileAttributesW(dst.c_str(), FILE_ATTRIBUTE_NORMAL))) {
+                *err = "copying " + Utf8(n) + " failed (" + std::to_string(GetLastError()) + ")";
+                return false;
+            }
+        }
     }
-    RemoveDirectoryW(dir.c_str());
+    return true;
+}
+
+void RemoveTree(const std::wstring &dir) {
+    if (dir.empty()) return;
+    auto root = Wide(g_mmlDir + "live64");
+    live64::Handle parent(live64::Open(root, true, false));
+    if (!parent || !live64::Remove(dir.substr(0, dir.size() - 1), L""))
+        Logf(2, "live64: cleanup deferred for %s", Utf8(dir).c_str());
 }
 
 void Unload(const std::string &id, const char *why) {
@@ -565,12 +567,14 @@ void Load(const json &j) {
     size_t slash = entry.find_last_of('\\');
     std::string sub = slash == std::string::npos ? std::string() : entry.substr(0, slash + 1);
     std::string file = slash == std::string::npos ? entry : entry.substr(slash + 1);
-    char tag[160];
-    snprintf(tag, sizeof tag, "%s_%u_%u", id.c_str(), static_cast<unsigned>(GetCurrentProcessId()), h->generation);
-    h->liveDir = g_mmlDir + "live64\\" + tag + "\\";
-    CreateDirectoryW(Wide(g_mmlDir + "live64").c_str(), nullptr);
+    const auto copy = live64::Create(Wide(g_mmlDir + "live64"), Wide(id), h->generation);
+    if (copy.empty()) {
+        State(*h, "failed", "cannot create a private live64 directory");
+        return;
+    }
+    h->liveDir = Utf8(copy) + "\\";
     std::string err;
-    if (!CopyTree(Wide(h->dir + sub), Wide(h->liveDir), &err)) {
+    if (!CopyTree(Wide(h->dir + sub), copy, &err)) {
         State(*h, "failed", err);
         RemoveTree(Wide(h->liveDir));
         return;
@@ -687,7 +691,7 @@ int wmain(int argc, wchar_t **argv) {
     g_qEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     HANDLE reader = CreateThread(nullptr, 0, Reader, nullptr, 0, nullptr);
     Send(side::kReady, 0, {{"pid", GetCurrentProcessId()}, {"version", side::kVersion}});
-    bool quit = false;
+    bool quit = false, recovered = false;
     while (!quit) {
         HANDLE w[2] = {g_qEvent, g_game};
         DWORD r = WaitForMultipleObjects(2, w, FALSE, 200);
@@ -713,6 +717,13 @@ int wmain(int argc, wchar_t **argv) {
                     g_haveLuid = true;
                 }
                 Logf(1, "mml-sidecar64 %u for the game %u (%s), %s", GetCurrentProcessId(), g_gamePid, g_build.c_str(), g_gameDir.c_str());
+                if (!recovered && !g_mmlDir.empty()) {
+                    recovered = true;
+                    auto start = GetTickCount64();
+                    auto result = live64::Recover(Wide(g_mmlDir + "live64"));
+                    Logf(1, "live64: removed %u, busy %u, kept %u (%llu ms)",
+                         result.removed, result.busy, result.kept, GetTickCount64() - start);
+                }
                 break;
             case side::kAdapter:
                 if (j.contains("luid") && j["luid"].is_array() && j["luid"].size() == 2) {

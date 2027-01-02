@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const X86: &str = "mafia-re-x86";
 const X64: &str = "mafia-re-x64";
@@ -14,6 +14,10 @@ const RUNTIME: &str = r"mml\runtime\mafia-re-x64";
 
 fn amd64(path: &Path) -> std::io::Result<bool> {
     architecture(std::fs::File::open(path)?)
+}
+
+pub fn native_x64(path: &Path) -> bool {
+    amd64(path).unwrap_or(false)
 }
 
 fn architecture(mut file: impl Read + Seek) -> std::io::Result<bool> {
@@ -37,7 +41,7 @@ fn architecture(mut file: impl Read + Seek) -> std::io::Result<bool> {
 
 fn registered(dir: &Path, build: Option<&str>) -> bool {
     crate::game::labs().iter().any(|(id, path)| {
-        let family = if id.starts_with("mafia-re-x64-") { X64 } else { id.as_str() };
+        let family = if id.starts_with("mafia-re-x64-") || id.ends_with(":MML64") { X64 } else { id.as_str() };
         matches!(family, X86 | X64) && build.is_none_or(|b| b == family)
             && path.canonicalize().is_ok_and(|p| Some(p) == dir.canonicalize().ok())
     })
@@ -101,6 +105,7 @@ fn verify_installation(dir: &Path, identity: &Value) -> Result<String, String> {
 pub struct Launch {
     pub build: &'static str,
     pub executable: String,
+    pub directory: PathBuf,
     pub defer_window: bool,
     pub args: &'static str,
     pub environment: Option<Vec<u16>>,
@@ -124,13 +129,17 @@ impl Drop for WindowStart {
     }
 }
 
+fn startup_binary(path: &Path) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|e| format!("cannot read x64 startup host {} ({e})", path.display()))
+}
+
 pub fn window_start(dir: &Path) -> Result<WindowStart, String> {
     use windows_sys::Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
     let path = dir.join(RUNTIME).join("MmlEngine.dll");
     // Only the local, verified host may run inside the server. No module
     // from the game's search path is accepted as a dependent library.
     let local = crate::game::repo_root().ok_or("missing MML repo")?.join("build/ports-x64/out/Release/MmlEngine.dll");
-    if std::fs::read(&local).map_err(|e| e.to_string())? != std::fs::read(&path).map_err(|e| e.to_string())? {
+    if startup_binary(&local)? != startup_binary(&path)? {
         return Err("background launch needs the x64 host staged from this build".into());
     }
     let dll: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -169,15 +178,45 @@ impl WindowStart {
     }
 }
 
+// The same per-installation switches as the desktop launcher. A profile
+// selected in the desktop settings never replaces an explicit MCP request.
+#[derive(Default, Debug, PartialEq, Eq)]
+struct Assets {
+    loose: bool,
+    skip_preload: bool,
+}
+
+impl Assets {
+    fn read(dir: &Path) -> Result<Self, String> {
+        let path = dir.join("mml/launcher.json");
+        let bytes = match std::fs::read(&path) {
+            Ok(v) => v,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let config: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::parse(&config)
+    }
+
+    fn parse(config: &Value) -> Result<Self, String> {
+        let flag = |key: &str, default| match config.get(key) {
+            Some(Value::Bool(v)) => Ok(*v),
+            None if config.is_object() => Ok(default),
+            _ => Err(format!("expected optional boolean {key} in mml/launcher.json")),
+        };
+        Ok(Self { loose: flag("loose_files", false)?, skip_preload: !flag("preload_archives", true)? })
+    }
+}
+
 // CreateProcessW accepts a sorted UTF-16 block with a second terminating NUL.
 // No variables in the caller or in future retail game launches are changed.
-fn child_environment(dir: &Path, root: Option<&Path>, fullscreen: bool, background: bool, start: Option<&Value>) -> Vec<u16> {
+fn child_environment(dir: &Path, root: Option<&Path>, fullscreen: bool, background: bool, start: Option<&Value>, assets: Assets) -> Vec<u16> {
     let mut pairs: Vec<(OsString, OsString)> = std::env::vars_os()
         .filter(|(name, _)| {
-            !matches!(
-                name.to_string_lossy().to_ascii_uppercase().as_str(),
-                "MAFIA_RE_ROOT" | "MAFIA_RE_D3D8_X64" | "MAFIA_RE_FULLSCREEN" | "DXVK_LOG_PATH" | "MML_ENGINE_BACKGROUND" | "MML_ENGINE_START"
-            )
+            let key = name.to_string_lossy().to_ascii_uppercase();
+            if assets.skip_preload && key == "MML_HF1_LOAD" { return false; }
+            !matches!(key.as_str(), "MAFIA_RE_ROOT" | "MAFIA_RE_D3D8_X64" | "MAFIA_RE_FULLSCREEN"
+                | "DXVK_LOG_PATH" | "MML_ASI_PID" | "MML_ENGINE_BACKGROUND" | "MML_ENGINE_START" | "MAFIA_RE_MODS")
         })
         .collect();
     if let Some(req) = start {
@@ -185,6 +224,12 @@ fn child_environment(dir: &Path, root: Option<&Path>, fullscreen: bool, backgrou
     }
     if let Some(root) = root {
         pairs.push(("MAFIA_RE_ROOT".into(), root.into()));
+        if assets.loose {
+            pairs.push(("MAFIA_RE_MODS".into(), "1".into()));
+        }
+        if assets.skip_preload {
+            pairs.push(("MML_HF1_LOAD".into(), "no-preload".into()));
+        }
         pairs.push(("MAFIA_RE_D3D8_X64".into(), dir.join(RUNTIME).join("MmlD3D8.dll").into()));
         pairs.push(("DXVK_LOG_PATH".into(), dir.into()));
         if background && !fullscreen {
@@ -223,15 +268,20 @@ pub fn prepare(dir: &Path, fullscreen: Option<bool>, background: bool, start: Op
     if manifest["schema"] != 1 || !dir.is_absolute() || !registered(dir, Some(build)) {
         return Err(format!("expected a registered {build} lab and engine manifest schema 1"));
     }
+    let portable = crate::game::portable_game(dir);
+    if portable.is_some() && (build != X64 || manifest.get("discovery").is_none()) {
+        return Err("isolated MML64 requires a verified x64 discovery manifest".into());
+    }
+    let game = portable.unwrap_or(dir);
     let local = &manifest["files"];
     let runtime = if build == X64 { dir.join(RUNTIME) } else { dir.to_owned() };
     check(&runtime, "MmlEngine.dll", &local["MmlEngine.dll"])?;
     let executable = match manifest.get("discovery") {
-        Some(id) if build == X64 => verify_installation(dir, id)?,
+        Some(id) if build == X64 => verify_installation(game, id)?,
         Some(_) => return Err("unexpected discovery marker for source build".into()),
         None => "Game.exe".to_owned(),
     };
-    for path in [dir.join(&executable), runtime.join("MmlEngine.dll")] {
+    for path in [game.join(&executable), runtime.join("MmlEngine.dll")] {
         if amd64(&path).map_err(|e| e.to_string())? != (build == X64) {
             return Err(format!("architecture mismatch for {} in {build}", path.display()));
         }
@@ -243,8 +293,8 @@ pub fn prepare(dir: &Path, fullscreen: Option<bool>, background: bool, start: Op
         if fullscreen == Some(true) || !dir.join("A1.dta").is_file() {
             return Err("source lab needs its own game data and uses the game's display settings".into());
         }
-        return Ok(Some(Launch { build, executable, defer_window: false, args: "",
-            environment: Some(child_environment(dir, None, false, background, start)) }));
+        return Ok(Some(Launch { build, executable, directory: dir.to_owned(), defer_window: false, args: "",
+            environment: Some(child_environment(dir, None, false, background, start, Assets::default())) }));
     }
     if manifest.get("discovery").is_none() {
         let hf1: Value = serde_json::from_str(HF1).expect("embedded Hf1 fingerprints");
@@ -260,24 +310,32 @@ pub fn prepare(dir: &Path, fullscreen: Option<bool>, background: bool, start: Op
     }
     // Hf1 explicitly rejects a forward slash after the drive colon.
     let dir = std::path::absolute(dir).map_err(|e| e.to_string())?;
-    let root = if dir.join("A1.dta").is_file() { dir.as_path() }
-        else { dir.parent().ok_or("missing asset folder")? };
+    let game = std::path::absolute(game).map_err(|e| e.to_string())?;
+    let root = if game.join("A1.dta").is_file() { game.as_path() }
+        else { game.parent().ok_or("missing asset folder")? };
     let absolute = dir.join(RUNTIME).join("MmlD3D8.dll");
     let path: Vec<u16> = absolute.as_os_str().encode_wide().collect();
     if !root.join("A1.dta").is_file() || path.len() >= 32768 || path.get(1..3) != Some(&[58, 92][..]) {
         return Err("Hf1 needs A1.dta in the game directory or its parent and a drive-qualified Windows path".into());
     }
     Ok(Some(Launch {
-        build, executable,
+        build, executable, directory: game.clone(),
         defer_window: background && !fullscreen.unwrap_or(false),
         args: " --steam-menu",
-        environment: Some(child_environment(&dir, Some(root), fullscreen.unwrap_or(!background), background, start)),
+        environment: Some(child_environment(&dir, Some(root), fullscreen.unwrap_or(!background), background, start, Assets::read(&dir)?)),
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_startup_host_identifies_the_exact_location() {
+        let missing = Path::new(env!("CARGO_MANIFEST_DIR")).join("target")
+            .join(format!("missing-host-{}", std::process::id())).join("MmlEngine.dll");
+        assert!(startup_binary(&missing).unwrap_err().contains(&missing.display().to_string()));
+    }
 
     #[test]
     fn reject_missing_or_inconsistent_pe_headers() {
@@ -300,12 +358,38 @@ mod tests {
     }
 
     #[test]
+    fn loose_assets_are_explicit_and_local() {
+        use serde_json::json;
+        assert_eq!(Assets::parse(&json!({"profile":0})).unwrap(), Assets::default());
+        for v in [json!({"loose_files":"0"}), json!({"loose_files":null}), json!([]),
+                  json!({"preload_archives":0}), json!({"preload_archives":"false"})] {
+            assert!(Assets::parse(&v).is_err());
+        }
+        let root = Path::new(r"W:\Game assets");
+        let before = std::env::var_os("MAFIA_RE_MODS");
+        for loose in [true, false] {
+            for preload in [true, false] {
+                let assets = Assets::parse(&json!({"loose_files":loose, "preload_archives":preload})).unwrap();
+                assert_eq!(assets, Assets { loose, skip_preload: !preload });
+                let block = child_environment(root, Some(root), false, false, None, assets);
+                let vars: Vec<_> = block.split(|&v| v == 0).map(String::from_utf16_lossy).collect();
+                let matching = |key: &str| vars.iter().filter(|s| s.to_ascii_uppercase().starts_with(key))
+                    .map(String::as_str).collect::<Vec<_>>();
+                let mods = matching("MAFIA_RE_MODS=");
+                if loose { assert_eq!(mods, ["MAFIA_RE_MODS=1"]); } else { assert!(mods.is_empty()); }
+                if !preload { assert_eq!(matching("MML_HF1_LOAD="), ["MML_HF1_LOAD=no-preload"]); }
+            }
+        }
+        assert_eq!(before, std::env::var_os("MAFIA_RE_MODS"));
+    }
+
+    #[test]
     fn child_block_uses_only_the_selected_port() {
         let root = Path::new(r"W:\Game assets");
         let dir = root.join("Mafia-RE-x64");
         let saved = std::env::var_os("MAFIA_RE_D3D8_X64");
         for full in [true, false] {
-            let block = child_environment(&dir, Some(root), full, true, None);
+            let block = child_environment(&dir, Some(root), full, true, None, Assets::default());
             assert!(block.ends_with(&[0, 0]));
             let pairs: Vec<String> = block.split(|&x| x == 0).map(String::from_utf16_lossy).collect();
             assert!(pairs.contains(&r"MAFIA_RE_ROOT=W:\Game assets".to_string()));

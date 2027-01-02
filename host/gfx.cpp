@@ -128,6 +128,7 @@ ID3D11Device *g_dev11;
 ID3D11DeviceContext *g_ctx;
 unsigned g_generation;
 std::string g_state = "idle (no pass registered)", g_adapter;
+uint32_t g_adapterVendor, g_adapterDevice;
 bool g_failed;                     // set up or a frame failed: off until the device changes or gfx.reset
 // A device late at a hand-over (a mission's load: the textures sent up, shaders made) is not a failure: the frame goes
 // without the passes, the next frames too while that work runs (nothing shared is touched meanwhile), and the bridge
@@ -881,6 +882,8 @@ bool LoadD3d11() {
 
 // The Direct3D 11 device on the adapter the game renders with (matched by its LUID).
 bool MakeDevice11() {
+    g_adapter.clear();
+    g_adapterVendor = g_adapterDevice = 0;
     if (!LoadD3d11()) return Fail("d3d11.dll or dxgi.dll not found");
     D3DDEVICE_CREATION_PARAMETERS cp{};
     if (FAILED(g_dev9->GetCreationParameters(&cp))) return Fail("GetCreationParameters failed");
@@ -907,6 +910,8 @@ bool MakeDevice11() {
             char name[128];
             WideCharToMultiByte(CP_UTF8, 0, d.Description, -1, name, sizeof name, nullptr, nullptr);
             g_adapter = name;
+            g_adapterVendor = d.VendorId;
+            g_adapterDevice = d.DeviceId;
             break;
         }
         SafeRelease(adapter);
@@ -1590,6 +1595,8 @@ bool RunPasses(MmlGfxConstants &k, const PassTarget &t) {
     f.device = g_dev11;
     f.context = g_ctx;
     f.generation = g_generation;
+    f.adapter_vendor = g_adapterVendor;
+    f.adapter_device = g_adapterDevice;
     f.k = &k;
     f.constants = g_frameCB;
     f.depth = t.depth;
@@ -2481,6 +2488,8 @@ bool ShowFrame() {
         f.device = g_dev11;
         f.context = g_ctx;
         f.generation = g_generation;
+        f.adapter_vendor = g_adapterVendor;
+        f.adapter_device = g_adapterDevice;
         f.k = &g_k;
         f.constants = g_frameCB;
         f.depth = d.Width != g_w || d.Height != g_h ? nullptr : g_upMade ? g_upDepthSRV : g_depthSRV;   // (the frame's at its size)
@@ -3454,7 +3463,8 @@ bool GfxMethod(const std::string &method, const std::string &params, std::string
         : g_dev11 ? (wanted ? "on" : "on, no pass (the device is kept)")
         : !wanted ? "idle (no pass registered)"
         : !Device8() ? "idle (no device attached)" : "waiting for the mission's world";
-    json out = {{"state", state}, {"adapter", g_adapter}, {"size", {g_w, g_h}}, {"frames", g_frames}, {"generation", g_generation},
+    json out = {{"state", state}, {"adapter", g_adapter}, {"adapter_vendor", g_adapterVendor},
+                {"adapter_device", g_adapterDevice}, {"size", {g_w, g_h}}, {"frames", g_frames}, {"generation", g_generation},
                 {"passes", passes}, {"skipped", g_skipped}, {"not_our_depth", g_notOurDepth}, {"depth_redirects", g_depthRedirects},
                 {"late", {{"frames", g_lateFrames}, {"runs", g_lateRuns}, {"now", g_lateRun}}},
                 {"ms", {{"copy_9", r2(g_ms9)}, {"passes_11", r2(g_ms11)}, {"wait_11", r2(g_wait11)}, {"all", r2(g_msAll)},

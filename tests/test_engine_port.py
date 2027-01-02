@@ -35,6 +35,8 @@ def rust_mod(arch):
 
 
 class Port:
+    recovery_fixture = False
+
     def __init__(self, folder, arch):
         self.folder = folder
         self.build, self.width = ARCHES[arch]
@@ -390,7 +392,10 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(call("addr.describe", addr=hex(port.address))["abs"], port.address)
         self.assertTrue(call("log.tail", lines=8))
         self.assertTrue({"engine.state", "hello_c.status", "mem.read", "mod.reload"} <= names)
-        for method in ("mem.write", "native.call", "tap", "mod.deploy", "hooks.list"):
+        for method in ("hooks.list", "patches.list"):
+            self.assertIn(method, names)
+            self.assertIsInstance(call(method), list)
+        for method in ("mem.write", "native.call", "tap", "mod.deploy"):
             self.assertNotIn(method, names)
             call(method, fail=True)
         # No script VM on this stand-in. The shared protocol still documents it.
@@ -524,6 +529,17 @@ class EngineTest(unittest.TestCase):
 
         pid = ready()
         self.assertNotEqual(pid, port.pid)
+        live = port.mml / "live64"
+        if port.recovery_fixture:
+            self.assertFalse(port.old.parent.exists())
+            self.assertFalse(port.partial.parent.exists())
+            self.assertTrue(port.locked.exists())
+            port.hold.close()
+            directory, = live.glob(f"paired_{pid}_*")
+            self.assertEqual((directory / "assets/file.bin").read_bytes(), b"required")
+            self.assertFalse((directory / "test.PDB").exists())
+            self.assertFalse((directory / "test.dll.before-update").exists())
+            self.assertTrue((port.mods / "paired/x64/test.PDB").exists())
         self.assertEqual(call("hello_side.player"), call("player"))
         self.assertEqual(call("player")["pos"], [12.5, -3, 8])
         for step in range(3):
@@ -531,8 +547,12 @@ class EngineTest(unittest.TestCase):
                 call("mod.reload", id="paired")
                 self.assertEqual(ready(), pid)
             if step == 2:
+                active, = live.glob(f"paired_{pid}_*")
                 call("sidecar.restart")
                 self.assertNotEqual(ready(), pid)
+                self.assertFalse(active.exists())
+                if port.recovery_fixture:
+                    self.assertFalse(port.locked.parent.exists())
             self.assertTrue(call("paired.exchange"))
             self.assertTrue(call("paired.answer"))
         self.assertEqual(call("hello_side.player")["health"], 75)
@@ -865,6 +885,12 @@ class EngineTest(unittest.TestCase):
                 subprocess.run([binaries(arch) / "MmlDiscoveryTest.exe"], cwd=BUILD, timeout=10,
                                check=True, creationflags=subprocess.CREATE_NO_WINDOW)
 
+    def test_upscaler_selection_and_gpu_lifetime(self):
+        for arch in ARCHES:
+            with self.subTest(arch=arch):
+                subprocess.run([binaries(arch) / "EngineUpscalerTest.exe"], cwd=BUILD, timeout=10,
+                               check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+
     def test_driver_transmission(self):
         for arch in ARCHES:
             with self.subTest(arch=arch):
@@ -1052,16 +1078,68 @@ class EngineTest(unittest.TestCase):
         call("restore.delete", name="point")
 
     def test_world(self):
+        import _winapi
+
+        class Fixture(Port):
+            recovery_fixture = True
+
+            def prepare(self):
+                super().prepare()
+                # Stand in for a previous helper that is no longer alive.
+                with subprocess.Popen([sys.executable, "-B", "-c", "pass"]) as gone:
+                    gone.wait()
+                    old = gone.pid
+                live = self.mml / "live64"
+
+                def put(name, rel, content=b"test"):
+                    file = live / name / rel
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_bytes(content)
+                    return file
+
+                self.old = put(f"dlss_nr_{old}_1", "dlss_nr.dll")
+                put(self.old.parent.name, "dlss_nr.pdb")
+                self.active = put(f"dlss_nr_{os.getpid()}_1", "dlss_nr.dll")
+                self.other = put(f"notes_{old}_2", "notes.dll")
+                put(self.other.parent.name, "personal.txt")
+                self.unrelated = put(f"other_{old}_3", "wrong.dll")
+                self.bad = put("dlss_nr_429496729600_1", "dlss_nr.dll")
+                self.partial = put(f"paired_{old}_5", ".mml-live64-v1", b"")
+                put(self.partial.parent.name, "nested/partial.tmp")
+                self.locked = put(f"locked_{old}_1", "locked.dll")
+                self.hold = self.locked.open("rb")
+                self.outside = self.folder / "outside"
+                self.outside.mkdir()
+                (self.outside / "keep.dll").write_bytes(b"untouched")
+                link = put(f"link_{old}_1", ".mml-live64-v1", b"")
+                _winapi.CreateJunction(str(self.outside), str(link.parent / "junction"))
+                _winapi.CreateJunction(str(self.outside), str(live / f"keep_{old}_1"))
+                payload = self.mods / "paired/x64"
+                (payload / "test.PDB").write_bytes(b"symbols")
+                (payload / "test.dll.before-update").write_bytes(b"backup")
+                (payload / "assets").mkdir()
+                (payload / "assets/file.bin").write_bytes(b"required")
+                (payload / "assets/file.bin").chmod(0o444)
+
         with tempfile.TemporaryDirectory(dir=BUILD) as tmp, ExitStack() as stack:
-            pair = [Port(Path(tmp) / arch, arch) for arch in ARCHES]
+            pair = [Fixture(Path(tmp) / arch, arch) for arch in ARCHES]
             for port in pair:
                 port.world = True
                 stack.enter_context(port.running(False))
+                stack.callback(port.hold.close)
             for port in pair:
                 with self.subTest(build=port.build):
                     self.check_engine(port, False)
                     self.check_timers(port)
                     self.check_saves(port)
+            stack.close()
+            for port in pair:
+                live = port.mml / "live64"
+                self.assertFalse(list(live.glob("paired_*")))
+                self.assertFalse(list(live.glob("hello_side_*")))
+                for path in (port.active, port.other, port.unrelated, port.bad):
+                    self.assertEqual(path.read_bytes(), b"test")
+                self.assertEqual((port.outside / "keep.dll").read_bytes(), b"untouched")
 
 
 if __name__ == "__main__":

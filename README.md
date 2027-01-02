@@ -6,7 +6,7 @@ test a change and reload a mod while the game runs.
 
 | Game | Where to start |
 |---|---|
-| **Mafia-RE x64** · Toiko Hf1 and compatible derivatives | [Build and install](docs/HF1_QUICKSTART.md) or [check another installation](docs/DISCOVERY.md). Experimental native x64 support. |
+| **Mafia-RE x64** · Toiko Hf1 and compatible derivatives | [Build and install](docs/HF1_QUICKSTART.md), [optional x64 ASI](docs/X64_STARTUP_PLAN.md) or [check another installation](docs/DISCOVERY.md). Experimental native x64 support. |
 | **Retail 1.2 and 1.0** · Steam/GOG and original | [Player runtime](https://github.com/PashOK7/MafiaModLoader/releases/latest) or [build the retail loader](#retail-quick-start). |
 
 The loader [locates engine functions at startup](docs/DISCOVERY.md) on retail

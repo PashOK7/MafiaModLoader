@@ -1,7 +1,7 @@
 {
   "id": "antialiasing",
   "name": "Upscaler",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "type": "native",
   "entry": "antialiasing.dll",
   "entry64": "x64/antialiasing.dll",
@@ -26,6 +26,11 @@
           {"value": 3, "label": "Balanced"},
           {"value": 4, "label": "Performance"},
           {"value": 5, "label": "Ultra Performance"}
+        ]},
+        {"key": "fsr_version", "label": "FSR version", "options": [
+          {"value": 0, "label": "Auto"},
+          {"value": 3, "label": "3.x"},
+          {"value": 4, "label": "4.x"}
         ]}
       ]},
       {"title": "AMD FSR", "controls": [

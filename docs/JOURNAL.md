@@ -33905,3 +33905,514 @@ binaries can have different hashes. The clean build produced compiler
 warnings in existing code and dependencies. None mapped to an added
 source line. Publication scope is source, tests and documentation on
 `main`, without a new tag or a binary release.
+
+## 2026-12-24 Loose assets and x64 memory
+
+Tested a private, isolated copy of the Renegade asset pack with the
+Mafia 2027 x64 Mods executable (SHA-256
+`35fe75c96e18d81e357753bfa715b181e776588d94f33926dd234160f79c71ca`),
+its matching libraries and the native MML adapter. Discovery resolved
+842 bindings. The initial local manifest covered 13,559 files including
+9,039 map files, 192 models, 103 mission directories and 126 profile
+files. The game enumerated 118 saves. Verified all copied profile files
+against the source again after testing. No game files are shipped.
+
+The reader checks for a nonempty MAFIA_RE_MODS value. Both launch paths
+now take [asset settings](DISCOVERY.md#loose-assets-and-archive-preloading)
+from local JSON. The engine logged loose mission, map, model and table
+opens. The original pack lacked A0.dta and AB.dta. The initial log showed
+over 200 sound-open failures. Added verified copies from the owner's
+registered x64 data root. A second run restored common menu and ambient
+sounds. Some vehicle and menu names and animation lookups still failed.
+No substitute effects were generated. No claim of complete audio parity.
+
+The archive inventory needed 300.38 s with 8,491 unsupported entries,
+zero city block lists and zero scene lists on the initial copy. The first
+city submission took 88.94 s. With archive preloading off the same slot
+took 62.22 s under memory load before adding the two archives. Conditions
+differ, so these are observations only. The local launcher keeps loose
+files enabled and archive preloading off. This exposes 331 of the 333
+SDK functions on this build. The omitted functions are loading_model
+and loading_prioritize. The normal archive installation retains its defaults.
+
+A temporary native mod reserved one contiguous 4 GiB block inside the
+game, committed 64 MiB per command and wrote distinct tags at both ends
+of all 1,048,576 pages. QueryWorkingSetEx found the entire allocation
+resident before rechecking the tags in the menu and each mission. One
+process (62028) loaded all three saves successively without mod faults.
+Times below run from MISSION_OPEN to MISSION_LOADED, excluding later
+scripted cutscenes. Texture counts are distinct D3D9 2D handles seen
+in the first two stages of one sampled scene frame per mission.
+
+| Slot | Mission | Seconds | Private GiB | Working set GiB | Textures | Largest |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| 490 | mise18-saliery | 17.241 | 6.082 | 5.137 | 41 | 4096 x 4096 |
+| 375 | mise15-mesto | 72.079 | 10.067 | 7.299 | 127 | 4096 x 4096 |
+| 465 | mise17-vezeni | 23.434 | 6.660 | 5.447 | 183 | 4096 x 4096 |
+
+In the city the same device also allocated, filled and read back two
+separate A8R8G8B8 render-target textures, 4096 and 8192 square. All
+16,777,216 and 67,108,864 pixels matched. Its reported dimensional cap
+was 16384 per axis. The larger test bypassed the asset decoder. Neither
+the dimension nor the memory observations guarantee arbitrary texture
+budgets. The engine printed a 4081 MB texture memory estimate in one
+run. The test did not establish how the engine uses that estimate.
+After release the working set dropped to 1.447 GiB. Unloaded the mod,
+removed its test files and checked that a fresh launch had no probe.
+
+The Win32-only ASIs, retail Fusion Fix, ReShade and MKV intro playback
+were excluded. The local RTX 3070 used the native antialiasing mod with
+DLAA and no NR or frame generation, plus FPS Unlock with the source
+360 FPS limit and display. Both the rebuilt MCP and desktop launcher
+reached the menu with the final settings. The desktop menu took 12.6 s
+at 1024 x 768. A 5 s menu query during startup expired. The same process
+answered after initialization and rendered the menu with DLAA active.
+
+Two test issues surfaced. The primary timed harness could exit before
+the two-game smoke check ran. Moved that check before the expensive
+profile, benchmark and deploy steps, preserving the lifetime and all
+assertions. A long run also hid GAME_LOADED at sequence 1199 behind
+the checkpoint helper's first 900 unrelated events. Filtered for load
+events and paired the latest opening with its completion, with an offline
+repeated-load regression. Retested the same living prison scene, including
+the rifle event and 61 people. Validation passed for the eight Hf1 tests,
+20 release MCP unit tests, the complete MCP smoke suite and the desktop
+launcher's valid and invalid switch checks.
+
+## 2026-12-24 Large texture loading
+
+Profiled the unpacked x64 installation with the synthetic 4 GiB test mod
+removed. The first sampled city run took 86.552 s. Many game-thread
+samples were CRT remainders inside the LS3DF 16-bit pixel conversion.
+Checked the port source, actual calls, surface ABI, dither bit and four
+formats on the shifted binary. The optional lookup follows four calls
+from texture creation and checks the normalized routine. Other builds
+can continue through their own converter.
+
+The host now processes all four channels together, preserving the original
+error propagation and the 4444 remainder rule. Large buffered levels use
+a four-lane wavefront with three load-scoped CPU helpers. No worker calls
+the game or graphics API. Every cache hit compares all input bytes and
+the level description. The cache keeps no engine object, shrinks under
+memory pressure and limits replacement during a scan. Checks and runtime
+switches are in [Discovery](DISCOVERY.md#high-resolution-texture-loading).
+
+Also tested archive preloading on the unpacked copy. The new material
+filter skipped 2,903 speculative models. The archive worker still reached
+its memory guard at 975,318,563 bytes and fell back to the page reader.
+Kept archive warm-up off for this copy, with 331 SDK functions and the
+two preload-only functions unavailable. No change to archive defaults.
+
+The final A/B used one Release host in separate processes, no sampler,
+profile 0, 1024x768, DLAA and FPS Unlock. Both started from the menu.
+The control used `MML_HF1_NATIVE_PIXELS=1`. First entry refers to the
+process, with no attempt to flush the Windows file cache. Each cell is
+one observation in seconds. Mission time is MISSION_OPEN through
+MISSION_LOADED. Submission is the host's first frame submission after
+restore begins. Neither includes playing through the scripted intro.
+
+| Save | Native mission | Fast mission | Native submission | Fast submission |
+| --- | ---: | ---: | ---: | ---: |
+| 375 city | 76.838 | 22.957 | 76.919 | 23.061 |
+| 490 bar after city | 21.876 | 5.849 | 22.351 | 6.391 |
+| 375 city after bar | unmeasured | 16.153 | unmeasured | 16.250 |
+
+The repeated city reused 978.50 MP in 3,283 levels and converted
+256.79 MP. Cache held 6,144 MiB. The two saves had a living player,
+79 and 16 people respectively, advancing ticks and no mod faults.
+Separate native-output audit compared 360 menu, 5,326 city and 295
+additional levels with zero mismatches. The Release stand-in, five
+CTest targets, eight Hf1 tests and twelve consecutive pixel test repeats
+passed. The scalar reference tests include odd pitches, short and wide
+images, helper reuse, input changes outside the sampled key, pressure
+and eviction.
+
+The normal profile 4 archive lab reached RAM ready with 36,308 entries.
+Saves 375 and 490 measured 0.254 and 0.096 s against 0.256 and 0.095 s
+before the change. These single runs serve as smoke checks only. The
+desktop launcher passed its check and started the updated unpacked
+installation in the main menu with 118 saves, live DLAA, FPS Unlock,
+842 resolved discovery entries and no memory test mod. Both installed
+hosts matched the checked Release build. Local test data and backups
+are under the ignored build/loose-load-20261224 directory.
+
+## 2026-12-24 Loading screens and DLSS messages
+
+Restored native progress artwork in the unpacked x64 lab by enabling
+LoadRemover with `hide_progress=false` and `delay_first_frame=false`.
+Only the progress policy was claimed (4096). Updated the installed
+payload hashes and kept the generic host and vanilla lab policy unchanged.
+Changed the combined Upscaler's shipped `messages` default to false.
+This existing switch also hides on-screen DLSS warnings. Logging and the
+player's method and quality settings remain intact.
+
+The live restore traces recorded 42 of 79 progress draws for slot 375
+and 20 of 73 for slot 490. Both had early submission enabled, an active
+DLAA provider, no status line in the captured mission frame and no mod
+faults. The retail 1.0 and 1.2 config services both read false as the
+default and effective value in a temporary config-only check. Restored
+their original lab files. The unpacked desktop launcher passed its
+integrity check and restarted with the three mods in the main menu.
+Backups, captures and traces are under build/renegade-ui-20261224.
+
+## 2026-12-24 Unpacked x64 drag-and-drop package
+
+Built a local ZIP for the Mods executable of Mafia 2027 64-bit. Its
+nine game images matched the original distribution. The root contains
+PlayMML.exe, mml/ and a Russian installation guide. The launcher has
+a separate name to preserve existing game programs. Loose files are
+enabled, archive preload is off and the profile is left to the player.
+Only Upscaler, FPS Unlock and LoadRemover are packaged. Their defaults
+reproduce the tested DLAA, quiet notifications, 360 FPS cap, counter,
+early submission and visible loading screens. The installation has no
+mml/data overrides, game executables, game resources, saves, probes or logs.
+Included the matching graphics runtimes and third-party notices.
+
+The local artifact build/dist/MafiaModLoader-Renegade-x64.zip is
+263,104,430 bytes, SHA-256
+`cc920c97a84dea13ed64a2b02b358f41c55c4d29cf67c2b48c7a0358c0a43b95`.
+Verified all 31 ZIP entries and extracted hashes, 22 manifest payload
+files and the launcher's --check. Tested a separate registered copy of
+the original distribution with the game data, including A0 and AB. The
+first plain desktop launch reached the menu with no pre-existing saves.
+A second launch with separate profile fixtures loaded saves 375 and
+490 in 22.326 and 5.558 seconds respectively. Verified 842 bindings,
+three active mods, actual DLAA output, no mod faults, visible progress
+policy and unchanged package hashes after shutdown. The isolated test
+used its own lab configuration under build/renegade-drop-20261224.
+The ZIP remains local. No upload or delivery was performed.
+
+## 2026-12-24 Optional renderer by folder name
+
+Inspected the three Mafia 2027 managed launchers. Each selects m648.dll
+in MAFIA_RE_D3D8_X64. Their packaged DLLs have integrity checks. The
+scene libraries lsm64, lsv73, lsv74 and Toiko's LS3DF accept an explicit
+absolute renderer path (LoadLibraryExW flags 0x900) or use System32
+alone for d3d8.dll (0x800). This is renderer selection, with no evidence
+of a mod loader ban. The original launchers and game binaries are intact.
+
+Added the portable Mods command file documented in DISCOVERY.md. No
+new root EXE is needed. The isolated unpacked lab lacked the stock DXVK
+pair and config. Restored those missing files from the original archive
+after matching all three against the embedded files. The switch leaves
+the loose reader active even when the MML folder is renamed. A first
+launch attempt exited early. The final selector starts the game directly
+with ProcessStartInfo and a fixed working directory. It clears inherited
+PowerShell module paths for the Windows PowerShell utilities.
+
+With mml.off the live process showed a visible LS3D window, 282 loose
+file records including the main menu, the two stock DLLs, no MML modules,
+no new mml directory and no changes to the old MML log. After restoration
+the same command loaded the private DLLs, resolved 842 entries and ran
+DLAA, FPS Unlock and LoadRemover in the menu. The selector regression
+and eight Hf1 tests passed. The new private archive in build/dist is
+MafiaModLoader-Renegade-x64-Switch.zip, SHA-256
+`0a41632f530894dba7db41d499658a3172f6357a4f1f79016d582a22323bce22`.
+Verified the 31 entries, including byte identity of the installed payload
+with the prior ZIP. No external publication.
+
+## 2026-12-24 Unchanged x64 launch requirement
+
+The requested distribution must work from the player's usual EXE after
+copying files. Keep original EXEs and DLLs byte-identical. No additional
+start command, shortcut, system setting or cooperation from a particular
+build author. Renaming mml must disable the host. The previous renderer
+selector demonstrates the two modes but does not meet the launch goal.
+
+Retail MML has a separate ASI host and first-frame initialization.
+[Ultimate ASI Loader provides Win64 builds](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases).
+That alone does not demonstrate a compatible early ASI entry on any of
+the four x64 targets. The System32 check recorded above describes D3D8
+selection only. In ports/present.h the private renderer supplies factory
+and device events plus a game-thread frame pump. In ports/engine.cpp
+mml_engine_start creates mml and attempts Hf1 attachment only in the
+present path. An optional host must opt out before this call and provide
+equivalent lifecycle events. No new game binary or package was tested
+for this requirement.
+
+### Portable x64 coexistence
+
+2026-12-24. The temporary launch option is now allowed for Renegade.
+Compared the previous ZIP with the registered player's retail tree. It
+overlapped the three FPS Unlock files and mml-sidecar64.exe. All six
+ASI files in scripts are PE32 (machine 0x14c). Preserve the files and
+qualify their functionality separately. No retail plugins were ported.
+
+The new archive contains one MML64 folder. Its CMD selects the game in
+the parent directory and uses its local mml for both settings and runtime.
+The x64 host checks its own module path once and selects that same
+directory in this layout. No change to the SDK, retail runtime or original
+game binaries. Lab clients that look for mml/bridge.json in the game root
+cannot yet select this instance. Used the isolated bridge and checked PID,
+game path, process bitness and module paths for the package tests.
+
+- Portable CMD regression passed in both layouts after correcting the
+  nested test's working directory. All eight Hf1 tests and all three DXVK
+  tests passed, including a new portable host fixture beside retail data.
+- In the registered Renegade lab, disabled PID 59024 used m648/m649 with
+  no MML modules. Enabled PID 58828 used the private runtime. The two
+  menu logs had the same 282 loose records in the same order. The first
+  menu query timed out during startup. Retried on the same live process
+  with a longer bridge timeout. No game restart was needed.
+- Reached a live player in saves 375 and 490 (79 and 16 people,
+  30.246 and 6.379 seconds between mission events in this run). These
+  are functional checks, not matched performance comparisons. No mod
+  faults. Stock loading screens and quiet DLSS settings verified via
+  the bridge. DLAA active, NR disabled, FPS Unlock configured for 360.
+- Restarted into the menu as PID 11336. Verified all 31 ZIP entries
+  against installed files, game image hashes and all 128 existing files
+  in the root lab mml. The registered player's folder was read only.
+  No new ZIP path overlaps that player's installation.
+- Local evidence in build/renegade-coexist-20261224. Private archive
+  build/dist/MafiaModLoader-Renegade-x64-Portable.zip, 262765660 bytes,
+  SHA-256 `aa9f017f9f6a8d563fc232c0f9dfd2304d94dee183d52c793be3d0879a68894f`.
+  No external publication. See the [startup plan](X64_STARTUP_PLAN.md)
+  for remaining ordinary launch work.
+
+## 2026-12-25 Sidecar working copy recovery
+
+A tester reported almost 16 GB removed and repeated dlss_nr_<pid>_<generation>
+folders on retail. The copy available here had 130 folders totalling
+1,218,035,936 bytes. The entire reported disk usage could not be assigned to
+one component. The retail host cleans its own live directory. The helper
+previously relied on unload to remove live64 even though the game can close
+the whole job before the callback runs.
+
+The sidecar now recovers abandoned working copies on the first hello.
+A fresh directory is reserved for each load. Reparse points and incomplete
+ownership evidence are refused. Pre-marker recovery requires a matching DLL
+and a flat binary-only layout. New loads mark the copy before copying assets.
+A sharing failure leaves ownership evidence for a later retry. Skip PDB and
+deployment backup files. Keep runtime dependencies private for hot reload.
+No SDK or protocol change. No changes to the graphics DLLs or texture caches.
+
+Observed recycled PIDs in all three legacy installations. Two folders even
+matched a PID that denied process access after disappearing from the process
+list. Recovery distinguishes running helpers, recycled numbers and complete
+process snapshots. Ambiguous cases remain untouched. Tests cover a live PID,
+unknown content, junctions, malformed names, a locked file, read-only source
+assets, a partial copy, reload, helper termination, restart and orderly exit.
+
+Real runs and receipts in build/live64-fix-20261225:
+
+- The first corrected helper removed all 130 old folders in 47 ms in the
+  registered player's retail copy. Repeated starts including the final ZIP
+  helper each left one 384,000-byte working copy. Retail can still leave
+  that last copy until the next start. Final PID 24332 reported DLSS Super
+  Resolution ready, ten shared textures and two fences. NR unavailable on
+  this RTX 3070.
+- Retail 1.2 and 1.0 tested concurrently. Across recovery iterations the
+  original 804 and 229 directories fell to one active load apiece.
+  Owner 1.0 went from 20 to one, verified as the current user with the
+  documented process-local RunAsInvoker setting after Windows error 740.
+- RE Win32 and x64 ran hello_side together, each left zero copies on close.
+  The original x64 lab used foreground mode because its checked engine
+  predates the local portable build. Both launches of the portable Mods
+  game loaded all three mods and drew DLAA. PID 4304 exited cleanly with
+  zero copies. PID 476 remained at the main menu.
+- Build targets mml_sidecar64 and EngineSidecar succeeded. The retail
+  offline suite returned ALL PASSED. All 10 tests in test_engine_port.py
+  passed on the final run. The world fixture's exit assertions
+  require its full gameplay sequence, so the recovery test runs within it.
+  The junction sentinel uses a separate field from the stand-in's target
+  address. Other world fixtures keep their original setup.
+
+Verified local ZIPs against the deployed files, under build/dist:
+
+- MafiaModLoader-Live64-Fix-20261225.zip, 405193 bytes,
+  SHA-256 `276b25a1f1b1e6c8f3f9017614caeb5b332004330ea54b761629f882a76d8b1e`.
+  Contains the retail helper, optional portable helper and updated portable
+  inventory, plus English instructions. The only inventory change is the
+  helper hash.
+- MafiaModLoader-Renegade-x64-Portable-20261225.zip, 262775439 bytes,
+  SHA-256 `12b58bdd44d9c95f3cbd280feca18e69e329a5ff8d2a15060302134eded31c69`.
+  All 31 entries matched the installed portable package. No external send
+  or publication.
+
+## 2027-01-01 Radeon Free Ride log review
+
+Reviewed four downloaded text logs by first timestamp. Each shows
+Mafia64ModsGame.exe, 842 bindings, RX 6600, 26 loaded mods and Upscaler
+0.3.2. All eleven duplicate hook warnings per log have follow-up fallback
+messages. The same sequence occurs on clean exit. No exception record or
+matching crash report was supplied.
+
+- 12:17:51 lines 144, 177, 201-209 show extreme, menu, freeride.
+  The last line is 670 ms after the full city load report.
+- 12:24:11 lines 144, 185, 211-221 show freeitaly, menu, freeridenoc.
+  The last line is 784 ms after the full city load report.
+- 13:08:03 lines 128 and 132-133 show FSR setup followed by a DLSS
+  attempt on Radeon. The reason for the switch is unknown. The portable
+  preset selects method 2 and F12 toggles both methods. Check user
+  overrides. The log continues until 13:09:03.
+- 13:09:10 lines 182 and 198 show game-thread work of 32.4/32.9 and
+  26.5/27.2 ms. Lines 191-212 show multiple FSR presets, then a confirmed
+  1280x720 world for 2560x1440 output. Line 269 is a clean engine stop.
+  The shading camera message alone does not establish FG activation.
+
+The local portable lab lacks the tester's full mod set. No live reproduction
+or binary change. Prepared a separate performance prompt and a request for
+matching crash context, the effective settings and a separate FG trace.
+Keep updates scoped to changed owned files. No external publication.
+
+## 2027-01-01 First ordinary x64 ASI starts
+
+Isolated ASI-2027 lab with the supplied archive (SHA-256
+`6935e2c1ae2c43633a53fffb23272c2ddf4db0cd3d5f49d8f472dd21bf23e188`),
+13 data archives, a copy of profile 0 and matching original retail inputs.
+The original launcher rejects the LAA-modified retail EXE, including the
+one in the local player's copy. The unmodified 303eb95e backup passed.
+No changes to the player installation or to any distribution EXE or DLL.
+
+- Ultimate ASI Loader v10.1.4 x64 called InitializeASI in the game before
+  m648.dll loaded. The unmodified winmm.dll distribution name worked next
+  to retail's Win32 dinput8.dll. Each process loaded its own ASI host.
+  The optional ASI selected MML's private DXVK through the engine option.
+  The 2027 launcher still supplied its asset and DXVK config paths.
+- The previous portable pack loaded 842 bindings in all three vendor starts.
+  Mods PID 10436 played 375 and 490, Extreme to menu to day city and small
+  city to menu to night city. Standard PID 1476 loaded 375, Deluxe 7 PID
+  18828 loaded 490. Each returned to menu and exited 0. No RX 6600 or full
+  26-mod installation here. These are local results with RTX 3070.
+- Hf1 PID 21684 ran via inner Game.exe --steam-menu with the ASI, profile
+  4, hello_c, hello_rust and fps_unlock. Played 375 and exited 0. With
+  no arguments the inner game returned 0 before the menu.
+- Stock Mods reached the menu but exited 0xc0000005 on WM_CLOSE both
+  without UAL and with just the probe. No MML crash folder on these runs.
+  Do not attribute this to the reported play-time issue. The first
+  portable ASI probe also exposed a slash mismatch in path comparison.
+  Use native components for both the marker and renderer paths.
+
+## 2027-01-01 Upscaler and shared entry regression work
+
+A skipped F12 switch on RTX 3070 reproduced a flaw in the first local
+fix. A cold NGX start took longer than ten seconds. An answering worker
+still starting now differs from an absent worker. An unsupported NR
+model does not imply unavailable SR. On the next build, PID 22252
+switched FSR to DLSS and back in freeitaly. At a requested 38 fps the
+explicit FG stand-in presented 442 additional pictures across 1, 2, 3,
+off, 1 and a night city reload. Native DLSS-G was unavailable.
+
+The old camera path continued after a failed matrix inversion. Reject
+invalid inputs before submitting. Retain the exact read completion for
+a late FG reply through temporal resets and release. A failed feature
+withdraws its capability. FSR checks completion again after event wake,
+drains work before destroying contexts, and restarts the submission
+budget at mission boundaries. A nonresponsive but still live queue on
+final unload is retained until process exit as a last resort.
+
+In ASI-2027 PID 21092, the live adapter shared 140 typed continuations.
+Two independent EngineChainProbe copies observed the same discovered
+driver render. Both advanced from 3 calls to 19. Removing either, reloading
+the other and reversing their order preserved the adapter. Eighteen
+entries through the menus covered Extreme, full city, freeitaly, night,
+490 and 375 three times, varying all five FSR presets. FSR stayed active
+with one missed acknowledgement during a concurrent build, zero control
+faults and exit 0. No claim about the specific third-party hook targets,
+the absent mods or the cause of the remote exit without a matching dump.
+
+## 2027-01-01 Heavy Free Ride and window close
+
+In Renegade64 (9,039 loose map files), a control initially counted
+progress paints as gameplay. Requesting WM_CLOSE from this condition
+reproduced a separate process exit 0xc0000005, both with the upscaler
+off (29712) and at the default setting under the debugger (8036).
+Crash triage had no report. The host had already stopped. CDB showed
+the late lsv73+5e31c scene release through game+1468e5 and the graph
+shutdown return at +75186 while the mission reader pumped messages.
+The game thread now defers a close during scene work, then posts it
+once. The window fixture exercises duplicates, another busy dispatch,
+destruction and an idle close. PID 18400 received two requests at state
+1, four paints after the Extreme command. One deferred release, one
+mission shutdown before graph close and exit 0 after 39.49 seconds.
+Allow 120 seconds for default x64 MCP shutdown. Preserve explicit
+deadlines and the 10-second default for other builds.
+
+Measure control only after RUNNING and advancing steps. PID 2252 ran
+Extreme, city day, freeitaly and city night, returning to the menu
+between them with the upscaler off. PID 2952 also started in city night,
+then ran these four transitions at fixed FSR Quality. 960 composites,
+51 history resets, zero missed replies or timeouts. Both exited 0.
+These were separate RTX 3070 runs with the three supplied mods. The
+1024x768 display and fluctuating CPU load make their wall times unsuitable
+for a performance comparison. The four tester logs show 4.1.2 on the
+RX 6600. The local device selected 3.1.6.
+
+In ASI-2027, PID 24632 matched all eleven duplicate-hook warnings from
+the 12:24 log to nine typed adapter entries using the same discovery
+digest. Two SDK probes attached simultaneously to all nine plus driver
+render. Save 375 and freeitaly exercised eight of the nine, including
+334 script decodes in each copy. The vertex fog slot was registered
+but had zero calls on the hardware fog path. Both removal orders,
+reloading and removing the last probe left the adapter operational.
+Coverage of a function entry does not validate the absent mods' logic.
+
+## 2027-01-01 Explicit AMD versions and GPU failure handling
+
+An optional fsr_version of 3 or 4 selects a reported provider on the
+actual device. Zero uses the default AMD policy. Keep names and opaque
+IDs paired and check the created context. First-composite logs identify
+output separately from setup. PID 22700 exercised Auto, 3.x, unavailable
+4.x and Auto on the RTX 3070 at 2560x1080. The unsupported selection
+released upscale and jitter. All five presets worked with the available
+provider. The NVIDIA worker checks command and fence operations, checks
+every local texture after partial allocation, and keeps FG parameters
+separate. A request on unsupported hardware left SR working with zero
+native generation requests. The explicit test stand-in showed 392 extra
+pictures across 1, 2, 3, 0, 1 and night Free Ride. Exit 0.
+
+Real-GPU switch and release tests passed on retail 1.2 (24812), 1.0
+(10440), Mafia-RE x86 (25868) and Hf1 (1788). Automatic FSR Quality,
+DLSS Quality, DLAA, explicit FSR 3, reload with Auto and Off. All four
+had zero sampled misses. Use an unclaimed key so another loaded mod
+cannot consume the hotkey. Retain the other mod's saved settings.
+The engine pair also passed menu, graphics, depth, UI and motion tests.
+Hf1's five checked desktop starts reached the menu in 2672, 2135, 1722,
+1858 and 1596 ms. Hf1 transitions submitted the showroom, menu, Hotel
+and menu in 85.855, 47.428, 140.640 and 37.274 ms respectively.
+
+## 2027-01-01 Package and regression checks
+
+The fresh ASI package reached save 490 and returned to the menu in
+Standard, Deluxe7 and Mods (31368, 19356, 10356). Each loaded one ASI,
+one host, three example mods and 842 bindings. All three exited 0.
+The mixed folder retained all 16 checked originals and wrappers, and
+the 61-file upgraded installation was restored after the fresh test.
+The incremental update and core-only alternative contain no EXE,
+per-mod manifest, settings or save. The full archive includes the two
+pre-existing helpers for the graphics sidecar and Win32 SDK support.
+Both are byte-identical to the December portable base. The archive
+verification checks those helpers separately from game launchers.
+
+The owner requested windowed launches without taking focus. Direct
+desktop tests above ran before that request. Future unattended launches
+use managed background windows with fullscreen off. Preserve the
+ordinary behavior when a player opens the game.
+
+An extra retail render-controls test assumed water had been enabled at
+startup, then expected the historical foam slider even with the current
+manifest. Consultation of the current settings, panel code and 18b6a54
+confirmed both layouts. The preflight now identifies a missing fixture.
+The test checks the declared slider independently of live panel output
+and asserts the material value for reflection strength. With water enabled
+both retail labs passed 24 current checks each and 22 historical checks
+each, including the 50 and 100 percent labels. Both original water
+manifests were restored and verified by hash. Three missing-fixture and
+layout tests passed.
+
+The final offline run of tests/run_tests.py returned 0 and ALL PASSED.
+The Rust SDK passed five unit tests per architecture with all features,
+including the optional graphics frame tail. In Mafia10Fixes we backed up
+all seven replaced files and verified their replacements, settings and
+active host and client hashes. PID 27780 reached the menu with 11 mods and
+exited cleanly. Renegade64 matched every file in Update-ASI. Managed
+PID 29364 reached the menu, resolved 842 entries and rendered 2,864 DLAA
+frames with no late reply or mod fault at the check. The managed route
+selected the engine before the ASI, keeping one host. Both final launches
+reported 1024x768 windows and no foreground activation in the samples.
+
+Four ZIPs in build/dist carry tag 20270101. The local SHA256 file covers
+the ZIPs, the English reply and the performance prompt. Update-ASI has
+11 entries and SHA-256
+`6e52b848c4f16c508d1cb5e76c742dde9f7c67983fb419643e86878f4458015e`.
+No external publication or message.

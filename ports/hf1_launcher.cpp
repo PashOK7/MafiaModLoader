@@ -1,39 +1,11 @@
 // Place this launcher under a free name next to the installed runtime's
 // game executable or beside A1.dta above the standard Mafia-RE-x64 folder.
 // The original game files and the reviewed Hf1 images stay intact.
-#include <windows.h>
-#include <bcrypt.h>
-#include <algorithm>
-#include <execution>
-#include <filesystem>
-#include <fstream>
-#include <string>
-#include <vector>
-#include "json.hpp"
-#include "hf1_profile.h"
-#include "hf1_resolve.h"
+#include "hf1_bootstrap.h"
 
 namespace {
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
-
-bool matches(const fs::path &path, const std::string &expected) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
-    auto length = file.tellg();
-    if (length <= 0 || length > 32 * 1024 * 1024) return false;
-    std::vector<unsigned char> data(static_cast<size_t>(length));
-    if (!file.seekg(0).read(reinterpret_cast<char *>(data.data()), length)) return false;
-    unsigned char hash[32];
-    if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, data.data(), static_cast<ULONG>(data.size()),
-                   hash, sizeof hash) != 0) return false;
-    constexpr char digits[] = "0123456789abcdef";
-    std::string actual;
-    for (auto v : hash) {
-        actual += digits[v >> 4];
-        actual += digits[v & 15];
-    }
-    return actual == expected;
-}
 
 bool activateExisting(const fs::path &exe) {
     HWND window = nullptr;
@@ -67,54 +39,19 @@ int launch(bool check, int player) {
     const auto root = fs::is_regular_file(dir / L"A1.dta") ? dir : dir.parent_path();
     const auto runtime = dir / L"mml/runtime/mafia-re-x64";
     const auto manifest = Json::parse(std::ifstream(dir / L"mml/engine.json"));
-    if (manifest.at("build") != "mafia-re-x64" || manifest.at("schema") != 1)
-        return fail(L"Expected the installed x64 runtime.");
-    const auto name = manifest.contains("discovery")
-        ? manifest.at("discovery").at("modules").at("game").get<std::string>() : std::string("Game.exe");
-    if (!discovery::safeLeaf(name, ".exe")) return fail(L"Invalid game filename.");
+    const auto name = hf1::boot::executable(manifest);
+    if (name.empty()) return fail(L"Expected the installed x64 runtime and a valid game filename.");
     const auto exe = dir / discovery::wideLeaf(name);
     if (!_wcsicmp(exe.c_str(), app)) return fail(L"The launcher needs a name of its own.");
     if (!check && activateExisting(exe)) return 0;
     if (!fs::is_regular_file(root / L"A1.dta"))
         return fail(L"Expected A1.dta in the game folder or its parent.");
-    // An installation can select its own profile without changing the
-    // launcher binary. No setting means normal game startup.
-    const auto settings = dir / L"mml/launcher.json";
-    if (player < 0 && fs::exists(settings)) {
-        const auto config = Json::parse(std::ifstream(settings), nullptr, false);
-        if (!config.is_object() || !config.contains("profile") ||
-            !config.at("profile").is_number_unsigned() || config.at("profile") > 999u)
-            return fail(L"Expected a profile number from 0 to 999 in mml\\launcher.json.");
-        player = config.at("profile").get<int>();
-    }
-    struct Check {
-        fs::path path;
-        std::string hash;
-        bool ok = false;
-    };
-    std::vector<Check> files;
-    if (manifest.contains("discovery")) {
-        // The marker names the selected game. Validate the installed
-        // program and derive the dependencies before trusting the marker.
-        auto read = discovery::siblings(dir.native());
-        auto modules = discovery::identify(discovery::Image::parse(name, read(name)), read);
-        auto plan = hf1::inspect(modules, read);
-        if (plan.profile.is_null() || plan.identity != manifest.at("discovery"))
-            return fail(L"Game modules changed. Inspect the installation before updating the loader.");
-    } else {
-        const auto profile = Json::parse(hf1::profileJson);
-        for (const auto &[file, hash] : profile.at("images").items())
-            files.push_back({dir / file, hash.get<std::string>()});
-    }
-    for (auto file : {"MmlEngine.dll", "MmlD3D8.dll", "MmlD3D9.dll"})
-        files.push_back({runtime / file, manifest.at("files").at(file).get<std::string>()});
-    // Independent files, one result per worker item. Join before creating the game.
-    std::for_each(std::execution::par, files.begin(), files.end(), [](Check &item) noexcept {
-        try { item.ok = matches(item.path, item.hash); }
-        catch (...) { item.ok = false; }
-    });
-    for (const auto &item : files)
-        if (!item.ok) return fail(L"Unexpected or unreadable file: " + item.path.wstring());
+    hf1::boot::Options config;
+    config.player = player;
+    if (auto error = hf1::boot::options(dir / L"mml/launcher.json", config); !error.empty()) return fail(error);
+    player = config.player;
+    const bool looseFiles = config.looseFiles, preloadArchives = config.preloadArchives;
+    if (auto error = hf1::boot::validate(dir, runtime, manifest, name); !error.empty()) return fail(error);
     if (check) return 0;
     // This short-lived process owns its environment. Do not write to the
     // registry, a shared startup file or the parent process.
@@ -125,6 +62,11 @@ int launch(bool check, int player) {
     std::wstring request;
     if (player >= 0)
         request = LR"({"go":"menu","profile":)" + std::to_wstring(player) + LR"(,"skip_logos":true})";
+    if (looseFiles && !SetEnvironmentVariableW(L"MAFIA_RE_MODS", L"1"))
+        return fail(L"Cannot enable loose game assets.");
+    if (!looseFiles) SetEnvironmentVariableW(L"MAFIA_RE_MODS", nullptr);
+    if (!preloadArchives && !SetEnvironmentVariableW(L"MML_HF1_LOAD", L"no-preload"))
+        return fail(L"Cannot disable archive preloading.");
     if (!SetEnvironmentVariableW(L"MAFIA_RE_ROOT", root.c_str()) ||
         !SetEnvironmentVariableW(L"MAFIA_RE_D3D8_X64", (runtime / L"MmlD3D8.dll").c_str()) ||
         !SetEnvironmentVariableW(L"DXVK_LOG_PATH", dir.c_str()) ||

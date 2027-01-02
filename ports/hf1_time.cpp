@@ -3,7 +3,7 @@
 #include "hf1_clock.h"
 #include "../host/pacing.h"
 #include <windows.h>
-#include <MinHook.h>
+#include "hf1_hooks.h"
 #include <intrin.h>
 #include <cmath>
 #include <cstdio>
@@ -645,8 +645,7 @@ void onCamera(unsigned ms) {
 
 template<typename T>
 bool add(void *site, T detour, T *trampoline) {
-    return MH_CreateHook(site, reinterpret_cast<void *>(detour), reinterpret_cast<void **>(trampoline)) == MH_OK &&
-           MH_QueueEnableHook(site) == MH_OK;
+    return queueEntry(site, detour, trampoline);
 }
 
 float *onRotation(const float *q, float *out) {

@@ -21,6 +21,11 @@
           {"value": 4, "label": "Performance"},
           {"value": 5, "label": "Ultra Performance"}
         ]},
+        {"key": "fsr_version", "label": "FSR version", "options": [
+          {"value": 0, "label": "Auto"},
+          {"value": 3, "label": "3.x"},
+          {"value": 4, "label": "4.x"}
+        ]},
         {"key": "sharpness", "label": "Sharpness", "min": 0, "max": 1, "step": 0.05}
       ]}
     ]

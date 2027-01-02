@@ -42,6 +42,14 @@ impl<'a> GfxFrame<'a> {
     pub fn generation(&self) -> u32 {
         self.0.generation
     }
+    /// PCI vendor and device IDs of the game's adapter, if known.
+    pub fn adapter_ids(&self) -> Option<(u32, u32)> {
+        if gfx_has!(self, adapter_device) && self.0.adapter_vendor != 0 {
+            Some((self.0.adapter_vendor, self.0.adapter_device))
+        } else {
+            None
+        }
+    }
     /// the frame's constants (cbuffer MmlFrame, b0)
     pub fn constants(&self) -> &'a GfxConstants {
         unsafe { &*self.0.k }
@@ -881,6 +889,28 @@ impl<'a> MeshPiece<'a> {
     }
     pub fn moving(&self) -> bool {
         self.0.moving != 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sys, GfxFrame};
+    use core::mem::{offset_of, size_of};
+
+    #[test]
+    fn adapter_ids_require_the_complete_tail_and_a_vendor() {
+        // This ABI record contains only integers, floats and raw pointers.
+        let mut frame: sys::MmlGfxFrame = unsafe { core::mem::zeroed() };
+        frame.size = size_of::<sys::MmlGfxFrame>() as u32;
+        assert_eq!(GfxFrame(&frame).adapter_ids(), None);
+        frame.adapter_vendor = 0x1002;
+        frame.adapter_device = 0x73ff;
+        frame.size = offset_of!(sys::MmlGfxFrame, adapter_vendor) as u32;
+        assert_eq!(GfxFrame(&frame).adapter_ids(), None);
+        frame.size = offset_of!(sys::MmlGfxFrame, adapter_device) as u32;
+        assert_eq!(GfxFrame(&frame).adapter_ids(), None);
+        frame.size += size_of::<u32>() as u32;
+        assert_eq!(GfxFrame(&frame).adapter_ids(), Some((0x1002, 0x73ff)));
     }
 }
 

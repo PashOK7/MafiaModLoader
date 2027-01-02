@@ -1,6 +1,7 @@
 {
   "method": 1,
   "quality": 2,
+  "fsr_version": 0,
   "switch_key": "F12",
   "sharpness": 0.2,
   "nr": false,
@@ -20,6 +21,6 @@
   "jitter_sign": -1,
   "fg_stand_in": false,
   "wait_ms": 250,
-  "messages": true,
+  "messages": false,
   "debug": 0
 }

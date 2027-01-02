@@ -45,14 +45,13 @@
 #include "json.hpp"
 #include "mml/side.h"
 #include "dlss_nr.h"
+#include "frame_safety.h"
 
 namespace {
 const MmlSideHost *H;
 MmlSideMod *M;
 MmlSideChannel *g_viewCh, *g_doneCh, *g_statusCh, *g_fgViewCh, *g_fgDoneCh;
-#ifdef MML_ANTIALIASING_COMBINED
 MmlSideChannel *g_selectedCh;
-#endif
 double g_freqMs;
 
 // The mod's own identity for NGX (an application with no id from NVIDIA: a project of a custom engine).
@@ -263,9 +262,10 @@ bool MakeLocal(Image &i, uint32_t w, uint32_t h, VkFormat format) {
     VkMemoryRequirements req;
     vk.vkGetImageMemoryRequirements(g_dev, i.image, &req);
     int type = MemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (type < 0) return Error("no memory type for a local texture"), Free(i), false;
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     ai.allocationSize = req.size;
-    ai.memoryTypeIndex = uint32_t(type < 0 ? 0 : type);
+    ai.memoryTypeIndex = uint32_t(type);
     if (!Check(vk.vkAllocateMemory(g_dev, &ai, nullptr, &i.memory), "vkAllocateMemory") ||
         !Check(vk.vkBindImageMemory(g_dev, i.image, i.memory, 0), "vkBindImageMemory") || !MakeView(i))
         return Free(i), false;
@@ -313,7 +313,7 @@ struct FgLocals {                     // frame generation's: the back buffer, th
 } FL;
 
 // ---- NGX
-NVSDK_NGX_Parameter *g_caps, *g_params;
+NVSDK_NGX_Parameter *g_caps, *g_params, *g_fgParams;
 NVSDK_NGX_Handle *g_nrFeature, *g_srFeature, *g_fgFeature;
 uint32_t g_fgW, g_fgH;
 bool g_fgAvailable;
@@ -569,7 +569,13 @@ bool Start(const uint32_t luid[2]) {
     }
     g_ngx = true;
     if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_GetCapabilityParameters(&g_caps)) || !g_caps) {
+        g_caps = nullptr;
         PutStatus(dnr::kNgxFailed, "NGX gave no capabilities");
+        return true;
+    }
+    if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_AllocateParameters(&g_params)) || !g_params) {
+        g_params = nullptr;
+        PutStatus(dnr::kNgxFailed, "NGX could not allocate its feature parameters");
         return true;
     }
     int avail = 0, needs = 0, init = 0;
@@ -624,7 +630,6 @@ bool Start(const uint32_t luid[2]) {
         g_available = true;
         PutStatus(dnr::kReady, "DLSS 5 NR ready on %s (nvngx_dlssnr.dll %s)", s.gpu, s.dll);
     }
-    if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_AllocateParameters(&g_params))) g_params = nullptr;
     return true;
 }
 
@@ -723,6 +728,25 @@ void Answer(const dnr::View &v, bool ok, bool signalled, uint32_t outGen, float 
 }
 
 // The shared fences as timeline semaphores (imported again when the mod thread made them anew).
+// Both workers submit to the same queue under g_texMx. An unsuccessful
+// reset, recording or idle wait leaves no valid submission to advertise.
+bool WorkResult(VkResult result, const char *what) {
+    if (Check(result, what)) return true;
+    g_broken = true;
+    return false;
+}
+
+bool IdleForChange() {
+    return !g_broken && (!g_dev || WorkResult(vk.vkDeviceWaitIdle(g_dev), "wait for DLSS resource change"));
+}
+
+bool BeginWork(SlotWork &work) {
+    VkCommandBufferBeginInfo info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    return !g_broken && WorkResult(vk.vkResetCommandBuffer(work.cmd, 0), "reset DLSS command buffer") &&
+           WorkResult(vk.vkBeginCommandBuffer(work.cmd, &info), "begin DLSS command buffer");
+}
+
 bool ImportFence(SharedFence &f) {
     if (f.importedGen == f.gen && f.sem) return true;
     if (f.sem) vk.vkDestroySemaphore(g_dev, f.sem, nullptr), f.sem = VK_NULL_HANDLE;
@@ -748,11 +772,8 @@ bool ImportFence(SharedFence &f) {
 bool FreeSlot(uint32_t s) {
     SlotWork &w = g_slotWork[s];
     if (!w.pending) return true;
-    if (vk.vkWaitForFences(g_dev, 1, &w.fence, VK_TRUE, 2000000000ull) != VK_SUCCESS) {
-        Error("the GPU did not finish a frame's DLSS in 2 s");
-        return false;
-    }
-    vk.vkResetFences(g_dev, 1, &w.fence);
+    if (!WorkResult(vk.vkWaitForFences(g_dev, 1, &w.fence, VK_TRUE, 2000000000ull), "wait for DLSS slot (2 s)") ||
+        !WorkResult(vk.vkResetFences(g_dev, 1, &w.fence), "reset DLSS slot fence")) return false;
     w.pending = false;
     uint64_t ts[kTimestamps] = {};
     if (vk.vkGetQueryPoolResults(g_dev, w.timer, 0, kTimestamps, sizeof ts, ts, sizeof ts[0], VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
@@ -764,6 +785,7 @@ bool FreeSlot(uint32_t s) {
 
 // Queues recorded work: it waits for `wait` to reach value (the pass's inputs) and signals `signal` with it.
 bool Submit(SlotWork &w, VkSemaphore wait, VkSemaphore signal, uint64_t value) {
+    if (g_broken || !WorkResult(vk.vkEndCommandBuffer(w.cmd), "end DLSS command buffer")) return false;
     VkTimelineSemaphoreSubmitInfo tl{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
     tl.waitSemaphoreValueCount = 1, tl.pWaitSemaphoreValues = &value;
     tl.signalSemaphoreValueCount = 1, tl.pSignalSemaphoreValues = &value;
@@ -776,7 +798,7 @@ bool Submit(SlotWork &w, VkSemaphore wait, VkSemaphore signal, uint64_t value) {
     VkResult vr = vk.vkQueueSubmit(g_queue, 1, &si, w.fence);
     if (vr != VK_SUCCESS) {
         Error("vkQueueSubmit failed (" + std::to_string(vr) + ")");
-        if (vr == VK_ERROR_DEVICE_LOST) g_broken = true;
+        g_broken = true;
         return false;
     }
     w.pending = true;
@@ -791,13 +813,9 @@ void SignalOnly(const dnr::View &v) {
     uint32_t s = v.slot % dnr::kSlots;
     if (!FreeSlot(s)) { g_broken = true; return; }
     SlotWork &w = g_slotWork[s];
-    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vk.vkResetCommandBuffer(w.cmd, 0);
-    vk.vkBeginCommandBuffer(w.cmd, &bi);
+    if (!BeginWork(w)) return;
     vk.vkCmdResetQueryPool(w.cmd, w.timer, 0, kTimestamps);
     for (uint32_t t = 0; t < kTimestamps; t++) vk.vkCmdWriteTimestamp(w.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, w.timer, t);
-    vk.vkEndCommandBuffer(w.cmd);
     if (!Queue(s, v.frame)) g_broken = true;
 }
 
@@ -805,14 +823,23 @@ void SignalOnly(const dnr::View &v) {
 bool RunInit(const char *what, NVSDK_NGX_Result (*make)(VkCommandBuffer, void *), void *user) {
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vk.vkResetCommandBuffer(g_initCmd, 0);
-    vk.vkBeginCommandBuffer(g_initCmd, &bi);
+    if (!Check(vk.vkResetCommandBuffer(g_initCmd, 0), "reset NGX init commands") ||
+        !Check(vk.vkBeginCommandBuffer(g_initCmd, &bi), "begin NGX init commands")) {
+        g_broken = true;
+        return false;
+    }
     NVSDK_NGX_Result r = make(g_initCmd, user);
-    vk.vkEndCommandBuffer(g_initCmd);
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1, si.pCommandBuffers = &g_initCmd;
-    vk.vkResetFences(g_dev, 1, &g_initFence);
-    if (vk.vkQueueSubmit(g_queue, 1, &si, g_initFence) == VK_SUCCESS) vk.vkWaitForFences(g_dev, 1, &g_initFence, VK_TRUE, 5000000000ull);
+    if (!Check(vk.vkEndCommandBuffer(g_initCmd), "end NGX init commands") ||
+        !Check(vk.vkResetFences(g_dev, 1, &g_initFence), "reset NGX init fence") ||
+        !Check(vk.vkQueueSubmit(g_queue, 1, &si, g_initFence), "submit NGX initialization") ||
+        !Check(vk.vkWaitForFences(g_dev, 1, &g_initFence, VK_TRUE, 5000000000ull), "wait for NGX initialization")) {
+        // The init command buffer or feature may still be in use. Only
+        // shutdown may release it, after waiting for the device.
+        g_broken = true;
+        return false;
+    }
     if (NVSDK_NGX_FAILED(r)) {
         char b[160];
         snprintf(b, sizeof b, "%s was not made: %s (0x%08X)", what, NgxText(r), unsigned(r));
@@ -828,17 +855,36 @@ NVSDK_NGX_Result MakeNr(VkCommandBuffer c, void *u) {
     NVSDK_NGX_DLSSNR_Create_Params cp{m->w, m->h};
     return NGX_VULKAN_CREATE_DLSSNR_EXT1(g_dev, c, 1, 1, &g_nrFeature, g_params, &cp);
 }
+// Withdraw a failed feature and publish the reason as one status, so a
+// pass can never mistake a native copy for a successful DLSS result.
+void DisableNr(const char *error) {
+    g_available = false;
+    std::lock_guard<std::mutex> lk(g_statusMx);
+    g_status.available = 0;
+    g_status.stage = dnr::kFailed;
+    snprintf(g_status.message, sizeof g_status.message, "%s", error);
+    H->channel_write(g_statusCh, &g_status, sizeof g_status);
+}
+void DisableSr(const char *error) {
+    g_srAvailable = false;
+    std::lock_guard<std::mutex> lk(g_statusMx);
+    g_status.srAvailable = 0;
+    snprintf(g_status.srMessage, sizeof g_status.srMessage, "%s", error);
+    H->channel_write(g_statusCh, &g_status, sizeof g_status);
+}
 bool NrFeature(uint32_t w, uint32_t h, uint32_t preset) {
     if (g_nrFeature && g_nrW == w && g_nrH == h && g_nrPreset == preset) return true;
-    if (g_nrFeature) vk.vkDeviceWaitIdle(g_dev), NVSDK_NGX_VULKAN_ReleaseFeature(g_nrFeature), g_nrFeature = nullptr;
+    if (g_nrFeature) {
+        if (!IdleForChange()) return false;
+        NVSDK_NGX_VULKAN_ReleaseFeature(g_nrFeature);
+        g_nrFeature = nullptr;
+    }
     if (!g_params) return Error("NGX's parameters were not allocated"), false;
     NrMake m{w, h, preset};
     char what[96];
     snprintf(what, sizeof what, "DLSS 5 NR's feature at %ux%u", w, h);
     if (!RunInit(what, MakeNr, &m) || !g_nrFeature) {
-        g_nrFeature = nullptr;
-        PutStatus(dnr::kFailed, "%s", LastError().c_str());
-        g_available = false;
+        DisableNr(LastError().c_str());
         return false;
     }
     g_nrW = w, g_nrH = h, g_nrPreset = preset;
@@ -862,19 +908,17 @@ NVSDK_NGX_Result MakeSr(VkCommandBuffer c, void *u) {
 }
 bool SrFeature(const SrKey &k) {
     if (g_srFeature && !memcmp(&g_srKey, &k, sizeof k)) return true;
-    if (g_srFeature) vk.vkDeviceWaitIdle(g_dev), NVSDK_NGX_VULKAN_ReleaseFeature(g_srFeature), g_srFeature = nullptr;
+    if (g_srFeature) {
+        if (!IdleForChange()) return false;
+        NVSDK_NGX_VULKAN_ReleaseFeature(g_srFeature);
+        g_srFeature = nullptr;
+    }
     if (!g_params) return Error("NGX's parameters were not allocated"), false;
     SrKey m = k;
     char what[128];
     snprintf(what, sizeof what, "DLSS Super Resolution's feature (%ux%u to %ux%u)", k.rw, k.rh, k.outW, k.outH);
     if (!RunInit(what, MakeSr, &m) || !g_srFeature) {
-        g_srFeature = nullptr;
-        PutSrMessage("%s", LastError().c_str());
-        g_srAvailable = false;
-        {
-            std::lock_guard<std::mutex> lk(g_statusMx);
-            g_status.srAvailable = 0;
-        }
+        DisableSr(LastError().c_str());
         return false;
     }
     g_srKey = k;
@@ -886,10 +930,10 @@ NVSDK_NGX_Resource_VK Res(Image &i, bool rw) {
 }
 
 bool MakeLocals(uint32_t rw, uint32_t rh, uint32_t outW, uint32_t outH, bool nr, bool sr) {
-    bool remake = L.color.width != rw || L.color.height != rh || (nr && (L.nr.width != rw || L.nr.height != rh)) ||
-                  (sr && (L.sr.width != outW || L.sr.height != outH));
-    if (!remake) return true;
-    vk.vkDeviceWaitIdle(g_dev);   // (the slots' work may still read them)
+    if (dnr::usableLocal(L.color, rw, rh) && dnr::usableLocal(L.depth, rw, rh) &&
+        dnr::usableLocal(L.mvec, rw, rh) && dnr::usableLocal(L.mask, rw, rh) &&
+        (!nr || dnr::usableLocal(L.nr, rw, rh)) && (!sr || dnr::usableLocal(L.sr, outW, outH))) return true;
+    if (!IdleForChange()) return false;
     bool ok = MakeLocal(L.color, rw, rh, VK_FORMAT_R16G16B16A16_SFLOAT) && MakeLocal(L.depth, rw, rh, VK_FORMAT_R32_SFLOAT) &&
               MakeLocal(L.mvec, rw, rh, VK_FORMAT_R16G16B16A16_SFLOAT) && MakeLocal(L.mask, rw, rh, VK_FORMAT_R8G8B8A8_UNORM);
     if (ok && nr) ok = MakeLocal(L.nr, rw, rh, VK_FORMAT_R16G16B16A16_SFLOAT);
@@ -900,11 +944,12 @@ bool MakeLocals(uint32_t rw, uint32_t rh, uint32_t outW, uint32_t outH, bool nr,
 void Render(const dnr::View &v) {
     double t0 = Now();
     const uint32_t outW = v.outW, outH = v.outH;
+    std::unique_lock<std::mutex> lk(g_texMx);
+    if (g_broken) return Answer(v, false, false, 0, 0);
     const uint32_t up = g_srAvailable && v.upscale < dnr::kUpModes ? v.upscale : dnr::kUpOff;
     uint32_t rw = outW, rh = outH;
     if (outW && outH && outW <= 8192 && outH <= 8192) RenderSize(outW, outH, up, &rw, &rh);
     g_wantRW = rw, g_wantRH = rh, g_wantFor[0] = outW, g_wantFor[1] = outH, g_wantFor[2] = v.upscale;
-    std::unique_lock<std::mutex> lk(g_texMx);
     bool texOk = g_texOutW == outW && g_texOutH == outH && g_texRW == rw && g_texRH == rh && g_ready.handle && g_done.handle;
     if (!texOk) {   // (the textures at these sizes: asked of the mod thread)
         std::lock_guard<std::mutex> wk(g_wantMx);
@@ -941,16 +986,14 @@ void Render(const dnr::View &v) {
     }
     bool ok = MakeLocals(rw, rh, outW, outH, nr, sr) && (!nr || NrFeature(rw, rh, v.preset)) &&
               (!sr || SrFeature(SrKey{rw, rh, outW, outH, up, v.srPreset}));
-    if (!ok || !FreeSlot(s)) {
+    if (g_broken) return Answer(v, false, false, 0, 0);
+    if (!ok) {
         SignalOnly(v);
         return Answer(v, false, !g_broken, 0, 0);
     }
     SlotWork &w = g_slotWork[s];
+    if (!FreeSlot(s) || !BeginWork(w)) return Answer(v, false, false, 0, 0);
     VkCommandBuffer c = w.cmd;
-    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vk.vkResetCommandBuffer(c, 0);
-    vk.vkBeginCommandBuffer(c, &bi);
     vk.vkCmdResetQueryPool(c, w.timer, 0, kTimestamps);
     vk.vkCmdWriteTimestamp(c, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, w.timer, kTsStart);
     Shared *t = g_tex[s];
@@ -996,6 +1039,7 @@ void Render(const dnr::View &v) {
             char m[160];
             snprintf(m, sizeof m, "DLSS 5 NR's evaluation failed: %s (0x%08X)", NgxText(r), unsigned(r));
             Error(m);
+            DisableNr(m);
             ok = false;
         }
         b.clear();
@@ -1019,6 +1063,7 @@ void Render(const dnr::View &v) {
             char m[160];
             snprintf(m, sizeof m, "DLSS Super Resolution's evaluation failed: %s (0x%08X)", NgxText(r), unsigned(r));
             Error(m);
+            DisableSr(m);
             ok = false;
         }
         b.clear();
@@ -1036,7 +1081,6 @@ void Render(const dnr::View &v) {
                                VK_QUEUE_FAMILY_EXTERNAL));
     Barrier(c, b, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
     vk.vkCmdWriteTimestamp(c, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, w.timer, kTsEnd);
-    vk.vkEndCommandBuffer(c);
     if (!Queue(s, v.frame)) return Answer(v, false, false, 0, 0);
     float work = float(Now() - t0);
     g_workMs = work;
@@ -1069,8 +1113,8 @@ void FgAnswer(const dnr::FgView &v, bool ok, bool signalled, float workMs) {
 bool FreeFg() {
     SlotWork &w = g_fgWork;
     if (!w.pending) return true;
-    if (vk.vkWaitForFences(g_dev, 1, &w.fence, VK_TRUE, 2000000000ull) != VK_SUCCESS) return Error("the GPU did not finish frame generation in 2 s"), false;
-    vk.vkResetFences(g_dev, 1, &w.fence);
+    if (!WorkResult(vk.vkWaitForFences(g_dev, 1, &w.fence, VK_TRUE, 2000000000ull), "wait for FG slot (2 s)") ||
+        !WorkResult(vk.vkResetFences(g_dev, 1, &w.fence), "reset FG slot fence")) return false;
     w.pending = false;
     uint64_t ts[kTimestamps] = {};
     if (vk.vkGetQueryPoolResults(g_dev, w.timer, 0, 2, sizeof ts[0] * 2, ts, sizeof ts[0], VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
@@ -1082,13 +1126,9 @@ bool FreeFg() {
 void FgSignalOnly(const dnr::FgView &v) {
     if (!FreeFg()) { g_broken = true; return; }
     SlotWork &w = g_fgWork;
-    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vk.vkResetCommandBuffer(w.cmd, 0);
-    vk.vkBeginCommandBuffer(w.cmd, &bi);
+    if (!BeginWork(w)) return;
     vk.vkCmdResetQueryPool(w.cmd, w.timer, 0, kTimestamps);
     for (uint32_t t = 0; t < 2; t++) vk.vkCmdWriteTimestamp(w.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, w.timer, t);
-    vk.vkEndCommandBuffer(w.cmd);
     if (!Submit(w, g_fgReady.sem, g_fgDone.sem, v.frame)) g_broken = true;
 }
 
@@ -1098,23 +1138,49 @@ NVSDK_NGX_Result MakeFg(VkCommandBuffer c, void *u) {
     NVSDK_NGX_DLSSG_Create_Params cp{};
     cp.Width = m->w, cp.Height = m->h;
     cp.NativeBackbufferFormat = VK_FORMAT_R8G8B8A8_UNORM;   // ("as the graphics API defines it": Vulkan's)
-    return NGX_VK_CREATE_DLSSG(c, 1, 1, &g_fgFeature, g_params, &cp);
+    return NGX_VK_CREATE_DLSSG(c, 1, 1, &g_fgFeature, g_fgParams, &cp);
 }
+// A failed FG feature does not invalidate a working SR feature.
+void DisableFg() {
+    g_fgAvailable = false;
+    {
+        std::lock_guard<std::mutex> wantLock(g_fgWantMx);
+        g_fgWant = {};
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_statusMx);
+        g_status.fgAvailable = 0;
+        g_status.fgMaxFrames = 0;
+    }
+    PutSrMessage("%s", LastError().c_str());
+}
+
+// Call after queue retirement and before freeing any referenced images.
+void ReleaseFgFeature() {
+    if (g_fgFeature) NVSDK_NGX_VULKAN_ReleaseFeature(g_fgFeature), g_fgFeature = nullptr;
+    if (g_fgParams) NVSDK_NGX_VULKAN_DestroyParameters(g_fgParams), g_fgParams = nullptr;
+    g_fgW = g_fgH = 0;
+}
+
 bool FgFeature(uint32_t w, uint32_t h) {
     if (g_fgFeature && g_fgW == w && g_fgH == h) return true;
-    if (g_fgFeature) vk.vkDeviceWaitIdle(g_dev), NVSDK_NGX_VULKAN_ReleaseFeature(g_fgFeature), g_fgFeature = nullptr;
-    if (!g_params) return Error("NGX's parameters were not allocated"), false;
+    if (g_fgFeature) {
+        if (!IdleForChange()) return false;
+        ReleaseFgFeature();
+    }
+    // NGX helpers update a persistent parameter map with resource
+    // pointers. Keep FG separate from the super resolution inputs.
+    if (!g_fgParams && (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_AllocateParameters(&g_fgParams)) || !g_fgParams)) {
+        g_fgParams = nullptr;
+        Error("could not allocate NGX frame generation parameters");
+        DisableFg();
+        return false;
+    }
     FgMake m{w, h};
     char what[96];
     snprintf(what, sizeof what, "DLSS Frame Generation's feature at %ux%u", w, h);
     if (!RunInit(what, MakeFg, &m) || !g_fgFeature) {
-        g_fgFeature = nullptr;
-        g_fgAvailable = false;
-        {
-            std::lock_guard<std::mutex> lk(g_statusMx);
-            g_status.fgAvailable = 0;
-        }
-        PutSrMessage("%s", LastError().c_str());
+        DisableFg();
         return false;
     }
     g_fgW = w, g_fgH = h;
@@ -1126,12 +1192,20 @@ void M4(float (&o)[4][4], const float *m) { memcpy(o, m, sizeof o); }
 void FgRender(const dnr::FgView &v) {
     double t0 = Now();
     std::unique_lock<std::mutex> lk(g_texMx);
+    if (g_broken) return FgAnswer(v, false, false, 0);
     if (!v.prepared) {
         {
             std::lock_guard<std::mutex> wantLock(g_fgWantMx);
             // Older clients left count at zero on allocation requests.
-            g_fgWant = v.outW && v.outH ? FgTargets{v.outW, v.outH, v.count ? std::min(v.count, dnr::kFgMax) : dnr::kFgMax} : FgTargets{};
+            const auto count = v.count ? std::min(v.count, g_fgMax) : g_fgMax;
+            g_fgWant = g_fgAvailable && v.outW && v.outH && v.outW <= 16384 && v.outH <= 16384
+                           ? FgTargets{v.outW, v.outH, count} : FgTargets{};
         }
+        return FgAnswer(v, false, false, 0);
+    }
+    if (!dnr::validFrame(v) || v.count > g_fgMax) {
+        ++g_fgFailures;
+        Error("invalid frame generation input");
         return FgAnswer(v, false, false, 0);
     }
     if (!g_fgTexCount) return FgAnswer(v, false, false, 0);
@@ -1140,7 +1214,7 @@ void FgRender(const dnr::FgView &v) {
         g_broken = true;
         return FgAnswer(v, false, false, 0);
     }
-    const uint32_t s = v.slot % dnr::kSlots, n = std::clamp<uint32_t>(v.count, 1, dnr::kFgMax);
+    const uint32_t s = v.slot, n = v.count;
     bool ok = g_fgAvailable && n <= g_fgTexCount && g_fgTexW == v.outW && g_fgTexH == v.outH && g_fgColor.gen == v.colorGen && g_tex[s][dnr::kDepthIn].gen == v.inGen &&
               g_texRW == v.renderW && g_texRH == v.renderH;
     for (uint32_t i = 0; ok && i < n; i++) ok = g_fgOut[i].gen == v.outGen[i];
@@ -1155,25 +1229,28 @@ void FgRender(const dnr::FgView &v) {
     ok = ok && imp(g_fgColor, v.outW, v.outH, dnr::kFgFormat) && imp(g_tex[s][dnr::kDepthIn], v.renderW, v.renderH, dnr::kTexFormats[dnr::kDepthIn]) &&
          imp(g_tex[s][dnr::kMvecIn], v.renderW, v.renderH, dnr::kTexFormats[dnr::kMvecIn]);
     for (uint32_t i = 0; ok && i < n; i++) ok = imp(g_fgOut[i], v.outW, v.outH, dnr::kFgFormat);
-    if (ok && (FL.color.width != v.outW || FL.color.height != v.outH || FL.depth.width != v.renderW || FL.depth.height != v.renderH ||
-               !FL.color.view || !FL.depth.view || !FL.mvec.view || !FL.out[g_fgTexCount - 1].view)) {
-        vk.vkDeviceWaitIdle(g_dev);
+    bool locals = dnr::usableLocal(FL.color, v.outW, v.outH) &&
+                  dnr::usableLocal(FL.depth, v.renderW, v.renderH) &&
+                  dnr::usableLocal(FL.mvec, v.renderW, v.renderH);
+    for (uint32_t i = 0; locals && i < g_fgTexCount; ++i)
+        locals = dnr::usableLocal(FL.out[i], v.outW, v.outH);
+    if (ok && !locals) {
+        if (!IdleForChange()) return FgAnswer(v, false, false, 0);
         ok = MakeLocal(FL.color, v.outW, v.outH, VK_FORMAT_R8G8B8A8_UNORM) && MakeLocal(FL.depth, v.renderW, v.renderH, VK_FORMAT_R32_SFLOAT) &&
              MakeLocal(FL.mvec, v.renderW, v.renderH, VK_FORMAT_R16G16B16A16_SFLOAT);
         for (uint32_t i = 0; ok && i < g_fgTexCount; i++) ok = MakeLocal(FL.out[i], v.outW, v.outH, VK_FORMAT_R8G8B8A8_UNORM);
+        if (!ok) DisableFg();
     }
-    ok = ok && FgFeature(v.outW, v.outH) && FreeFg();
+    ok = ok && FgFeature(v.outW, v.outH);
+    if (g_broken) return FgAnswer(v, false, false, 0);
     if (!ok) {
         FgSignalOnly(v);
         g_fgFailures++;
         return FgAnswer(v, false, !g_broken, 0);
     }
     SlotWork &w = g_fgWork;
+    if (!FreeFg() || !BeginWork(w)) return FgAnswer(v, false, false, 0);
     VkCommandBuffer c = w.cmd;
-    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vk.vkResetCommandBuffer(c, 0);
-    vk.vkBeginCommandBuffer(c, &bi);
     vk.vkCmdResetQueryPool(c, w.timer, 0, kTimestamps);
     vk.vkCmdWriteTimestamp(c, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, w.timer, 0);
     const VkAccessFlags any = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -1217,7 +1294,7 @@ void FgRender(const dnr::FgView &v) {
         NVSDK_NGX_VK_DLSSG_Eval_Params e{};
         e.pBackbuffer = &color, e.pDepth = &depth, e.pMVecs = &mvec, e.pOutputInterpFrame = &out;
         o.multiFrameIndex = i + 1;
-        NVSDK_NGX_Result r = NGX_VK_EVALUATE_DLSSG(c, g_fgFeature, g_params, &e, &o);
+        NVSDK_NGX_Result r = NGX_VK_EVALUATE_DLSSG(c, g_fgFeature, g_fgParams, &e, &o);
         if (NVSDK_NGX_FAILED(r)) {
             char m[160];
             snprintf(m, sizeof m, "DLSS Frame Generation's evaluation %u failed: %s (0x%08X)", i + 1, NgxText(r), unsigned(r));
@@ -1235,12 +1312,15 @@ void FgRender(const dnr::FgView &v) {
     for (uint32_t i = 0; i < n; i++) b.push_back(ImgBarrier(g_fgOut[i].img, VK_ACCESS_TRANSFER_WRITE_BIT, 0, g_family, VK_QUEUE_FAMILY_EXTERNAL));
     Barrier(c, b, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
     vk.vkCmdWriteTimestamp(c, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, w.timer, 1);
-    vk.vkEndCommandBuffer(c);
-    if (!Submit(w, g_fgReady.sem, g_fgDone.sem, v.frame)) return FgAnswer(v, false, false, 0);
+    if (!Submit(w, g_fgReady.sem, g_fgDone.sem, v.frame)) {
+        g_broken = true;
+        return FgAnswer(v, false, false, 0);
+    }
     float work = float(Now() - t0);
     g_fgWorkMs = work;
     (ok ? g_fgEvals : g_fgFailures)++;
     FgAnswer(v, ok, true, work);
+    if (!ok) DisableFg();
 }
 
 void FgWork() {
@@ -1277,11 +1357,8 @@ void FgWorker() {
 
 void Work() {
     if (!g_ready_) {
-#ifdef MML_ANTIALIASING_COMBINED
         uint32_t selected = 0;
-        H->channel_read(g_selectedCh, &selected, sizeof selected, nullptr);
-        if (!selected) return;
-#endif
+        if (H->channel_read(g_selectedCh, &selected, sizeof selected, nullptr) != sizeof selected || !selected) return;
         uint32_t luid[2] = {};
         if (g_tried || !H->adapter_luid(luid)) return;   // (the game's adapter is known once its graphics bridge runs)
         g_tried = true;
@@ -1344,7 +1421,7 @@ void MakeTextures() {
     MakeFence(g_ready, dnr::kFenceReady);
     MakeFence(g_done, dnr::kFenceDone);
     if (w.outW == g_texOutW && w.outH == g_texOutH && w.rw == g_texRW && w.rh == g_texRH) return;
-    if (g_dev) vk.vkDeviceWaitIdle(g_dev);
+    if (!IdleForChange()) return;
     for (auto &slot : g_tex)
         for (Shared &s : slot) Free(s.img), s.importedGen = 0, s.handle = nullptr;
     g_texOutW = g_texOutH = g_texRW = g_texRH = 0;
@@ -1376,7 +1453,8 @@ void MakeFgTextures(const FgTargets &want) {
     const uint32_t w = want.width, h = want.height, count = want.count;
     if (count && !H->texture_d3d12_device()) return;
     std::lock_guard<std::mutex> lk(g_texMx);
-    if (g_dev) vk.vkDeviceWaitIdle(g_dev);
+    if ((count && !g_fgAvailable) || !IdleForChange()) return;
+    ReleaseFgFeature();
     for (Image *image : {&FL.color, &FL.depth, &FL.mvec, &FL.out[0], &FL.out[1], &FL.out[2]}) Free(*image);
     for (uint32_t i = 0; i <= dnr::kFgMax; ++i) {
         Shared &s = i == 0 ? g_fgColor : g_fgOut[i - 1];
@@ -1389,14 +1467,10 @@ void MakeFgTextures(const FgTargets &want) {
         s = Shared{};
     }
     g_fgTexW = g_fgTexH = g_fgTexCount = 0;
-    if (!count) {
-        if (g_fgFeature) NVSDK_NGX_VULKAN_ReleaseFeature(g_fgFeature), g_fgFeature = nullptr;
-        g_fgW = g_fgH = 0;
-        return;
-    }
+    if (!count) return;
     MakeFence(g_fgReady, dnr::kFenceFgReady);
     MakeFence(g_fgDone, dnr::kFenceFgDone);
-    if (!g_fgReady.handle || !g_fgDone.handle) return;
+    if (!g_fgReady.handle || !g_fgDone.handle) return DisableFg();
     for (uint32_t i = 0; i <= count; i++) {
         char name[32];
         FgTextureName(name, sizeof name, i);
@@ -1409,6 +1483,7 @@ void MakeFgTextures(const FgTargets &want) {
                 H->texture_remove(M, name);
                 (j == 0 ? g_fgColor : g_fgOut[j - 1]) = Shared{};
             }
+            DisableFg();
             return;
         }
         Shared &s = i == 0 ? g_fgColor : g_fgOut[i - 1];
@@ -1420,7 +1495,20 @@ void MakeFgTextures(const FgTargets &want) {
 }
 
 void OnFrame(MmlSideMod *, const char *, const char *, void *) {
-    if (g_ready_) {
+    // A worker that cannot submit any further commands must retract
+    // advertised capabilities even if it can no longer send an ack.
+    static bool reported = false;
+    if (g_broken && !reported) {
+        reported = true;
+        const auto error = LastError();
+        std::lock_guard<std::mutex> lk(g_statusMx);
+        g_status.stage = dnr::kFailed;
+        g_status.available = g_status.srAvailable = g_status.fgAvailable = g_status.fgMaxFrames = 0;
+        snprintf(g_status.message, sizeof g_status.message, "%s", error.c_str());
+        snprintf(g_status.srMessage, sizeof g_status.srMessage, "%s", error.c_str());
+        H->channel_write(g_statusCh, &g_status, sizeof g_status);
+    }
+    if (g_ready_ && !g_broken) {
         const FgTargets fg = WantedFgTargets();
         if (fg.width != g_fgTexW || fg.height != g_fgTexH || fg.count != g_fgTexCount)
             MakeFgTextures(fg);
@@ -1485,8 +1573,9 @@ void Shutdown() {
     if (g_dev) vk.vkDeviceWaitIdle(g_dev);
     if (g_nrFeature) NVSDK_NGX_VULKAN_ReleaseFeature(g_nrFeature), g_nrFeature = nullptr;
     if (g_srFeature) NVSDK_NGX_VULKAN_ReleaseFeature(g_srFeature), g_srFeature = nullptr;
-    if (g_fgFeature) NVSDK_NGX_VULKAN_ReleaseFeature(g_fgFeature), g_fgFeature = nullptr;
+    ReleaseFgFeature();
     if (g_params) NVSDK_NGX_VULKAN_DestroyParameters(g_params), g_params = nullptr;
+    if (g_caps) NVSDK_NGX_VULKAN_DestroyParameters(g_caps), g_caps = nullptr;
     if (g_ngx) NVSDK_NGX_VULKAN_Shutdown1(g_dev), g_ngx = false;
     if (g_dev) {
         for (Image *i : {&L.color, &L.depth, &L.mvec, &L.mask, &L.nr, &L.sr, &FL.color, &FL.depth, &FL.mvec, &FL.out[0], &FL.out[1], &FL.out[2]})
@@ -1546,10 +1635,8 @@ int Load(const MmlSideHost *host, MmlSideMod *mod) {
     g_fgViewCh = H->channel_open(mod, dnr::kFgViewChannel, sizeof(dnr::FgView));
     g_fgDoneCh = H->channel_open(mod, dnr::kFgDoneChannel, sizeof(dnr::FgDone));
     if (!g_viewCh || !g_doneCh || !g_statusCh || !g_fgViewCh || !g_fgDoneCh) return 1;
-#ifdef MML_ANTIALIASING_COMBINED
     g_selectedCh = H->channel_open(mod, "dlss_selected", sizeof(uint32_t));
     if (!g_selectedCh) return 1;
-#endif
     LARGE_INTEGER started;
     QueryPerformanceCounter(&started);
     g_status.backend = uint64_t(started.QuadPart);

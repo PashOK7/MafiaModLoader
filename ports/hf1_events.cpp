@@ -1,4 +1,5 @@
 #include "hf1.h"
+#include "hf1_window.h"
 #include "hf1_sources.h"
 #include "hf1_pacing.h"
 #include "hf1_time.h"
@@ -19,11 +20,12 @@
 #include "hf1_buffers.h"
 #include "hf1_stock.h"
 #include "hf1_textures.h"
+#include "hf1_pixels.h"
 #include "hf1_props.h"
 #include "mml/engine_surface.h"
 #include "mml/engine_recovery.h"
 #include <windows.h>
-#include <MinHook.h>
+#include "hf1_hooks.h"
 #include <intrin.h>
 #include <atomic>
 #include <cstring>
@@ -224,6 +226,16 @@ Pass *outer;
 unsigned renderDepth;
 Sites sites{};
 Sink sink{};
+WindowClose exitWindow;
+
+// Some Open calls never submit a frame. Check each way out of the
+// native operation, including failure and restore without a new scene.
+void resumeClose() noexcept {
+    if (exitWindow.resume() && sink.loadTrace) sink.loadTrace("window close resumed after scene work");
+}
+struct CloseCheckpoint {
+    ~CloseCheckpoint() { resumeClose(); }
+};
 std::atomic<DWORD> owner{};
 void *tracking;
 bool menuScene, paused;
@@ -352,6 +364,98 @@ struct StartupTick {
 
 struct Load;
 Load *loadingNow;
+// The checked routine only describes, locks and unlocks an IDirect3DSurface8.
+// Its source is the current mip's tightly packed ARGB, not an archive entry.
+using WritePixels = bool (*)(const loading::Texture *, const unsigned char *, void *, unsigned, unsigned, unsigned);
+WritePixels writePixels;
+struct PixelStats {
+    uint64_t converted = 0, reused = 0;
+    unsigned maps = 0, hits = 0, checks = 0, wrong = 0;
+    double ms = 0;
+};
+PixelStats pixelStats;
+pixels::Cache pixelCache;
+pixels::Rows pixelRows;
+pixels::Team *pixelTeam();
+bool auditPixels, nativePixels;
+void reportPixels() {
+    auto &s = pixelStats;
+    if (s.maps && sink.loadTrace) {
+        char msg[256];
+        std::snprintf(msg, sizeof msg,
+            "dither %u surfaces, %.2f MP converted, %u hits %.2f MP, %zu MiB held, %u checked, %u mismatches, %.3f ms",
+            s.maps, s.converted / 1e6, s.hits, s.reused / 1e6, pixelCache.size() >> 20, s.checks, s.wrong, s.ms);
+        sink.loadTrace(msg);
+    }
+    s = {};
+}
+size_t pixelBudget() {
+    MEMORYSTATUSEX m{sizeof m};
+    if (!GlobalMemoryStatusEx(&m)) return 0;
+    return pixels::budget(m.ullTotalPhys, (std::min)(m.ullAvailPhys, m.ullAvailPageFile), pixelCache.size());
+}
+bool onWritePixels(const loading::Texture *t, const unsigned char *src, void *surface,
+                   unsigned w, unsigned h, unsigned mode) {
+    auto native = [&] { return writePixels(t, src, surface, w, h, mode); };
+    if (owner != GetCurrentThreadId() || !loadingNow || nativePixels || mode || !t || !src || !surface ||
+        !(t->actual & 0x80) || (activePolicy.disabled & MML_LOAD_MODELS) || size_t(w)*h < 4096) return native();
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
+    struct Desc { unsigned format, type, usage, pool, size, samples, width, height; } d{};
+    struct Rect { int pitch; unsigned char *bits; } rect{};
+    const auto vt = *static_cast<void ***>(surface);
+    auto describe = reinterpret_cast<HRESULT (*)(void *, Desc *)>(vt[8]);
+    auto lock = reinterpret_cast<HRESULT (*)(void *, Rect *, const RECT *, DWORD)>(vt[9]);
+    auto unlock = reinterpret_cast<HRESULT (*)(void *)>(vt[10]);
+    if (FAILED(describe(surface, &d)) || d.width != w || d.height != h) return native();
+    pixels::Shape shape{w, h, d.format, _mm_getcsr() & 0xffc0u};
+    if (!shape.supported()) return native();
+    const auto n = shape.count();
+    auto &s = pixelStats;
+    std::vector<unsigned char> check;
+    const unsigned char *cached = nullptr;
+    unsigned char *output = nullptr;
+    try {
+        pixelRows.resize(pixels::workspace(w, pixels::large(shape)));
+        if (auditPixels) {
+            check.resize(n*2);
+            output = check.data();
+        } else if (n >= 16384) {
+            const auto budget = pixelBudget();
+            pixelCache.trim(budget);
+            cached = pixelCache.find(shape, src);
+            if (!cached) output = pixelCache.reserve(shape, src, budget);
+        }
+    } catch (...) {
+        pixelCache.trim(0);
+        return native();
+    }
+    if (output) pixels::convert(shape, src, output, w*2, pixelRows, pixelTeam());
+    bool result = true;
+    if (auditPixels) result = native();
+    if (FAILED(lock(surface, &rect, nullptr, auditPixels ? 0x10u : 0))) return auditPixels ? result : native();
+    if (!rect.bits || rect.pitch < int(w*2)) {
+        unlock(surface);
+        return auditPixels ? result : native();
+    }
+    if (auditPixels) {
+        ++s.checks;
+        for (unsigned y = 0; y < h; ++y)
+            if (std::memcmp(rect.bits + size_t(y)*rect.pitch, output + size_t(y)*w*2, w*2)) {
+                ++s.wrong;
+                break;
+            }
+    } else if (const auto *data = cached ? cached : output) {
+        for (unsigned y = 0; y < h; ++y)
+            std::memcpy(rect.bits + size_t(y)*rect.pitch, data + size_t(y)*w*2, w*2);
+    } else pixels::convert(shape, src, rect.bits, rect.pitch, pixelRows);
+    unlock(surface);
+    ++s.maps;
+    if (cached) { ++s.hits; s.reused += n; }
+    else s.converted += n;
+    s.ms += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    return result;
+}
 std::unique_ptr<loading::TextureScene> sceneTextures;
 std::atomic<bool> textureChange{};
 loading::Props props;
@@ -360,6 +464,7 @@ loading::ModelOpen modelOpen;
 int (*driverClose)(void *);
 void (*graphClose)(void *);
 struct Load {
+    pixels::Team team;
     using Clock = std::chrono::steady_clock;
     Clock::time_point start = Clock::now();
     Clock::duration searchTime{};
@@ -535,6 +640,10 @@ struct Load {
         Hf1SectorActive = previous != nullptr;
         loadingNow = previous;
         if (!previous) props.clearIssue();
+        if (!previous) {
+            reportPixels();
+            if (!changeReader) pixelCache.nextLoad();
+        }
         dropTextures();
         if (!previous && sink.io) sink.io(false, mode);
         if (!previous && !changeReader && transition.entry) {
@@ -680,6 +789,8 @@ struct Load {
                 std::chrono::duration<double, std::milli>(Clock::now() - start).count());
     }
 };
+
+pixels::Team *pixelTeam() { return &loadingNow->team; }
 
 using Allocate = void *(*)(size_t);
 Allocate allocateObject[2];
@@ -1798,6 +1909,7 @@ void endDirect() {
 }
 void onLoad(void *manager) {
     if (!ownsManager(manager)) return loadGame(manager);
+    CloseCheckpoint checkpoint;
     entry.reset();
     transition.begin("restore");
     endDirect();
@@ -1826,6 +1938,7 @@ void onLoad(void *manager) {
 }
 void onNew(void *manager) {
     if (!ownsManager(manager)) return newGame(manager);
+    CloseCheckpoint checkpoint;
     if (!transition.entry) transition.begin("new");
     const int p = profile();
     sink.saveEvent(MML_SAVE_STARTING, p, -1, nullptr);
@@ -2067,6 +2180,7 @@ void pumpLights() {
 
 int onOpen(void *mission, const char *name, bool log, unsigned flags, bool progress) {
     if (!current(mission)) return openMission(mission, name, log, flags, progress);
+    CloseCheckpoint checkpoint;
     if (!pending && !loadingNow && !reading) transition.begin("open");
     Pending next{mission, name, false};
     struct Restore {
@@ -2126,6 +2240,10 @@ void onClose(void *mission) {
     }
 }
 
+bool sceneBusy() noexcept {
+    return pending || loadingNow || reading || outer || renderDepth;
+}
+
 void onGraphClose(void *graph) {
     if (owner == GetCurrentThreadId()) {
         // The LS3DF window procedure skips main's Close and goes straight
@@ -2134,7 +2252,7 @@ void onGraphClose(void *graph) {
         // device. Use main's Close / UnInit order while it is live.
         // The native calls clear opened and scene. Leave resets alone.
         if (_ReturnAddress() == sites.afterWindowClose && sites.graph && graph && graph == *sites.graph &&
-            sites.uninit && !pending && !loadingNow && !reading && !outer && !renderDepth && *sites.active) {
+            sites.uninit && !sceneBusy() && *sites.active) {
             auto *mission = *sites.active;
             if (field<unsigned char>(mission, sites.opened)) onClose(mission);
             sites.uninit(mission);
@@ -2151,6 +2269,7 @@ bool onInit(void *game) {
     if (owner != GetCurrentThreadId() || pending || !loadingNow || loadingNow->initializing ||
         !current(tracking) || field<void *>(tracking, sites.saves.game) != game)
         return gameInit(game);
+    CloseCheckpoint checkpoint;
     std::unique_ptr<Load> done;
     if (direct == loadingNow) {
         done.reset(direct);
@@ -2343,6 +2462,7 @@ unsigned onTimer(void *graph, unsigned minimum, unsigned maximum) {
 
 void onTick(void *mission, int ms) {
     if (!current(mission)) return tickMission(mission, ms);
+    CloseCheckpoint checkpoint;
     paused = false;
     if (!pending) endDirect(); // a mission without an Init still cannot reach play with open readers
     sync();
@@ -2792,7 +2912,12 @@ int onRender(void *driver, void *scene) {
     if (owner != GetCurrentThreadId() || !scene) return render(driver, scene);
     struct Guard {
         Guard() { ++renderDepth; }
-        ~Guard() { if (!--renderDepth) outer = nullptr; }
+        ~Guard() {
+            if (!--renderDepth) {
+                outer = nullptr;
+                resumeClose();
+            }
+        }
     } guard;
     if (renderDepth != 1) return render(driver, scene);
     auto mission = static_cast<unsigned char *>(*sites.active);
@@ -3002,8 +3127,7 @@ bool onHit(void *h, int type, const float *dir, const float *pos, const float *n
 
 template<typename F>
 bool add(void *site, F detour, F *original) {
-    return MH_CreateHook(site, reinterpret_cast<void *>(detour), reinterpret_cast<void **>(original)) == MH_OK &&
-           MH_QueueEnableHook(site) == MH_OK;
+    return queueEntry(site, detour, original);
 }
 } // namespace
 
@@ -3033,8 +3157,14 @@ void draw(unsigned kind, void *visual, void *group) {
 }
 } // namespace sources
 
+bool bindWindowClose(void *window) noexcept {
+    return owner == GetCurrentThreadId() && sites.graphClose && sites.afterWindowClose && sites.uninit &&
+           exitWindow.attach(static_cast<HWND>(window), sceneBusy);
+}
+
 void presented() noexcept {
     if (owner != GetCurrentThreadId()) return;
+    resumeClose();
     const auto submitted = (entry.ready || transition.entry) ? Transition::Clock::now() : Transition::Clock::time_point{};
     if (entry.ready) {
         entry.submit(submitted);
@@ -3240,6 +3370,12 @@ bool install(const Sites &addresses, Sink callbacks) {
     Hf1CullFlags = shadow.flags;
     Hf1CullNormals = shadow.normals;
     Hf1CullDistances = shadow.distances;
+    // Optional converter. A conflicting hook must not take the other
+    // loading services away from a compatible game.
+    if (textures.complete() && sites.lookup.textureTable && sites.lookup.textureClose &&
+        sites.lookup.pixelWriter && !add(sites.lookup.pixelWriter, onWritePixels, &writePixels)) {
+        if (sink.loadTrace) sink.loadTrace("dither hook unavailable, keeping the native converter");
+    }
     if (!add(sites.open, onOpen, &openMission) || !add(sites.close, onClose, &closeMission) ||
         !add(sites.tick, onTick, &tickMission) || !add(sites.menu, onMenu, &executeMenu) ||
         (sites.bullets.cast && (!add(sites.bullets.cast, Hf1BulletGate, &Hf1BulletOriginal) ||
@@ -3433,12 +3569,14 @@ bool install(const Sites &addresses, Sink callbacks) {
             !add(sites.saves.start, onNew, &newGame) || !add(sites.saves.remove, onDelete, &deleteProfile) ||
             !add(sites.saves.quick, onQuick, &quickGame))) ||
         MH_ApplyQueued() != MH_OK || !pathStores(sites, true)) {
-        MH_Uninitialize();
+        releaseEntries();
         stock.reset();
         return false;
     }
     owner = GetCurrentThreadId();
     pacing::start(sites.pacing);
+    auditPixels = load_lookup::mode() == load_lookup::Mode::Verify || GetEnvironmentVariableW(L"MML_HF1_CHECK_PIXELS", nullptr, 0);
+    nativePixels = GetEnvironmentVariableW(L"MML_HF1_NATIVE_PIXELS", nullptr, 0) != 0;
     if (e.complete() && st.mode == load_lookup::Mode::Fast) {
         auto &service = host::loading::service;
         service.snapshot = loadingSnapshot;
@@ -3489,6 +3627,7 @@ bool fogReady() { return renderReady() && sites.fogProcess; }
 
 void uninstall() {
     if (owner != GetCurrentThreadId()) return;
+    exitWindow.detach();
     sources::bound = {};
     pacing::stop();
     host::loading::service = {};
@@ -3499,6 +3638,9 @@ void uninstall() {
     stock.reset();
     sceneTextures.reset();
     shipSounds = {};
+    pixelCache.trim(0);
+    pixelRows = {};
+    pixelStats = {};
     transition.releaseNames();
     transition = {};
     lighting = {};
@@ -3509,6 +3651,6 @@ void uninstall() {
     tracking = nullptr;
     pending = nullptr;
     pathStores(sites, false);
-    MH_Uninitialize();
+    releaseEntries();
 }
 } // namespace hf1

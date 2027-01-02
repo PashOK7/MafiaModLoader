@@ -1,7 +1,7 @@
 #include "hf1_time.h"
 #include "../host/pacing.h"
 #include <windows.h>
-#include <MinHook.h>
+#include "hf1_hooks.h"
 #include <intrin.h>
 #include <cmath>
 #include <cfloat>
@@ -150,8 +150,7 @@ int testBullet(BulletPart native, void *skeleton, const float *from, const float
 bool installShots(const ShotSites &s) {
     locations = s;
     auto hook = [](void *site, auto fn, auto &original) {
-        return MH_CreateHook(site, reinterpret_cast<void *>(fn), reinterpret_cast<void **>(&original)) == MH_OK &&
-               MH_QueueEnableHook(site) == MH_OK;
+        return queueEntry(site, fn, &original);
     };
     return hook(s.dynamic, onDynamic, dynamicLine) && hook(s.box, onBox, box) && hook(s.skeleton, onBone, bone) &&
            hook(s.scatter, onLean, lean) && hook(s.hit, onScatterHit, scatterHit);

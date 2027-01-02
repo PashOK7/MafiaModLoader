@@ -3,6 +3,7 @@
 #include "../hf1_pacing.h"
 #include "../../host/pacing.h"
 #include "../hf1_cursor.h"
+#include "../hf1_window.h"
 #include "../hf1_inventory.h"
 #include "../hf1_game_record.h"
 #include "../hf1_restore.h"
@@ -1095,6 +1096,14 @@ void preparedCatalog() {
           !c.firstModel("models\\other.4ds"));
     c.geometryIn("models\\prop.4ds", data.data(), data.size());
     CHECK(c.geometry.count("PROP.I3D") && c.mentions.size() == 1);
+    for (auto stem : {"MASK", "WALL", "ENV", "OTHER"}) {
+        Catalog mixed;
+        mixed.looseImages.insert(stem);
+        mixed.geometryIn("models\\prop.4ds", data.data(), data.size());
+        const bool keep = !strcmp(stem, "OTHER");
+        CHECK(mixed.geometry.count("PROP.I3D") == size_t(keep) && mixed.skippedModels == unsigned(!keep));
+        CHECK(mixed.mentions.size() == 1 && mixed.firstImages.empty());
+    }
     CHECK(c.firstImage("maps\\env.bmp") && c.firstImage("maps\\MASK_1.dx2") &&
           c.firstImage("maps\\Wall_7.dx1") && !c.firstImage("maps\\CON.bmp") && !c.firstImage("maps\\notwall.bmp"));
     data.resize(end);
@@ -1529,6 +1538,9 @@ void loadReaders() {
 // focus or changing the desktop's cursor confinement.
 void backgroundCursor() {
     hf1::WindowCursor cursor;
+    hf1::WindowClose close;
+    static bool busy;
+    auto blocked = []() noexcept { return busy; };
     RECT before{}, after{};
     CHECK(GetClipCursor(&before));
     HWND wnd = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 320, 240,
@@ -1536,7 +1548,22 @@ void backgroundCursor() {
     CHECK(wnd);
     HWND child = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 0, 0, 80, 60,
                                 wnd, nullptr, nullptr, nullptr);
-    CHECK(child && !cursor.attach(child));
+    CHECK(child && !cursor.attach(child) && !close.attach(child, blocked));
+    CHECK(!close.attach(wnd, nullptr) && close.attach(wnd, blocked));
+    busy = true;
+    SendMessageW(wnd, WM_CLOSE, 17, 24);
+    SendMessageW(wnd, WM_CLOSE, 2, 7);
+    CHECK(IsWindow(wnd) && close.waiting() && !close.resume());
+    CHECK(close.attach(wnd, blocked) && close.waiting());
+    busy = false;
+    CHECK(close.resume() && !close.waiting() && !close.resume());
+    MSG msg{};
+    CHECK(PeekMessageW(&msg, wnd, WM_CLOSE, WM_CLOSE, PM_REMOVE) && msg.wParam == 17 && msg.lParam == 24);
+    MSG spare{};
+    CHECK(!PeekMessageW(&spare, wnd, WM_CLOSE, WM_CLOSE, PM_NOREMOVE));
+    busy = true;
+    DispatchMessageW(&msg);
+    CHECK(IsWindow(wnd) && close.waiting());
     CHECK(cursor.attach(wnd) && cursor.attach(wnd));
     SendMessageW(wnd, WM_ENTERSIZEMOVE, 0, 0);
     SendMessageW(wnd, WM_EXITSIZEMOVE, 0, 0);
@@ -1545,7 +1572,13 @@ void backgroundCursor() {
     CHECK(cursor.attach(wnd));
     CHECK(DestroyWindow(wnd));
     cursor.refresh();
-    CHECK(!cursor.attach(wnd));
+    CHECK(!cursor.attach(wnd) && !close.waiting() && !close.resume());
+    busy = false;
+    HWND idle = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 100, 100,
+                               nullptr, nullptr, nullptr, nullptr);
+    CHECK(idle && close.attach(idle, blocked));
+    SendMessageW(idle, WM_CLOSE, 0, 0);
+    CHECK(!IsWindow(idle) && !close.waiting());
     CHECK(GetClipCursor(&after) && EqualRect(&before, &after));
 }
 } // namespace

@@ -403,11 +403,15 @@ def checkpoint(g, root, profile):
     state = g.call("save.state")
     slot = state["slot"]
     require(state["profile"] == profile, state)
-    events = g.call("events.since", seq=0, limit=900)["events"]
+    # A busy city can emit more than one page of unrelated events before
+    # the next save. Select the most recent mission, even on a repeated load.
+    events = g.call("events.since", seq=0, types="MISSION_OPEN,MISSION_LOADED,GAME_LOADED", limit=900)["events"]
     ready = next(e for e in reversed(events) if e["type"] == "MISSION_LOADED")
     mission = ready["data"]["name"]
-    opened = next(e for e in events if e["type"] == "MISSION_OPEN" and e["data"]["name"] == mission)
-    require(any(e["type"] == "GAME_LOADED" and e["data"]["slot"] == slot for e in events), slot)
+    opened = next(e for e in reversed(events) if e["type"] == "MISSION_OPEN" and e["seq"] < ready["seq"])
+    require(opened["data"]["name"] == mission, mission)
+    loaded = next(e for e in reversed(events) if e["type"] == "GAME_LOADED")
+    require(loaded["seq"] > opened["seq"] and loaded["data"]["slot"] == slot, slot)
     # This script moves Tommy twice after MISSION_LOADED, then arms him.
     # Compare the same point in its story on both builds.
     if mission == "mise17-vezeni" and slot == 465:
@@ -2086,6 +2090,31 @@ def graphics(g, root, profile):
                 skin=skin_test(g), motion=motion_test(g))
 
 
+def free_upscaler_key(hotkeys):
+    """Do not switch unrelated mods or persist a second mod's hotkey."""
+    used = {h["combo"].strip().upper() for h in hotkeys}
+    for i in range(12, 0, -1):
+        if f"F{i}" not in used:
+            return f"F{i}"
+    raise RuntimeError("no free function key for the Upscaler switch")
+
+
+def restore_upscaler(c, mod, keys, previous, loaded):
+    """An unload timeout must never skip restoring the per-game settings."""
+    try:
+        if loaded:
+            c("mod.unload", id=mod, timeout_ms=45000)
+    finally:
+        errors = []
+        for key in keys:
+            try:
+                c("config.set", mod=mod, key=key, value=previous.get(key), timeout_ms=45000)
+            except ToolError as error:
+                errors.append((key, str(error)))
+        actual = c("config.get", mod=mod, timeout_ms=45000)["changes"]
+        require(not errors and actual == previous, (errors, actual, previous))
+
+
 def upscaler(g, root, profile):
     """Optional real GPU test. Requires --local-upscaler, DXVK and NVIDIA SR support."""
     if g.build in BUILDS:
@@ -2095,9 +2124,12 @@ def upscaler(g, root, profile):
     initial = c("gfx.state")
     require(not initial["upscale"]["mod"] and not initial["jitter"]["mod"], initial["upscale"])
     prev = c("config.get", mod=mod)["changes"]
-    settings = dict(method=1, quality=2, switch_key="F12", nr=False, frame_gen=0)
+    key_name = free_upscaler_key(c("input.state")["hotkeys"])
+    settings = dict(method=1, quality=2, fsr_version=0, switch_key=key_name, nr=False, frame_gen=0)
     def switch(method):
-        g.tool("input", steps=[{"key": "F12", "ms": 95}])
+        keys = c("input.state")["hotkeys"]
+        require([h["mod"] for h in keys if h["combo"].strip().upper() == key_name] == [mod], keys)
+        g.tool("input", steps=[{"key": key_name, "ms": 95}])
         wait_until(lambda: c(mod + ".state"), lambda s: s["method"] == method)
     def sample(provider, name, minimum=12):
         is_fsr = provider == "fsr"
@@ -2105,7 +2137,12 @@ def upscaler(g, root, profile):
             if is_fsr:
                 return s["state"] == "active" and s["frames"] >= minimum and s["preset"] == 2
             return s["sr"]["available"] and s["upscale"] == name and s["drawn"] >= minimum
-        state = wait_until(lambda: c(mod + "." + provider + "_state"), ready, 50)
+        # The very first shared texture import on a cold DXVK device can
+        # exceed an ordinary bridge call. Keep the 50 second overall bound.
+        state = wait_until(lambda: c(mod + "." + provider + "_state", timeout_ms=45000), ready, 50)
+        selection = wait_until(lambda: c(mod + ".state"),
+                               lambda s: s["ready"] and s["trial"] == "off" and not s["occupied"])
+        require(selection["method"] == provider and selection["requested"] == provider, selection)
         rendered = state["render"]
         display = state["display" if is_fsr else "frame"]
         if name == "DLAA":
@@ -2125,6 +2162,7 @@ def upscaler(g, root, profile):
                                              "ack_over_5ms", "ack_timeouts")}
             require(5 <= ack["ack_budget_ms"] <= 33 and ack["submit_max_us"] > 0, ack)
         return dict(provider=provider, mode=name, render=rendered, display=display, ack=ack,
+                    version=tail.get("provider"), requested_version=tail.get("fsr_version"),
                     frames=tail[frames], missed=tail["missed" if is_fsr else "late"],
                     stretched=c("gfx.state")["upscale"]["frames_stretched"], mark=observed)
     loaded = False
@@ -2140,22 +2178,27 @@ def upscaler(g, root, profile):
         c("config.set", mod=mod, key="quality", value=1)
         native = sample("dlss", "DLAA", quality["frames"] + 12)
         c("config.set", mod=mod, key="quality", value=2)
+        # Enumerations differ between drivers. Ask for the major actually
+        # seen on this GPU and check both the selection and rendered output.
+        require(first["version"] and first["requested_version"] == 0, first)
+        major = int(first["version"].split(".", 1)[0])
+        require(major in (3, 4), first)
+        c("config.set", mod=mod, key="fsr_version", value=major)
         switch("fsr")
         again = sample("fsr", "Quality", first["frames"] + 12)
+        require(again["requested_version"] == major and again["version"].startswith(f"{major}."), again)
+        c("config.set", mod=mod, key="fsr_version", value=0)
         c("mod.reload", id=mod)
         reloaded = sample("fsr", "Quality")
+        require(reloaded["requested_version"] == 0, reloaded)
         c("config.set", mod=mod, key="method", value=0)
         end = wait_until(lambda: c("gfx.state"), lambda s: not s["upscale"]["mod"] and
                          not s["jitter"]["mod"] and s["jitter"]["now"] == [0, 0] and
                          s["upscale"]["drawn"] == first["display"])
         require(not end["show"]["mod"] and not end["motion"]["asked_by"], end)
-        return dict(switches=[first, quality, native, again, reloaded], released=True)
+        return dict(switches=[first, quality, native, again, reloaded], released=True, key=key_name)
     finally:
-        if loaded:
-            c("mod.unload", id=mod)
-        for key in settings:
-            c("config.set", mod=mod, key=key, value=prev.get(key))
-        require(c("config.get", mod=mod)["changes"] == prev, prev)
+        restore_upscaler(c, mod, settings, prev, loaded)
 
 
 def wire_test(g, probe):

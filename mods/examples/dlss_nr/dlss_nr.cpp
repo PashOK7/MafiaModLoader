@@ -33,7 +33,7 @@
 #include <string>
 #include "json.hpp"
 #include "mml/mml.h"
-#include "dlss_nr.h"
+#include "frame_safety.h"
 #include "shaders/PsPrepare.h"
 #include "shaders/PsComposite.h"
 #include "shaders/PsDebug.h"
@@ -51,9 +51,9 @@ namespace {
 const MmlHost *H;
 MmlMod *M;
 MmlChannel *g_viewCh, *g_doneCh, *g_statusCh, *g_fgViewCh, *g_fgDoneCh;
-#ifdef MML_ANTIALIASING_COMBINED
 MmlChannel *g_selectedCh;
-#endif
+bool g_processing;
+uint32_t g_announced = UINT32_MAX;
 double g_freqMs;
 uint64_t g_frame;
 
@@ -88,6 +88,8 @@ struct Settings {
 float Number(const char *key, double def, float lo, float hi) { return std::clamp(float(H->config_number(M, key, def)), lo, hi); }
 
 void UpdateShow();
+void ResetHistory();
+bool FinishFrameRead();
 void UpdateUpscale();
 int64_t g_lastPicture;
 void JitterRelease();
@@ -119,16 +121,16 @@ void ApplySettings(bool on, uint32_t quality) {
     s.fg = uint32_t(std::lround(Number("frame_gen", 0, 0, dnr::kFgMax)));
     s.fgStandIn = Number("fg_stand_in", 0, 0, 1) >= 0.5f;
     s.mvScale = Number("mv_scale", 1, -4, 4);
-    if (s.on != S.on || s.upscale != S.upscale || s.debug != S.debug) g_lastPicture = 0;
+    if (s.on != S.on || s.upscale != S.upscale || s.debug != S.debug || s.nr != S.nr ||
+        s.fg != S.fg || s.fgStandIn != S.fgStandIn || s.pipeline != S.pipeline) ResetHistory();
     if (!s.on && S.on) JitterRelease();
     S = s;
-    // Motion replay is a separate scene pass: an installed but switched-off DLSS must not keep requesting it.
-    if (MML_HAS(H, gfx_motion)) H->gfx_motion(M, S.on ? 1 : 0);
+    // The owner of the actual upscale slot controls the dependent services.
 #ifndef MML_ANTIALIASING_COMBINED
     H->hotkey(M, S.hotkey.c_str(), KeyToggle, nullptr);   // (the same function again: the combination replaced)
 #endif
-    UpdateShow();
     UpdateUpscale();
+    UpdateShow();
 }
 
 #ifndef MML_ANTIALIASING_COMBINED
@@ -440,13 +442,8 @@ int64_t g_doneSeen;
 
 // Each slot's frame as frame generation needs it: its inputs' size and generation, its camera and the one before
 // (the frame whose picture the showing finds in the back buffer is a slot's: the frame before's when pipelined).
-struct SlotCam {
-    uint64_t frame = 0;
-    uint32_t rw = 0, rh = 0, inGen = 0;
-    bool cut = true;
-    float view[16], proj[16], prevView[16], prevProj[16];
-    float eye[4], up[4], right[4], fwd[4];
-} g_slotCam[dnr::kSlots];
+using dnr::SlotCam;
+SlotCam g_slotCam[dnr::kSlots];
 struct Shown { bool valid = false; uint32_t slot = 0; uint64_t frame = 0; } g_shown;   // the picture this frame's pass drew
 
 void ReadDone() {
@@ -495,7 +492,7 @@ bool Composite(ID3D11DeviceContext *c, const MmlGfxFrame *f, const MmlGfxConstan
     if (!H->gfx_shared_texture(M, name, &out) || out.generation != g_done.outGen || !out.srv || out.width != f->width ||
         out.height != f->height)
         return false;
-    G.c4->Wait(done, g_done.frame);
+    if (!done || FAILED(G.c4->Wait(done, g_done.frame))) { g_resetNext = true; return false; }
     Constants(c, k, false, S.split ? S.splitAt : 0);
     ID3D11ShaderResourceView *base[2] = {static_cast<ID3D11ShaderResourceView *>(f->depth), static_cast<ID3D11ShaderResourceView *>(f->color)};
     auto *srv = static_cast<ID3D11ShaderResourceView *>(out.srv);
@@ -522,7 +519,7 @@ void Ask(const MmlGfxFrame *f, uint32_t mode, uint32_t up) {
     v.askQpc = Qpc();
     v.outW = f->width, v.outH = f->height;
     v.mode = mode, v.nr = mode == dnr::kModeNr, v.upscale = up;
-    H->channel_write(g_viewCh, &v, sizeof v);
+    if (!H->channel_write(g_viewCh, &v, sizeof v)) return;
     g_ring.lastSent = v.frame, g_ring.lastPrepared = false;
 }
 
@@ -532,8 +529,23 @@ void Ask(const MmlGfxFrame *f, uint32_t mode, uint32_t up) {
 bool g_upHeld;
 unsigned g_upW = UINT_MAX, g_upH = UINT_MAX;
 int Upscale(const MmlGfxFrame *f, void *);
+// Do not run two NGX consumers over the same frame. A dormant client
+// must not start a second NGX runtime or acquire jitter and motion.
+void Processing(bool enabled) {
+    if (g_processing != enabled) {
+        g_processing = enabled;
+        if (!enabled) JitterRelease();
+        if (MML_HAS(H, gfx_motion)) H->gfx_motion(M, enabled ? 1 : 0);
+        ResetHistory();
+        UpdateShow();
+    }
+    const uint32_t selected = enabled ? 1 : 0;
+    if (g_announced != selected && H->channel_write(g_selectedCh, &selected, sizeof selected))
+        g_announced = selected;
+}
+
 void UpdateUpscale() {
-    if (!MML_HAS(H, gfx_upscale)) return;
+    if (!MML_HAS(H, gfx_upscale)) return Processing(S.on);
     const bool want = S.on;
     unsigned w = 0, h = 0;
     const bool inputDebug = S.debug >= 1 && S.debug != 4 && S.debug != 7;
@@ -541,23 +553,25 @@ void UpdateUpscale() {
     if (want && (producing || inputDebug) && g_done.renderW && g_outSize[0] && g_done.forW == g_outSize[0] && g_done.forH == g_outSize[1] &&
         g_done.forUpscale == UpscaleUsable())
         w = g_done.renderW, h = g_done.renderH;
-    if (want == g_upHeld && w == g_upW && h == g_upH) return;
+    if (want == g_upHeld && w == g_upW && h == g_upH) return Processing(g_upHeld);
     if (!want) {
         H->gfx_upscale(M, 0, 0, nullptr, nullptr);
         g_upHeld = false;
     } else if (H->gfx_upscale(M, w, h, Upscale, nullptr)) {
         g_upHeld = true;
     } else {
-        if (g_upHeld || g_upW == UINT_MAX) H->log(M, MML_LOG_WARN, "the bridge's upscaler is another mod's (gfx_upscale): DLSS samples the frame at its size");
+        if (g_upHeld || g_announced == UINT32_MAX)
+            H->log(M, MML_LOG_WARN, "Another mod owns gfx_upscale. DLSS will wait for it to be released.");
         g_upHeld = false;
     }
     g_upW = w, g_upH = h;
+    Processing(g_upHeld);
 }
 
 bool PassFrame(const MmlGfxFrame *f);
 void Pass(const MmlGfxFrame *f, void *) {
     if (MML_GFX_HAS(f, in_view) && f->in_view) return;   // (the frame only, not the mods' scene views)
-    if (g_upHeld) return;   // (DLSS is the bridge's upscaler: Upscale)
+    if (g_upHeld || !g_processing) return;   // only the legacy full-size path
     g_jitUsed = false;
     g_direct = false;
     PassFrame(f);
@@ -576,6 +590,7 @@ int Upscale(const MmlGfxFrame *f, void *) {
 // DLSS over the frame: true when its picture was drawn into the target (the pipeline's, the frame before's)
 bool PassFrame(const MmlGfxFrame *f) {
     g_shown.valid = false;
+    if (!f || !f->k || !f->width || !f->height || !f->device || !f->context || !f->color) return false;
     if (g_outSize[0] != f->width || g_outSize[1] != f->height) g_lastPicture = 0;
     g_outSize[0] = f->width, g_outSize[1] = f->height;
     if (H->mission_state() == MML_MISSION_NONE) return false;
@@ -588,6 +603,7 @@ bool PassFrame(const MmlGfxFrame *f) {
     auto *d = static_cast<ID3D11Device *>(f->device);
     auto *c = static_cast<ID3D11DeviceContext *>(f->context);
     if (G.generation != f->generation || !G.prepare) {
+        ResetHistory();
         if (!Make(d, c)) {
             if (!G.c4) H->log(M, MML_LOG_ERROR, "the bridge's device has no Direct3D 11.4 context (ID3D11DeviceContext4): Windows 10 1703 or newer");
             G.Free();
@@ -595,6 +611,7 @@ bool PassFrame(const MmlGfxFrame *f) {
         }
         G.generation = f->generation;
     }
+    if (!FinishFrameRead()) { g_resetNext = true; return false; }
     const MmlGfxConstants *k = f->k;
     g_bridgeMotion = MML_GFX_HAS(f, motion) && f->motion;
     const bool camera = Cut(k, f);
@@ -654,13 +671,15 @@ bool PassFrame(const MmlGfxFrame *f) {
     MmlSharedFence ready{}, done{};
     ready.size = done.size = sizeof ready;
     const bool fences = MML_HAS(H, gfx_shared_fence) && H->gfx_shared_fence(M, dnr::kFenceReady, &ready) &&
-                        H->gfx_shared_fence(M, dnr::kFenceDone, &done);
+                        ready.fence && H->gfx_shared_fence(M, dnr::kFenceDone, &done) && done.fence;
     auto *readyF = static_cast<ID3D11Fence *>(ready.fence);
     auto *doneF = static_cast<ID3D11Fence *>(done.fence);
     if (fences && (ready.generation != g_ring.readyGen || done.generation != g_ring.doneGen)) {
         g_ring = Ring{};
         g_ring.readyGen = ready.generation, g_ring.doneGen = done.generation;
-        g_frame = std::max({g_frame, readyF->GetCompletedValue(), doneF->GetCompletedValue()});
+        const auto readyValue = readyF->GetCompletedValue(), doneValue = doneF->GetCompletedValue();
+        if (readyValue == UINT64_MAX || doneValue == UINT64_MAX) { g_ring = {}; return false; }
+        g_frame = std::max({g_frame, readyValue, doneValue});
         g_resetNext = true;
     }
     // the view sent last answered (else this frame is the game's own: late)
@@ -716,7 +735,10 @@ bool PassFrame(const MmlGfxFrame *f) {
     float sample[2], told[2];
     JitterFrame(f, rw, sample, told);
     v.jitter[0] = told[0] * S.jitterSign, v.jitter[1] = told[1] * S.jitterSign;
-    if (g_ring.slotDone[s]) G.c4->Wait(doneF, g_ring.slotDone[s]);
+    if (g_ring.slotDone[s] && FAILED(G.c4->Wait(doneF, g_ring.slotDone[s]))) {
+        g_resetNext = true;
+        return drew;
+    }
     {   // the slot's frame for frame generation (its camera and the one before)
         SlotCam &sc = g_slotCam[s];
         sc.frame = v.frame, sc.rw = rw, sc.rh = rh, sc.inGen = t[dnr::kDepthIn].generation, sc.cut = cut;
@@ -739,13 +761,13 @@ bool PassFrame(const MmlGfxFrame *f) {
     c->OMSetRenderTargets(1, &target, nullptr);
     D3D11_VIEWPORT full{0, 0, float(f->width), float(f->height), 0, 1};
     c->RSSetViewports(1, &full);
-    G.c4->Signal(readyF, v.frame);
+    if (FAILED(G.c4->Signal(readyF, v.frame))) { g_resetNext = true; return drew; }
     c->Flush();
     v.reset = cut ? 1 : 0;
     if (cut) T.resets++, T.cuts += camera && !g_resetNext ? 1 : 0;
     v.askQpc = Qpc();
-    H->channel_write(g_viewCh, &v, sizeof v);
     g_frame = v.frame;
+    if (!H->channel_write(g_viewCh, &v, sizeof v)) { g_resetNext = true; return drew; }
     g_ring.lastSent = v.frame, g_ring.lastPrepared = true, g_ring.lastSlot = s;
     g_ring.slotDone[s] = 0;   // (until the half answers: then its "done")
     g_renderW = rw, g_renderH = rh, g_outW = f->width, g_outH = f->height;
@@ -777,6 +799,23 @@ dnr::FgDone g_fgDone{};
 uint64_t g_fgDoneVersion;
 uint32_t g_fgReadyGen, g_fgDoneGen;
 uint64_t g_fgLastSent, g_fgLastPicture;
+dnr::FrameRead g_fgRead;
+bool g_releaseFg;
+uint64_t g_invalidCameras, g_fgDeferred;
+
+void ResetHistory() {
+    // Drop temporal history only. Outstanding worker submissions still
+    // own their slots until the matching GPU fence has been ordered.
+    g_shown = {};
+    for (auto &cam : g_slotCam) cam = {};
+    g_fgLastPicture = 0;
+    g_lastPicture = 0;
+    g_resetNext = true;
+    SafeRelease(G.prevShowSrv);
+    SafeRelease(G.prevShow);
+    SafeRelease(G.prevSrv);
+    SafeRelease(G.prev);
+}
 
 void ResetTransport() {
     g_ring = Ring{};
@@ -786,40 +825,14 @@ void ResetTransport() {
     g_fgDone = dnr::FgDone{};
     g_fgDoneVersion = 0;
     g_fgReadyGen = g_fgDoneGen = 0;
-    g_fgLastSent = g_fgLastPicture = 0;
-    g_lastPicture = 0;
-    g_resetNext = true;
+    g_fgLastSent = 0;
+    g_fgRead = {};
+    g_releaseFg = false;
+    ResetHistory();
     g_toldKey = UINT32_MAX;
 }
 
-// Row-major 4x4 (Direct3D's row vectors): a * b, and the inverse (false: none).
-void Mul4(const float *a, const float *b, float *o) {
-    float r[16];
-    for (int i = 0; i < 4; i++)
-        for (int j = 0; j < 4; j++) r[i * 4 + j] = a[i * 4] * b[j] + a[i * 4 + 1] * b[4 + j] + a[i * 4 + 2] * b[8 + j] + a[i * 4 + 3] * b[12 + j];
-    memcpy(o, r, sizeof r);
-}
-bool Inv4(const float *m, float *o) {
-    double a[4][8];
-    for (int i = 0; i < 4; i++)
-        for (int j = 0; j < 8; j++) a[i][j] = j < 4 ? m[i * 4 + j] : (j - 4 == i ? 1 : 0);
-    for (int c = 0; c < 4; c++) {
-        int p = c;
-        for (int r = c + 1; r < 4; r++) if (std::fabs(a[r][c]) > std::fabs(a[p][c])) p = r;
-        if (std::fabs(a[p][c]) < 1e-12) return false;
-        for (int j = 0; j < 8; j++) std::swap(a[c][j], a[p][j]);
-        double d = a[c][c];
-        for (int j = 0; j < 8; j++) a[c][j] /= d;
-        for (int r = 0; r < 4; r++)
-            if (r != c) {
-                double f = a[r][c];
-                for (int j = 0; j < 8; j++) a[r][j] -= f * a[c][j];
-            }
-    }
-    for (int i = 0; i < 4; i++)
-        for (int j = 0; j < 4; j++) o[i * 4 + j] = float(a[i][j + 4]);
-    return true;
-}
+// The render path and the showing share one ordered D3D11 context.
 
 void ReadFgDone() {
     uint64_t dv = 0;
@@ -828,6 +841,23 @@ void ReadFgDone() {
     g_fgDoneVersion = dv;
     if (d.backend == g_status.backend) g_fgDone = d;
 }
+// If an FG reply missed its display deadline, it can still be using
+// both the previous color and a slot's depth/motion on another queue.
+// Never stall the CPU or reuse the inputs before ordering that GPU read.
+bool FinishFrameRead() {
+    if (!g_fgRead.frame) return true;
+    ReadFgDone();
+    const bool ordered = g_fgRead.finish(g_fgDone, [](uint32_t generation, uint64_t frame) {
+        MmlSharedFence fence{};
+        fence.size = sizeof fence;
+        if (!G.c4 || !H->gfx_shared_fence(M, dnr::kFenceFgDone, &fence) ||
+            !fence.fence || fence.generation != generation) return false;
+        return SUCCEEDED(G.c4->Wait(static_cast<ID3D11Fence *>(fence.fence), frame));
+    });
+    if (!ordered) ++g_fgDeferred;
+    return ordered;
+}
+
 // Until the half has answered the view sent last (its work on fg_color queued: written again only after it).
 bool FgAnswered() {
     ReadFgDone();
@@ -847,7 +877,7 @@ void FgAsk(uint32_t w, uint32_t h, uint32_t capacity) {
     v.askQpc = Qpc();
     v.outW = w, v.outH = h;
     v.count = capacity;   // zero size releases the sidecar's frame-generation resources
-    H->channel_write(g_fgViewCh, &v, sizeof v);
+    if (!H->channel_write(g_fgViewCh, &v, sizeof v)) return;
     g_fgLastSent = v.frame;
     F.asks++;
 }
@@ -870,7 +900,7 @@ int StandIn(ID3D11DeviceContext *c, ID3D11Device *d, const MmlGfxFrame *f, const
     }
     // (the frame before only when it was the one just shown: the bridge asks for nothing while no picture fits)
     static uint64_t lastShows;
-    const bool before = same && s->shows == lastShows + 1;
+    const bool before = same && G.prevShowSrv && s->shows == lastShows + 1;
     lastShows = s->shows;
     if (before && G.prevShowSrv) {
         c->PSSetShaderResources(6, 1, &G.prevShowSrv);
@@ -892,44 +922,58 @@ int StandIn(ID3D11DeviceContext *c, ID3D11Device *d, const MmlGfxFrame *f, const
 }
 
 uint32_t ShowCapacity() {
-    if (!S.on || !S.fg) return 0;
+    if (!g_processing || !S.on || !S.fg) return 0;
     if (S.fgStandIn) return S.fg;
     return g_status.fgAvailable ? std::min(S.fg, std::max(1u, g_status.fgMaxFrames)) : 0;
 }
 
 int Show(const MmlGfxShow *s, void *) {
     F.shows++;
-    if (!S.on || !S.fg || H->mission_state() == MML_MISSION_NONE) return 0;
+    if (!s || !S.on || !S.fg || H->mission_state() == MML_MISSION_NONE) return 0;
     const MmlGfxFrame *f = s->frame;
+    if (!f || !f->k || !f->width || !f->height || !f->device || !f->context || !f->color) return 0;
     auto *c = static_cast<ID3D11DeviceContext *>(f->context);
     auto *d = static_cast<ID3D11Device *>(f->device);
     if (G.generation != f->generation || !G.prepare || !G.c4) return 0;   // (the pass makes them)
     const uint32_t capacity = ShowCapacity();
     const uint32_t n = std::min(capacity, s->max_extra);
-    if (!n) return 0;
+    if (!n || n > MML_GFX_SHOW_MAX || n > dnr::kFgMax) return 0;
+    for (uint32_t i = 0; i < n; ++i) if (!s->extra[i]) return 0;
     if (S.fgStandIn) return StandIn(c, d, f, s, n);
-    if (!g_status.fgAvailable || !g_shown.valid) return 0;
+    if (!g_status.fgAvailable || !g_shown.valid || g_shown.slot >= dnr::kSlots ||
+        g_fgLastPicture == g_shown.frame || !FinishFrameRead()) return 0;
     const SlotCam &cam = g_slotCam[g_shown.slot];
-    if (cam.frame != g_shown.frame) return 0;
+    if (cam.frame != g_shown.frame || !cam.rw || !cam.rh) return 0;
+    dnr::FgView v{};
+    if (!dnr::cameraFor(cam, v)) {
+        if (!g_invalidCameras++) H->log(M, MML_LOG_WARN, "Frame generation skipped an invalid camera.");
+        g_fgLastPicture = 0;
+        return 0;
+    }
     int64_t t0 = Qpc();
     // the half's fences and textures at the back buffer's size (else asked: it makes them)
     MmlSharedFence rf{}, df{};
     rf.size = df.size = sizeof rf;
-    bool fences = H->gfx_shared_fence(M, dnr::kFenceFgReady, &rf) && H->gfx_shared_fence(M, dnr::kFenceFgDone, &df);
+    bool fences = H->gfx_shared_fence(M, dnr::kFenceFgReady, &rf) && rf.fence &&
+                  H->gfx_shared_fence(M, dnr::kFenceFgDone, &df) && df.fence;
     auto *readyF = static_cast<ID3D11Fence *>(rf.fence);
     auto *doneF = static_cast<ID3D11Fence *>(df.fence);
     if (fences && (rf.generation != g_fgReadyGen || df.generation != g_fgDoneGen)) {
         g_fgReadyGen = rf.generation, g_fgDoneGen = df.generation;
-        g_fgFrame = std::max({g_fgFrame, readyF->GetCompletedValue(), doneF->GetCompletedValue()});
+        const auto readyValue = readyF->GetCompletedValue(), doneValue = doneF->GetCompletedValue();
+        if (readyValue == UINT64_MAX || doneValue == UINT64_MAX) {
+            g_fgReadyGen = g_fgDoneGen = 0;
+            return 0;
+        }
+        g_fgFrame = std::max({g_fgFrame, readyValue, doneValue});
         g_fgLastSent = 0;
     }
     if (!FgAnswered()) { F.late++; return 0; }
-    // (the view before's "fgdone": fg_color is not written again before the half has read it)
-    if (g_fgDone.frame == g_fgLastSent && g_fgDone.signalled && doneF) G.c4->Wait(doneF, g_fgDone.frame);
+    // FinishFrameRead ordered the prior slot before any writes.
     MmlSharedTexture col{}, out[dnr::kFgMax]{};
     col.size = sizeof col;
     bool have = fences && (!g_fgDone.capacity || g_fgDone.capacity == capacity) && g_fgDone.outW == f->width && g_fgDone.outH == f->height &&
-                H->gfx_shared_texture(M, dnr::kFgColor, &col) &&
+                H->gfx_shared_texture(M, dnr::kFgColor, &col) && col.texture &&
                 col.width == f->width && col.height == f->height;
     for (uint32_t i = 0; have && i < n; i++) {
         char name[32];
@@ -947,7 +991,6 @@ int Show(const MmlGfxShow *s, void *) {
     c->OMSetRenderTargets(1, &G.fgColorRtv, nullptr);
     FullScreen(c, f, G.copyScene);
     c->OMSetRenderTargets(0, nullptr, nullptr);
-    dnr::FgView v{};
     v.backend = g_status.backend;
     v.frame = ++g_fgFrame;
     v.picture = g_shown.frame;
@@ -960,32 +1003,19 @@ int Show(const MmlGfxShow *s, void *) {
     v.colorGen = col.generation;
     for (uint32_t i = 0; i < n; i++) v.outGen[i] = out[i].generation;
     v.inGen = cam.inGen;
-    // the camera: this frame's clip space to the frame before's and back (row vectors: clip -> view -> world -> view'
-    // -> clip'), the projection and its inverse
-    float iv[16], ip[16], ipv[16], ipp[16], m[16];
-    bool cams = Inv4(cam.view, iv) && Inv4(cam.proj, ip) && Inv4(cam.prevView, ipv) && Inv4(cam.prevProj, ipp);
-    if (!cams) { v.reset = 1; memcpy(ip, cam.proj, sizeof ip); }
-    Mul4(ip, iv, m), Mul4(m, cam.prevView, m), Mul4(m, cam.prevProj, v.clipToPrevClip);
-    Mul4(ipp, ipv, m), Mul4(m, cam.view, m), Mul4(m, cam.proj, v.prevClipToClip);
-    memcpy(v.viewToClip, cam.proj, sizeof v.viewToClip);
-    memcpy(v.clipToView, ip, sizeof v.clipToView);
-    memcpy(v.camPos, cam.eye, sizeof v.camPos), memcpy(v.camUp, cam.up, sizeof v.camUp);
-    memcpy(v.camRight, cam.right, sizeof v.camRight), memcpy(v.camFwd, cam.fwd, sizeof v.camFwd);
-    const float *p = cam.proj;   // (_11 _22 _33 _43: 0, 5, 10, 14)
-    v.camNear = p[10] != 0 ? -p[14] / p[10] : 0.1f;
-    v.camFar = p[10] != 1 ? p[14] / (1 - p[10]) : 10000.f;
-    v.camFov = p[5] != 0 ? 2 * std::atan(1 / p[5]) : 1.2f;
-    v.camAspect = p[0] != 0 ? p[5] / p[0] : 1.333f;
-    G.c4->Signal(readyF, v.frame);
+    if (FAILED(G.c4->Signal(readyF, v.frame))) { F.none++; return 0; }
     c->Flush();
     v.askQpc = Qpc();
-    H->channel_write(g_fgViewCh, &v, sizeof v);
+    if (!H->channel_write(g_fgViewCh, &v, sizeof v)) { F.none++; return 0; }
+    g_fgRead = {v.backend, v.frame, df.generation};
     g_fgLastSent = v.frame;
     g_fgLastPicture = g_shown.frame;
     // its pictures: the answer (queued), then this device's GPU waits for "fgdone" and draws them into the targets
     if (!FgAnswered()) { F.late++; return 0; }
-    if (g_fgDone.signalled) G.c4->Wait(doneF, v.frame);
-    if (!g_fgDone.ok || g_fgDone.count != n) { F.none++; return 0; }
+    if (!FinishFrameRead() || !g_fgDone.signalled || !g_fgDone.ok || g_fgDone.count != n) {
+        F.none++;
+        return 0;
+    }
     for (uint32_t i = 0; i < n; i++) {
         if (out[i].generation != g_fgDone.outGen[i]) return F.none++, 0;
         auto *rtv = static_cast<ID3D11RenderTargetView *>(s->extra[i]);
@@ -1021,7 +1051,11 @@ void UpdateShow() {
         g_showHeld = count;
     }
     if (g_nativeShow && !native) {
-        FgAsk(0, 0, 0);
+        // Do not overwrite an outstanding picture in the single-value
+        // channel. Preserve the completion even if the user switches away.
+        ReadFgDone();
+        g_releaseFg = !g_fgRead.acknowledge(g_fgDone);
+        if (!g_releaseFg) FgAsk(0, 0, 0);
         SafeRelease(G.fgColorRtv);
         G.fgColor = nullptr, G.fgColorGen = 0;
         g_fgLastPicture = 0;
@@ -1030,7 +1064,10 @@ void UpdateShow() {
         SafeRelease(G.prevShowSrv);
         SafeRelease(G.prevShow);
     }
+    if (native) g_releaseFg = false;
     g_nativeShow = native;
+    H->log(M, MML_LOG_INFO, "Frame generation presentation=%s requested_extra=%u active_extra=%u",
+           !count ? "off" : native ? "native" : "stand-in", S.fg, count);
 }
 
 // ---- keys, events, commands
@@ -1050,13 +1087,25 @@ void OnEvent(const MmlEvent *ev, void *) {
 #ifndef MML_ANTIALIASING_COMBINED
     case MML_EVENT_CONFIG_CHANGED: ReadSettings(); break;
 #endif
+    case MML_EVENT_DEVICE_RESET_BEGIN:
+        ResetHistory();
+        G.Free();
+        break;
+    case MML_EVENT_DEVICE_RESET_END:
+    case MML_EVENT_GAME_LOADED:
     case MML_EVENT_MISSION_LOADED:
-        g_resetNext = true;
-        g_lastPicture = 0;
+        ResetHistory();
         g_toldKey = UINT32_MAX;   // (told again in the new mission: the player sees why it is or is not there)
         g_bridgeTold = false;
         break;
     case MML_EVENT_RENDER_END: {
+        if (g_releaseFg) {
+            ReadFgDone();
+            if (g_fgRead.acknowledge(g_fgDone)) {
+                FgAsk(0, 0, 0);
+                g_releaseFg = false;
+            }
+        }
 #ifdef MML_ANTIALIASING_COMBINED
         if (!S.on) break;
 #endif
@@ -1069,7 +1118,7 @@ void OnEvent(const MmlEvent *ev, void *) {
         if (Ms(g_loggedQpc, now) >= 60000) { LogStats("the last minute"); g_loggedQpc = now; }
         break;
     }
-    case MML_EVENT_MISSION_CLOSE: LogStats("the mission"); g_loggedQpc = Qpc(); break;
+    case MML_EVENT_MISSION_CLOSE: ResetHistory(); LogStats("the mission"); g_loggedQpc = Qpc(); break;
     default: break;
     }
 }
@@ -1106,7 +1155,8 @@ int CmdState(const char *, MmlReply *r, void *) {
               {"gpu_ms", r3(T.gpuSum / n)}, {"gpu_nr_ms", r3(T.gpuNrSum / n)}, {"gpu_sr_ms", r3(T.gpuSrSum / n)},
               {"pass_ms", r3(T.prepSum / std::max<double>(1, double(T.frames)))},
               {"fg", {{"available", s.fgAvailable != 0}, {"max_frames", s.fgMaxFrames}, {"dll", s.fgDll}, {"frame_gen", S.fg},
-                      {"stand_in", S.fgStandIn}, {"shows", F.shows}, {"made", F.made}, {"pictures", F.pictures}, {"late", F.late},
+                      {"invalid_cameras", g_invalidCameras}, {"deferred_reads", g_fgDeferred},
+                      {"pending_read", g_fgRead.frame != 0}, {"stand_in", S.fgStandIn}, {"shows", F.shows}, {"made", F.made}, {"pictures", F.pictures}, {"late", F.late},
                       {"none", F.none}, {"asks", F.asks}, {"stand_in_frames", F.standIn}, {"ms", r3(F.ms)},
                       {"last_error", g_fgDone.error}}},
               {"last_error", g_done.error}, {"bridge_off", g_bridgeOff}});
@@ -1147,11 +1197,14 @@ int Load(const MmlHost *host, MmlMod *mod) {
     g_fgViewCh = H->channel_open(mod, dnr::kFgViewChannel, sizeof(dnr::FgView));
     g_fgDoneCh = H->channel_open(mod, dnr::kFgDoneChannel, sizeof(dnr::FgDone));
     if (!g_viewCh || !g_doneCh || !g_statusCh || !g_fgViewCh || !g_fgDoneCh) return 1;
-    for (MmlEventType t : {MML_EVENT_MISSION_LOADED, MML_EVENT_RENDER_END, MML_EVENT_MISSION_CLOSE}) H->subscribe(mod, t, OnEvent, nullptr);
-#ifdef MML_ANTIALIASING_COMBINED
+    for (MmlEventType t : {MML_EVENT_MISSION_LOADED, MML_EVENT_RENDER_END, MML_EVENT_MISSION_CLOSE,
+                           MML_EVENT_GAME_LOADED, MML_EVENT_DEVICE_RESET_BEGIN, MML_EVENT_DEVICE_RESET_END})
+        H->subscribe(mod, t, OnEvent, nullptr);
     g_selectedCh = H->channel_open(mod, "dlss_selected", sizeof(uint32_t));
     if (!g_selectedCh) return 1;
+#ifdef MML_ANTIALIASING_COMBINED
     S.on = false;
+    Processing(false);
     H->command(mod, "dlss_state", "{} -> DLSS availability, selected quality and submitted frames", CmdState, nullptr);
     H->command(mod, "dlss_reset", "{} -> reset DLSS statistics", CmdReset, nullptr);
 #else
@@ -1172,17 +1225,34 @@ int Load(const MmlHost *host, MmlMod *mod) {
 
 #ifdef MML_ANTIALIASING_COMBINED
 int antialiasing::LoadDlss(const MmlHost *api, MmlMod *mod) { return Load(api, mod); }
-void antialiasing::ConfigureDlss(bool selected, unsigned quality) {
+antialiasing::Availability antialiasing::DlssStatus() {
+    if (!S.on) return Availability::Unknown;
+    if (!g_processing) return Availability::Occupied;
+    if (g_announced != 1) return Availability::Failed;
+    if (g_status.stage == dnr::kStarting) return g_status.backend ? Availability::Starting : Availability::Unknown;
+    if (g_status.stage == dnr::kNgxFailed || (g_status.stage == dnr::kFailed && !g_status.srAvailable))
+        return Availability::Failed;
+    if (g_status.stage == dnr::kOtherGpu || g_status.stage == dnr::kNoVulkan) return Availability::Unsupported;
+    // The top-level status describes NR. A card without NR may still
+    // support DLAA/SR, FG or a requested diagnostic individually.
+    if (S.debug) return Availability::Ready;
+    if (S.upscale && !g_status.srAvailable) return Availability::Unsupported;
+    if (!S.upscale && !(S.nr && NrUsable()) && S.fg && S.fgStandIn)
+        return g_showHeld && F.standIn ? Availability::Ready : Availability::Starting;
+    if (S.upscale || (S.nr && NrUsable()) || (S.fg && g_status.fgAvailable))
+        return g_lastPicture && g_done.forUpscale == UpscaleUsable() ? Availability::Ready : Availability::Starting;
+    if (!S.upscale && !S.nr && !S.fg) return Availability::Ready; // explicit native resolution
+    return Availability::Unsupported;
+}
+
+bool antialiasing::ConfigureDlss(bool selected, unsigned quality) {
     if (selected && !passHandle) {
         passHandle = H->gfx_pass(M, 10, Pass, nullptr);
         if (passHandle <= 0) {
+            passHandle = 0;
             H->log(M, MML_LOG_ERROR, "the graphics bridge refused the DLSS pass");
-            return;
+            return false;
         }
-    }
-    if (S.on != selected) {
-        const uint32_t enabled = selected ? 1 : 0;
-        H->channel_write(g_selectedCh, &enabled, sizeof enabled);
     }
     if (S.on != selected || S.upscale != quality) g_resetNext = true;
     ApplySettings(selected, quality);
@@ -1190,6 +1260,7 @@ void antialiasing::ConfigureDlss(bool selected, unsigned quality) {
         H->gfx_pass_remove(M, passHandle);
         passHandle = 0;
     }
+    return true;
 }
 void antialiasing::UnloadDlss() {
     if (S.on) ConfigureDlss(false, S.upscale);

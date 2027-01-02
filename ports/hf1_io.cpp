@@ -266,6 +266,19 @@ struct Preload {
         try {
             const auto start = std::chrono::steady_clock::now();
             auto names = host::Hf1ArchiveNames(p.root, p.cancel);
+            // Copy names only. A stale snapshot can suppress speculative
+            // work but can never authorize a cached file or model.
+            const auto localRoot = maps::absolute(".");
+            char rootPath[MAX_PATH]{};
+            const DWORD count = GetEnvironmentVariableA("MAFIA_RE_ROOT", rootPath, MAX_PATH);
+            const auto dataRoot = count && count < MAX_PATH ? maps::absolute(rootPath) : std::string{};
+            auto exclude = [&](const std::string &base) {
+                maps::Directory images;
+                if (images.prepare(base) && images.unchanged())
+                    images.exclusions(p.catalog.looseImages);
+            };
+            exclude(localRoot);
+            if (!dataRoot.empty() && dataRoot != localRoot) exclude(dataRoot);
             StartupReader stream;
             // Inventory block models first. Their material tables select
             // just enough of Maps to start preparing frames in the menu.
@@ -374,6 +387,11 @@ struct Preload {
             }
             if ((p.priority && !prepare(order[2])) || (!p.core && !prepare(order[4]))) return 0;
             p.catalog.firstImages.clear();
+            if (!p.catalog.looseImages.empty()) {
+                HLOG("Hf1 inventory: %u speculative models skipped for %zu loose map names",
+                     p.catalog.skippedModels, p.catalog.looseImages.size());
+                p.catalog.looseImages.clear();
+            }
             publish(3);
             for (unsigned group = 5; group < std::size(order); ++group)
                 if (!prepare(order[group])) return 0;

@@ -1,18 +1,48 @@
-"""Saved distance/occluder/fog controls, native streaming and water's extended foam range."""
+"""Saved rendering controls, native streaming and the installed water material slider."""
+import json
+from pathlib import Path
+
 START = 'city'
 
 
+def render_fixtures(mods):
+    if isinstance(mods, dict):
+        mods = mods['mods']
+    if not any(m['id'] == 'river_water' and m.get('loaded') for m in mods):
+        raise RuntimeError('render_controls requires river_water at startup. Enable it in the test lab and relaunch.')
+    return mods
+
+
+def material_slider(manifest):
+    # Use the declared UI as the reference. Missing panel rows are test
+    # failures even when the configuration key still works internally.
+    settings = manifest['settings']
+    keys = {c['key'] for s in settings.get('sections', [settings]) for c in s['controls']}
+    if 'foam' in keys:
+        return 'foam', 2
+    if {'reflection_strength', 'wave_height', 'wave_speed'} <= keys:
+        return 'reflection_strength', 1
+    raise RuntimeError('unrecognized river_water settings layout')
+
+
+def world_fog(gfx):
+    fog = gfx.get('world', {}).get('fog')
+    if fog is None:
+        raise RuntimeError('missing graphics world fog after drawing the city, gfx.state=' + str(gfx.get('state')))
+    return fog
+
+
 def test_render_controls(g):
-    mods=g.call('mods.list')
-    if isinstance(mods,dict):
-        mods=mods['mods']
+    mods = render_fixtures(g.call('mods.list'))
+    folder = Path(next(m['dir'] for m in mods if m['id'] == 'river_water'))
+    slider, slider_max = material_slider(json.loads((folder / 'mod.json').read_bytes()))
     atmosphere=any(m['id']=='atmosphere' and m.get('loaded') for m in mods)
     atmosphereOn=g.call('config.get',mod='atmosphere')['changes'].get('on') if atmosphere else None
     if atmosphere:
         g.call('config.set',mod='atmosphere',key='on',value=False)
     before = g.call('config.get', mod='loader')['changes'].get('render', {})
     state = g.call('render.state')
-    foamBefore = g.call('config.get', mod='river_water')['changes'].get('foam')
+    slider_before = g.call('config.get', mod='river_water')['changes'].get(slider)
     keys = ['distance_mode', 'distance', 'occlusion', 'fog_mode', 'fog_start', 'fog_span']
 
     def setting(key, value):
@@ -58,11 +88,11 @@ def test_render_controls(g):
         g.check('custom fog uses start plus fade distance', custom['fog']['mode'] == 2 and
                 custom['fog']['start'] == 50 and custom['fog']['end'] == 250, custom['fog'])
         g.check('native fog setter is reached', custom['fog']['hardware_calls'] > 0, custom['fog'])
-        fog = g.call('gfx.state')['world']['fog']
+        fog = world_fog(g.call('gfx.state'))
         g.check('water bridge receives custom native fog', fog['on'] and fog['start'] == 50 and fog['end'] == 250, fog)
         setting('fog_mode', 1)
         g.check('native fog can be disabled', settled()['fog']['mode'] == 1)
-        g.check('water bridge sees fog disabled', not g.call('gfx.state')['world']['fog']['on'])
+        g.check('water bridge sees fog disabled', not world_fog(g.call('gfx.state'))['on'])
         setting('fog_mode', 0)
         g.check('native fog can be restored', settled()['fog']['mode'] == 0)
         g.check('settings are stored for restart', g.call('config.get', mod='loader')['changes']['render']['distance'] == 100)
@@ -74,14 +104,19 @@ def test_render_controls(g):
         water = g.call('panel.state')['mods']
         g.check('native settings expose loader and water pages', any(m['mod'] == 'loader' for m in water) and
                 any(m['mod'] == 'river_water' for m in water))
-        for value, shown in [(1, '50%'), (2, '100%')]:
-            g.call('config.set', mod='river_water', key='foam', value=value)
+        for value, shown in [(slider_max / 2, '50%'), (slider_max, '100%')]:
+            g.call('config.set', mod='river_water', key=slider, value=value)
             settled()
-            foam = next(c for m in g.call('panel.state')['mods'] if m['mod'] == 'river_water'
-                        for c in m['controls'] if c['key'] == 'foam')
-            g.check('foam multiplier %s displays %s' % (value, shown), foam['max'] == 2 and foam['shown'] == shown, foam)
+            control = next((c for m in g.call('panel.state')['mods'] if m['mod'] == 'river_water'
+                            for c in m['controls'] if c['key'] == slider), None)
+            g.check('%s %s displays %s' % (slider, value, shown),
+                    control is not None and control['min'] == 0 and control['max'] == slider_max and
+                    control['value'] == value and control['shown'] == shown, control)
+            if slider == 'reflection_strength':
+                material = g.call('river_water.status')['material']
+                g.check('water uses reflection strength %s' % value, material[slider] == value, material)
     finally:
-        g.call('config.set', mod='river_water', key='foam', value=foamBefore)
+        g.call('config.set', mod='river_water', key=slider, value=slider_before)
         for key in keys:
             setting(key, before.get(key))
         settled()

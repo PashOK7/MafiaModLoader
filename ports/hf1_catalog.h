@@ -16,6 +16,12 @@ struct Catalog {
     struct ModelRequest { std::string file; uint32_t end; };
     std::unordered_map<const unsigned char *, ModelRequest> sceneRequests;
     std::unordered_set<std::string> geometry, mapsInLibrary;
+    // Worker-only hints. Opening an archive model to discover that a
+    // loose material disqualifies it can decode megabytes on the game
+    // thread. Reject it before speculative creation. The live reader
+    // and the pool's directory watches remain authoritative.
+    std::unordered_set<std::string> looseImages;
+    unsigned skippedModels = 0;
     std::unordered_set<std::string> blockModels, firstImages;
     std::vector<std::string> props, scenery, actors, changeModels;
     std::unordered_set<std::string> cars, people;
@@ -101,11 +107,18 @@ struct Catalog {
         const bool model = !name.empty();
         std::vector<std::string> hints;
         const bool mission = key.starts_with("missions\\");
-        if (n > (64u << 20) || !materials(p, n, still, local, (mission || blockModels.count(name)) ? &hints : nullptr)) return;
+        const bool early = mission || blockModels.count(name);
+        if (n > (64u << 20) || !materials(p, n, still, local, (early || !looseImages.empty()) ? &hints : nullptr)) return;
         for (const auto &item : local)
             if (mentions.size() < 65536) mentions[{item.name, item.material}] += model ? 1 : 16;
         if (!mission && (!model || !still || n > (4u << 20))) return;
-        for (auto &stem : hints) if (firstImages.size() < 65536) firstImages.insert(std::move(stem));
+        if (model && !looseImages.empty()) {
+            for (const auto &stem : hints) if (looseImages.count(stem)) {
+                ++skippedModels;
+                return;
+            }
+        }
+        if (early) for (auto &stem : hints) if (firstImages.size() < 65536) firstImages.insert(std::move(stem));
         if (model && maps::plain(name)) geometry.insert(std::move(name));
     }
     bool firstSound(const std::string &key) const {

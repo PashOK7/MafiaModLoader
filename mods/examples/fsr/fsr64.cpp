@@ -49,10 +49,12 @@ struct Backend {
     ComPtr<ID3D12Resource> output;
     ffxContext context = nullptr;
     ffxCreateContextDescUpscaleVersion apiVersion{};
+    ffxOverrideVersion overrideVersion{};
+    unsigned requestedVersion = 0;
     ffxCreateBackendDX12Desc backendDesc{};
     ffxCreateContextDescUpscale contextDesc{};
     fsr::Ready ready{};
-    uint64_t lastSignal = 0;
+    uint64_t lastSignal = 0, unconfirmed = 0;
 } gpu;
 
 bool OpenRuntime() {
@@ -79,16 +81,36 @@ bool OpenRuntime() {
 
 bool WaitFor(uint64_t value, DWORD timeout) {
     if (!value) return true;
-    const uint64_t complete = gpu.outputFence->GetCompletedValue();
+    if (!gpu.outputFence || !gpu.completed) return false;
+    const auto complete = gpu.outputFence->GetCompletedValue();
     if (complete == UINT64_MAX) return false;
-    if (complete >= value) return true;
-    return SUCCEEDED(gpu.outputFence->SetEventOnCompletion(value, gpu.completed)) &&
-           WaitForSingleObject(gpu.completed, timeout) == WAIT_OBJECT_0 &&
-           gpu.outputFence->GetCompletedValue() >= value;
+    if (fsr::completed(complete, value)) return true;
+    if (FAILED(gpu.outputFence->SetEventOnCompletion(value, gpu.completed))) return false;
+    const auto deadline = GetTickCount64() + timeout;
+    for (;;) {
+        const auto now = GetTickCount64();
+        const auto left = now >= deadline ? 0u : static_cast<DWORD>(deadline - now);
+        const auto result = WaitForSingleObject(gpu.completed, left);
+        const auto current = gpu.outputFence->GetCompletedValue();
+        if (fsr::completed(current, value)) return true;
+        if (current == UINT64_MAX || result != WAIT_OBJECT_0 || !left) return false;
+        // An older wait may have timed out and signalled our event late.
+    }
+}
+
+bool Drain(DWORD timeout) {
+    // ExecuteCommandLists has no return value. A failed Signal leaves
+    // untracked work on the queue. Retry only the marker, never the work.
+    if (gpu.unconfirmed) {
+        if (FAILED(gpu.queue->Signal(gpu.outputFence, gpu.unconfirmed))) return false;
+        gpu.lastSignal = gpu.unconfirmed;
+        gpu.unconfirmed = 0;
+    }
+    return WaitFor(gpu.lastSignal, timeout);
 }
 
 bool ReleaseScene(bool keepContext) {
-    if (!WaitFor(gpu.lastSignal, 1500)) return false;
+    if (!Drain(1500)) return false;
     if (!keepContext && gpu.context) {
         const auto rc = destroyContext(&gpu.context, nullptr);
         if (rc != FFX_API_RETURN_OK) {
@@ -124,7 +146,7 @@ bool MakeQueue() {
         !host->fence_create(owner, fsr::outputFence, &output)) return false;
     gpu.inputFence = static_cast<ID3D12Fence *>(input.d3d12_fence);
     gpu.outputFence = static_cast<ID3D12Fence *>(output.d3d12_fence);
-    return true;
+    return gpu.inputFence && gpu.outputFence;
 }
 
 bool MakeTextures(const fsr::Setup &setup) {
@@ -135,6 +157,7 @@ bool MakeTextures(const fsr::Setup &setup) {
         if (!host->texture_create(owner, fsr::names[i], output ? setup.width : gpu.ready.width,
                                   output ? setup.height : gpu.ready.height, fsr::formats[i], &texture)) return false;
         gpu.textures[i] = static_cast<ID3D12Resource *>(texture.d3d12_resource);
+        if (!gpu.textures[i]) return false;
     }
     if (gpu.output) return true;
     D3D12_RESOURCE_DESC desc = gpu.textures[fsr::Output]->GetDesc();
@@ -144,14 +167,42 @@ bool MakeTextures(const fsr::Setup &setup) {
                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(gpu.output.ReleaseAndGetAddressOf())));
 }
 
+bool SelectVersion(unsigned version) {
+    gpu.overrideVersion = {};
+    if (!version) return true;
+    if (version != 3 && version != 4) return false;
+    uint64_t count = 0;
+    ffxQueryDescGetVersions list{{FFX_API_QUERY_DESC_TYPE_GET_VERSIONS},
+                                 FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE, gpu.device, &count};
+    if (query(nullptr, &list.header) != FFX_API_RETURN_OK || !count || count > 64) return false;
+    uint64_t ids[64]{};
+    const char *names[64]{};
+    const auto capacity = count;
+    list.versionIds = ids;
+    list.versionNames = names;
+    if (query(nullptr, &list.header) != FFX_API_RETURN_OK || count > capacity) return false;
+    // The SDK may reuse its name storage on the next query. Consume both
+    // arrays together now and keep only the ID for this context.
+    const auto id = fsr::providerId(version, ids, names, size_t(count));
+    if (!id) {
+        host->log(owner, MML_LOG_WARN, "Requested FSR %u.x is unavailable on this device. Choose Auto.", version);
+        return false;
+    }
+    gpu.overrideVersion = {{FFX_API_DESC_TYPE_OVERRIDE_VERSION}, id};
+    return true;
+}
+
 bool Configure(const fsr::Setup &setup) {
-    const bool reuse = setup.preset && gpu.context &&
+    const bool reuse = setup.preset && gpu.context && gpu.requestedVersion == setup.version &&
         gpu.contextDesc.maxUpscaleSize.width == setup.width && gpu.contextDesc.maxUpscaleSize.height == setup.height;
     if (!ReleaseScene(reuse)) return false;
     if (!setup.preset) return true;
+    if (setup.preset > 5 || !setup.width || !setup.height || setup.width > 16384 || setup.height > 16384) return false;
     if (!OpenRuntime() || !MakeQueue()) return false;
     if (!reuse) {
-        gpu.apiVersion = {{FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION}, FFX_UPSCALER_VERSION};
+        if (!SelectVersion(setup.version)) return false;
+        gpu.apiVersion = {{FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION,
+                           setup.version ? &gpu.overrideVersion.header : nullptr}, FFX_UPSCALER_VERSION};
         gpu.backendDesc = {{FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12, &gpu.apiVersion.header}, gpu.device};
         auto &create = gpu.contextDesc;
         create = {};
@@ -164,9 +215,15 @@ bool Configure(const fsr::Setup &setup) {
             host->log(owner, MML_LOG_ERROR, "ffxCreateContext returned %u", rc);
             return false;
         }
+        gpu.requestedVersion = setup.version;
     }
     ffxQueryGetProviderVersion version{{FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION}};
     if (query(&gpu.context, &version.header) != FFX_API_RETURN_OK || !version.versionName) return false;
+    if (setup.version && (version.versionId != gpu.overrideVersion.versionId ||
+                          !fsr::matchesVersion(version.versionName, setup.version))) {
+        host->log(owner, MML_LOG_ERROR, "FSR %u.x selection did not match the created context.", setup.version);
+        return false;
+    }
     std::snprintf(gpu.ready.provider, sizeof gpu.ready.provider, "%s", version.versionName);
 
     ffxQueryDescUpscaleGetRenderResolutionFromQualityMode resolution{
@@ -178,6 +235,7 @@ bool Configure(const fsr::Setup &setup) {
         {FFX_API_QUERY_DESC_TYPE_UPSCALE_GETJITTERPHASECOUNT}, gpu.ready.width, setup.width, &phases};
     if (query(&gpu.context, &phaseCount.header) != FFX_API_RETURN_OK || phases <= 0) return false;
     gpu.ready.phaseCount = phases;
+    if (!fsr::usable(gpu.ready, setup)) return false;
     if (!MakeTextures(setup)) return false;
     host->log(owner, MML_LOG_INFO, "%s: %ux%u to %ux%u (%d Halton phases)",
               gpu.ready.provider, gpu.ready.width, gpu.ready.height, setup.width, setup.height, phases);
@@ -192,7 +250,8 @@ void Transition(ID3D12Resource *resource, D3D12_RESOURCE_STATES before, D3D12_RE
 }
 
 bool Submit(const fsr::Frame &frame) {
-    if (frame.setup != gpu.ready.id || gpu.ready.status || !gpu.context) return false;
+    if (frame.setup != gpu.ready.id || gpu.ready.status || !gpu.context ||
+        gpu.unconfirmed || frame.id <= gpu.lastSignal) return false;
     auto &slot = gpu.slots[gpu.nextSlot++ % 3];
     if (!WaitFor(slot.fence, 100) || FAILED(slot.commands->Reset()) ||
         FAILED(gpu.list->Reset(slot.commands.Get(), nullptr))) return false;
@@ -236,7 +295,10 @@ bool Submit(const fsr::Frame &frame) {
     if (FAILED(gpu.list->Close()) || FAILED(gpu.queue->Wait(gpu.inputFence, frame.id))) return false;
     ID3D12CommandList *commands[] = {gpu.list.Get()};
     gpu.queue->ExecuteCommandLists(1, commands);
-    if (FAILED(gpu.queue->Signal(gpu.outputFence, frame.id))) return false;
+    if (FAILED(gpu.queue->Signal(gpu.outputFence, frame.id))) {
+        gpu.unconfirmed = frame.id;
+        return false;
+    }
     slot.fence = gpu.lastSignal = frame.id;
     return true;
 }
@@ -296,7 +358,23 @@ void Unload() {
     stopping = true;
     if (worker.joinable()) worker.join();
     if (gpu.context) {
-        WaitFor(gpu.lastSignal, 1500);
+        if (!Drain(1500) && gpu.device && SUCCEEDED(gpu.device->GetDeviceRemovedReason())) {
+            host->log(owner, MML_LOG_WARN, "Waiting for outstanding FSR work before unloading.");
+            if (!Drain(5000) && SUCCEEDED(gpu.device->GetDeviceRemovedReason())) {
+                // A live but unresponsive queue can still reference all of
+                // these objects after DLL unload. Keep the affected backend
+                // alive until process exit instead of freeing in-flight work.
+                host->log(owner, MML_LOG_ERROR, "FSR GPU queue did not retire. Holding resources until exit.");
+                for (auto *texture : gpu.textures) if (texture) texture->AddRef();
+                if (gpu.inputFence) gpu.inputFence->AddRef();
+                if (gpu.outputFence) gpu.outputFence->AddRef();
+                gpu.queue.Detach();
+                gpu.list.Detach();
+                gpu.output.Detach();
+                for (auto &slot : gpu.slots) slot.commands.Detach();
+                return;
+            }
+        }
         destroyContext(&gpu.context, nullptr);
     }
     if (gpu.completed) CloseHandle(gpu.completed);

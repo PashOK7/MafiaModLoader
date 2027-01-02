@@ -30,9 +30,11 @@ fsr::Ready ready{};
 fsr::Result result{};
 uint64_t pending, resultVersion, sequence, drawn, missed, resets, activeBackend;
 Clock::time_point setupAt, lastFrame, resourcesLostAt;
-unsigned preset, phase;
+unsigned preset, phase, requestedVersion;
 float sharpness;
 bool holdsUpscaler, motionAsked, primed, waitingForSetup, failed, resetHistory = true;
+bool composited, logNextFrame = true;
+uint64_t loggedFrames, loggedMisses, loggedTimeouts;
 const char *state = "off";
 float eye[3], direction[3], previousFov;
 
@@ -71,7 +73,8 @@ void NativeSize() {
     if (holdsUpscaler) host->gfx_upscale(owner, 0, 0, Upscale, nullptr);
     host->gfx_jitter(owner, 0, 0, 0);
     if (motionAsked) host->gfx_motion(owner, 0);
-    motionAsked = primed = false;
+    motionAsked = primed = composited = false;
+    logNextFrame = true;
     resetHistory = true;
     phase = 0;
 }
@@ -170,14 +173,15 @@ int AwaitResources() {
 }
 
 int Upscale(const MmlGfxFrame *f, void *) {
-    if (!MML_GFX_HAS(f, render_height) || !f->width || !f->height ||
+    if (!f || !MML_GFX_HAS(f, render_height) || !f->k || !f->width || !f->height ||
         !f->device || !f->context || !f->target || !f->color || !f->depth) return 0;
     if (!graphics.Prepare(*f)) return Fail("Direct3D 11.4 shared fence support is unavailable");
-    if (setup.width != f->width || setup.height != f->height || setup.preset != preset) {
+    if (setup.width != f->width || setup.height != f->height ||
+        setup.preset != preset || setup.version != requestedVersion) {
         NativeSize();
         pending = 0;
         ready = {};
-        setup = {++sequence, f->width, f->height, preset, 0};
+        setup = {++sequence, f->width, f->height, preset, requestedVersion};
         setupAt = Clock::now();
         resourcesLostAt = {};
         state = "initializing the AMD SDK";
@@ -197,13 +201,14 @@ int Upscale(const MmlGfxFrame *f, void *) {
         }
         return 0;
     }
-    if (ready.status || !ready.width || !ready.height || !ready.phaseCount)
+    if (!fsr::usable(ready, setup))
         return Fail("the AMD SDK could not configure an upscaler");
 
     MmlSharedFence inputFence{}, outputFence{};
     inputFence.size = outputFence.size = sizeof(MmlSharedFence);
     if (!host->gfx_shared_fence(owner, fsr::inputFence, &inputFence) ||
-        !host->gfx_shared_fence(owner, fsr::outputFence, &outputFence)) return AwaitResources();
+        !host->gfx_shared_fence(owner, fsr::outputFence, &outputFence) ||
+        !inputFence.fence || !outputFence.fence) return AwaitResources();
     MmlSharedTexture textures[fsr::TextureCount]{};
     for (unsigned i = 0; i < fsr::TextureCount; ++i) {
         auto &texture = textures[i];
@@ -211,7 +216,7 @@ int Upscale(const MmlGfxFrame *f, void *) {
         const bool output = i == fsr::Output;
         if (!host->gfx_shared_texture(owner, fsr::names[i], &texture) ||
             texture.width != (output ? f->width : ready.width) ||
-            texture.height != (output ? f->height : ready.height) || !texture.srv) return AwaitResources();
+            texture.height != (output ? f->height : ready.height) || !texture.texture || !texture.srv) return AwaitResources();
     }
     fsr::Ready current{};
     if (host->channel_read(readyChannel, &current, sizeof current, nullptr) != sizeof current ||
@@ -267,6 +272,11 @@ int Upscale(const MmlGfxFrame *f, void *) {
     if (result.setup == setup.id && result.status) return Fail("the AMD SDK did not submit the frame");
 
     const float a = f->k->depth_proj[0], b = f->k->depth_proj[1];
+    if (!a || a == 1 || !f->k->proj[1] || !std::isfinite(f->jitter[0]) || !std::isfinite(f->jitter[1])) {
+        resetHistory = true;
+        if (primed) QueueJitter();
+        return 0;
+    }
     const float nearZ = -b / a;
     const float farZ = -b / (a - 1);
     const float fovY = 2 * std::atan(1 / std::abs(f->k->proj[1]));
@@ -337,6 +347,13 @@ int Upscale(const MmlGfxFrame *f, void *) {
     resetHistory = false;
     resets += reset;
     ++drawn;
+    composited = true;
+    if (logNextFrame) {
+        logNextFrame = false;
+        host->log(owner, MML_LOG_INFO,
+                  "FSR first composite provider=%s preset=%u render=%ux%u display=%ux%u reset=%u setup=%llu",
+                  ready.provider, preset, ready.width, ready.height, setup.width, setup.height, frame.reset, setup.id);
+    }
     state = "active";
     return 1;
 }
@@ -344,7 +361,9 @@ int Upscale(const MmlGfxFrame *f, void *) {
 void ApplyQuality(unsigned mode) {
     const double amount = host->config_number(owner, "sharpness", 0.2);
     sharpness = std::isfinite(amount) ? static_cast<float>(std::clamp(amount, 0.0, 1.0)) : 0.2f;
-    if (preset != mode || failed) {
+    const auto version = fsr::versionChoice(host->config_number(owner, "fsr_version", 0));
+    if (preset != mode || version != requestedVersion || failed) {
+        requestedVersion = version;
         Stop();
         setup.width = 0;
         failed = waitingForSetup = false;
@@ -370,9 +389,34 @@ void OnEvent(const MmlEvent *event, void *) {
     case MML_EVENT_CONFIG_CHANGED: ReadSettings(); break;
 #endif
     case MML_EVENT_RENDER_END: Claim(); break;
+    case MML_EVENT_DEVICE_RESET_BEGIN:
+        if (preset) {
+            NativeSize();
+            graphics = {};
+        }
+        break;
     case MML_EVENT_MISSION_CLOSE:
+        if (drawn != loggedFrames || missed != loggedMisses || ackTimeouts != loggedTimeouts) {
+            host->log(owner, MML_LOG_INFO,
+                      "FSR since last close frames=%llu missed=%llu timeouts=%llu",
+                      drawn - loggedFrames, missed - loggedMisses, ackTimeouts - loggedTimeouts);
+            loggedFrames = drawn;
+            loggedMisses = missed;
+            loggedTimeouts = ackTimeouts;
+        }
+        [[fallthrough]];
     case MML_EVENT_MISSION_LOADED:
-    case MML_EVENT_DEVICE_RESET_END: resetHistory = true; break;
+    case MML_EVENT_GAME_LOADED:
+    case MML_EVENT_DEVICE_RESET_END:
+        // A mission load can outlast the normal submission budget. Keep
+        // outstanding ownership and restart the clock.
+        logNextFrame = true;
+        resetHistory = true;
+        phase = 0;
+        lastFrame = Clock::now();
+        if (motionAsked) setupAt = lastFrame;
+        resourcesLostAt = {};
+        break;
     default: break;
     }
 }
@@ -380,8 +424,8 @@ void OnEvent(const MmlEvent *event, void *) {
 int Status(const char *, MmlReply *reply, void *) {
     char json[768];
     std::snprintf(json, sizeof json,
-                  R"({"state":"%s","preset":%u,"provider":"%s","render":[%u,%u],"display":[%u,%u],"frames":%llu,"missed":%llu,"history_resets":%llu,"ack_budget_ms":%u,"ack_max_us":%llu,"submit_max_us":%u,"ack_over_5ms":%llu,"ack_timeouts":%llu})",
-                  state, preset, ready.id == setup.id ? ready.provider : "", ready.width, ready.height,
+                  R"({"state":"%s","preset":%u,"fsr_version":%u,"provider":"%s","render":[%u,%u],"display":[%u,%u],"frames":%llu,"missed":%llu,"history_resets":%llu,"ack_budget_ms":%u,"ack_max_us":%llu,"submit_max_us":%u,"ack_over_5ms":%llu,"ack_timeouts":%llu})",
+                  state, preset, requestedVersion, ready.id == setup.id && !ready.status ? ready.provider : "", ready.width, ready.height,
                   setup.width, setup.height, drawn, missed, resets, ackBudgetMs, ackMaxUs, submitMaxUs, ackOver5Ms, ackTimeouts);
     host->reply_append(reply, json, size_t(-1));
     return 0;
@@ -399,7 +443,8 @@ int Load(const MmlHost *api, MmlMod *mod) {
     QueryPerformanceCounter(&ticks);
     sequence = ticks.QuadPart;
     for (auto event : {MML_EVENT_RENDER_END, MML_EVENT_MISSION_CLOSE,
-                       MML_EVENT_MISSION_LOADED, MML_EVENT_DEVICE_RESET_END}) host->subscribe(mod, event, OnEvent, nullptr);
+                       MML_EVENT_MISSION_LOADED, MML_EVENT_GAME_LOADED, MML_EVENT_DEVICE_RESET_BEGIN,
+                       MML_EVENT_DEVICE_RESET_END}) host->subscribe(mod, event, OnEvent, nullptr);
 #ifdef MML_ANTIALIASING_COMBINED
     host->command(mod, "fsr_state", "{} -> FSR provider, preset, resolutions and submitted frames", Status, nullptr);
 #else
@@ -419,6 +464,12 @@ void Unload() {
 #ifdef MML_ANTIALIASING_COMBINED
 int antialiasing::LoadFsr(const MmlHost *api, MmlMod *mod) { return Load(api, mod); }
 void antialiasing::ConfigureFsr(unsigned quality) { ApplyQuality(quality); }
+antialiasing::Availability antialiasing::FsrStatus() {
+    if (failed) return Availability::Failed;
+    if (!preset) return Availability::Unknown;
+    if (!holdsUpscaler && !waitingForSetup) return Availability::Occupied;
+    return primed && composited && ready.id == setup.id ? Availability::Ready : Availability::Starting;
+}
 void antialiasing::UnloadFsr() { Unload(); }
 #else
 MML_EXPORT uint32_t mml_mod_api(void) { return MML_API_VERSION; }

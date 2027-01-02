@@ -195,6 +195,9 @@ def main():
         ready(c, harness)
         ok, text = c.tool('game_status')
         check('game_status: running, with the mods', ok and '"running": true' in text and 'hook_a' in text, text)
+        # Check both bridges while the primary harness is fresh. Profiling,
+        # benchmarking and deployment share its finite lifetime on slow hosts.
+        two_games(c)
         ok, text = c.tool('call', {'method': 'hook_a.call', 'params': {'a': 2, 'b': 3}})
         check('call: a mod command through the bridge (30)', ok and text.strip() == '30', text)
         ok, text = c.tool('profile', {'seconds': 0.5})
@@ -272,7 +275,6 @@ def main():
         check('deploy into the running game: a mod switched off stays off (not_loaded)',
               ok and '"not_loaded"' in text and 'freeride_picture' in text.split('"not_loaded"')[1] and not pic_loaded, (text, listed))
         shutil.rmtree(os.path.join(HARNESS, 'mml', 'mods', 'freeride_picture'), ignore_errors=True)
-        two_games(c)
     finally:
         open(os.path.join(HARNESS, 'quit'), 'w').close()
         harness.wait(timeout=10)

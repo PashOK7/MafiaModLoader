@@ -826,6 +826,16 @@ def export_rva(path, name):
     return None
 
 
+def collect_crash(proc, timeout=60):
+    """A forced stop after a dump timeout also exits nonzero. Keep it distinct."""
+    try:
+        out = proc.communicate(timeout=timeout)[0]
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        return proc.communicate()[0].decode(errors='replace'), 'timeout'
+    return out.decode(errors='replace'), 'crash' if proc.returncode not in (0, None) else 'clean'
+
+
 def run_crash(trigger, tap_crash=False, setup=None, tap=True):
     """The harness started, a tap and a call made (and `setup(bridge)`), then crashed by its `trigger` file; (its
     output, the report or None)."""
@@ -854,13 +864,12 @@ def run_crash(trigger, tap_crash=False, setup=None, tap=True):
     if setup:
         setup(b)
     open(os.path.join(HARNESS, trigger), 'w').close()
-    try:
-        out = proc.communicate(timeout=20)[0].decode(errors='replace')
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        out = proc.communicate()[0].decode(errors='replace')
+    out, outcome = collect_crash(proc)
     tag = 'a crash (%s): ' % trigger
-    check(tag + 'the harness ended by it', proc.returncode not in (0, None), proc.returncode)
+    check(tag + 'the harness ended by it', outcome == 'crash', (outcome, proc.returncode, out[-600:]))
+    if outcome == 'timeout':
+        # The dump and JSON can both be incomplete. Never parse a partial report.
+        return out, None
     dumps = sorted(glob.glob(os.path.join(crash_dir, '*.dmp')))
     reports = sorted(glob.glob(os.path.join(crash_dir, '*.json')))
     check(tag + 'its dump and the report beside it', len(dumps) == 1 and len(reports) == 1 and
@@ -898,6 +907,11 @@ def crash_tests():
     process (the stack, the log, the taps' calls, the events, the mods). Then the same on a thread made without TLS
     (`crash_notls`: NtCreateThreadEx's SkipThreadAttach, as injectors make theirs): the filter and a tap's thunk run on
     it without touching thread_local (a player's game died silently so, the filter faulting again)."""
+    from unittest.mock import Mock
+    stalled = Mock(returncode=1)
+    stalled.communicate.side_effect = [subprocess.TimeoutExpired('fixture', 1), (b'partial', None)]
+    check('a timed-out dump is not a successful crash', collect_crash(stalled, 1) == ('partial', 'timeout')
+          and stalled.kill.call_count == 1)
     out, r = run_crash('crash')
     if not r:
         return

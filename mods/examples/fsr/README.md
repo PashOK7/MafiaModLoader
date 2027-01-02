@@ -11,7 +11,16 @@ supported Radeon GPUs. Native AA keeps the world's display resolution
 and uses temporal antialiasing. Options > Mods > FSR has the quality,
 sharpening and Off controls. Turn off one upscaler before enabling another.
 
-The 32-bit half prepares the active viewport, writes three shared textures,
+The optional FSR version setting (`fsr_version`) defaults to Auto (0).
+A choice of 3 or 4 requests that major version if the current graphics
+device supports it. The sidecar follows the [AMD version selection API](https://gpuopen.com/manuals/fsr_sdk/getting-started/ffx-api/).
+It requests IDs and labels together, uses the matching ID for that
+context and checks the selected provider before submitting a picture.
+Unavailable selections release the render slot. Restore Auto to retry.
+The first composite log and state counters distinguish successful
+output from setup. Each mission resets its temporal history.
+
+The game half prepares the active viewport, writes three shared textures,
 and signals the input fence. The sidecar acknowledges a frame after
 queuing its output fence. The game's graphics device waits on that
 acknowledged value and composites the same frame. If acknowledgement

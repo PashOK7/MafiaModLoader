@@ -24,6 +24,68 @@ class SourceTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
+    def test_provider_switch_does_not_toggle_other_mods(self):
+        with patch.object(sys, "path", [str(ROOT / "tests/game"), *sys.path]):
+            import engine_ports as ep
+        self.assertEqual(ep.free_upscaler_key([]), "F12")
+        used = [{"combo": " f12 ", "mod": "legacy"}, {"combo": "F11", "mod": "other"}]
+        self.assertEqual(ep.free_upscaler_key(used), "F10")
+        with self.assertRaises(RuntimeError):
+            ep.free_upscaler_key([{"combo": f"F{i}"} for i in range(1, 13)])
+
+    def test_upscaler_restores_settings_even_if_unload_times_out(self):
+        with patch.object(sys, "path", [str(ROOT / "tests/game"), *sys.path]):
+            import engine_ports as ep
+        previous = {"method": 2, "sr_preset": 4}
+        current = {"method": 1, "sr_preset": 4, "switch_key": "F11"}
+
+        def call(name, timeout_ms, **kw):
+            self.assertEqual(kw["id" if name == "mod.unload" else "mod"], "antialiasing")
+            self.assertGreater(timeout_ms, 5000)
+            if name == "mod.unload":
+                raise ep.ToolError("unload timed out")
+            if name == "config.set":
+                if kw["value"] is None:
+                    current.pop(kw["key"])
+                else:
+                    current[kw["key"]] = kw["value"]
+            elif name == "config.get":
+                return {"changes": dict(current)}
+
+        with self.assertRaisesRegex(ep.ToolError, "unload timed out"):
+            ep.restore_upscaler(call, "antialiasing", ["method", "switch_key"], previous, True)
+        self.assertEqual(current, previous)
+
+    def test_checkpoint_after_a_busy_mission_and_repeated_load(self):
+        with patch.object(sys, "path", [str(ROOT / "tests/game"), *sys.path]):
+            import engine_ports
+
+        events = [
+            {"type": "MISSION_OPEN", "data": {"name": "city"}, "seq": 1, "t": 1},
+            {"type": "GAME_LOADED", "data": {"slot": 7}, "seq": 2},
+            {"type": "MISSION_LOADED", "data": {"name": "city"}, "seq": 3, "t": 3},
+            *[{"type": "ITEM_GAINED", "seq": i} for i in range(4, 1198)],
+            {"type": "MISSION_OPEN", "data": {"name": "city"}, "seq": 1198, "t": 50},
+            {"type": "GAME_LOADED", "data": {"slot": 7}, "seq": 1199},
+            {"type": "MISSION_LOADED", "data": {"name": "city"}, "seq": 1200, "t": 55},
+        ]
+
+        class Game:
+            def call(self, method, **params):
+                if method == "events.since":
+                    types = params.get("types", "").split(",")
+                    return {"events": [e for e in events if types == [""] or e["type"] in types][:params["limit"]]}
+                return {"save.state": {"slot": 7, "profile": 0}, "human.items": {"items": []},
+                        "profile.progress": {"garage": [], "steal_cars": ""}, "humans.list": {"humans": []}}[method]
+
+            def player(self):
+                return {"pos": [0, 0, 0], "health": 100, "alive": True}
+
+        self.assertEqual(engine_ports.checkpoint(Game(), self.root, 0)["seconds"], 5)
+        del events[-2]
+        with self.assertRaises(RuntimeError):
+            engine_ports.checkpoint(Game(), self.root, 0)
+
     def test_verify_requires_every_image_without_writing(self):
         files = {"Game.exe": b"sample", "Game.dll": b"another"}
         hashes = {key: hf1.lab.sha(data) for key, data in files.items()}

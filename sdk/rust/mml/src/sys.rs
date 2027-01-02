@@ -2978,11 +2978,13 @@ pub struct MmlGfxFrame {
     pub render_width: ::core::ffi::c_uint,
     pub render_height: ::core::ffi::c_uint,
     pub temporal_target: *mut ::core::ffi::c_void,
+    pub adapter_vendor: u32,
+    pub adapter_device: u32,
 }
 #[cfg(target_pointer_width = "32")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of MmlGfxFrame"][::core::mem::size_of::<MmlGfxFrame>() - 232usize];
+    ["Size of MmlGfxFrame"][::core::mem::size_of::<MmlGfxFrame>() - 240usize];
     ["Alignment of MmlGfxFrame"][::core::mem::align_of::<MmlGfxFrame>() - 4usize];
     ["Offset of field: MmlGfxFrame::size"][::core::mem::offset_of!(MmlGfxFrame, size) - 0usize];
     ["Offset of field: MmlGfxFrame::device"][::core::mem::offset_of!(MmlGfxFrame, device) - 4usize];
@@ -3027,11 +3029,15 @@ const _: () = {
         [::core::mem::offset_of!(MmlGfxFrame, render_height) - 224usize];
     ["Offset of field: MmlGfxFrame::temporal_target"]
         [::core::mem::offset_of!(MmlGfxFrame, temporal_target) - 228usize];
+    ["Offset of field: MmlGfxFrame::adapter_vendor"]
+        [::core::mem::offset_of!(MmlGfxFrame, adapter_vendor) - 232usize];
+    ["Offset of field: MmlGfxFrame::adapter_device"]
+        [::core::mem::offset_of!(MmlGfxFrame, adapter_device) - 236usize];
 };
 #[cfg(target_pointer_width = "64")]
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of MmlGfxFrame"][::core::mem::size_of::<MmlGfxFrame>() - 304usize];
+    ["Size of MmlGfxFrame"][::core::mem::size_of::<MmlGfxFrame>() - 312usize];
     ["Alignment of MmlGfxFrame"][::core::mem::align_of::<MmlGfxFrame>() - 8usize];
     ["Offset of field: MmlGfxFrame::size"][::core::mem::offset_of!(MmlGfxFrame, size) - 0usize];
     ["Offset of field: MmlGfxFrame::device"][::core::mem::offset_of!(MmlGfxFrame, device) - 8usize];
@@ -3076,6 +3082,10 @@ const _: () = {
         [::core::mem::offset_of!(MmlGfxFrame, render_height) - 292usize];
     ["Offset of field: MmlGfxFrame::temporal_target"]
         [::core::mem::offset_of!(MmlGfxFrame, temporal_target) - 296usize];
+    ["Offset of field: MmlGfxFrame::adapter_vendor"]
+        [::core::mem::offset_of!(MmlGfxFrame, adapter_vendor) - 304usize];
+    ["Offset of field: MmlGfxFrame::adapter_device"]
+        [::core::mem::offset_of!(MmlGfxFrame, adapter_device) - 308usize];
 };
 impl Default for MmlGfxFrame {
     fn default() -> Self {

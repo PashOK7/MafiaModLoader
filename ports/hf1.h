@@ -461,6 +461,7 @@ struct Sites {
         const void *textureMethods = nullptr;
         const void *graphMethods = nullptr;
         void *textureLock = nullptr;
+        void *pixelWriter = nullptr;
         const void *afterCreateClose = nullptr;
         struct Settle {
             void *calm = nullptr, *tick = nullptr;
@@ -542,6 +543,7 @@ void loadIo(bool begin, load_lookup::Mode mode) noexcept;
 
 // One game thread owns mission updates and presentation.
 bool install(const Sites &sites, Sink callbacks);
+bool bindWindowClose(void *window) noexcept;
 void presented() noexcept;
 void sync();
 void uninstall();

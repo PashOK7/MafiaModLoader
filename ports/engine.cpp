@@ -71,20 +71,24 @@ std::atomic<DWORD> owner{0};
 bool active, busy;
 bool nativeHf1;
 #ifdef _WIN64
+bool asiStartup;
+#endif
+#ifdef _WIN64
 hf1::WindowCursor cursor;
 
 // Inspect the primary chain only after a successful attach or reset.
 // Never retain a COM reference across reset, or touch exclusive input.
-void BindCursor(void *device) {
+void BindWindow(void *device) {
     IDirect3DSwapChain9 *chain = nullptr;
     if (!device || FAILED(static_cast<IDirect3DDevice9 *>(device)->GetSwapChain(0, &chain))) return;
     D3DPRESENT_PARAMETERS pp{};
     HRESULT hr = chain->GetPresentParameters(&pp);
     chain->Release();
     WCHAR name[16]{};
-    if (SUCCEEDED(hr) && pp.Windowed && pp.hDeviceWindow &&
+    if (SUCCEEDED(hr) && pp.hDeviceWindow &&
         GetClassNameW(pp.hDeviceWindow, name, 16) && !lstrcmpiW(name, L"LS3D")) {
-        if (!cursor.attach(pp.hDeviceWindow)) HLOG("Hf1: unable to bind the windowed game cursor.");
+        if (!hf1::bindWindowClose(pp.hDeviceWindow)) HLOG("Hf1: unable to protect window close during loading.");
+        if (pp.Windowed && !cursor.attach(pp.hDeviceWindow)) HLOG("Hf1: unable to bind the windowed game cursor.");
     }
 }
 #endif
@@ -271,6 +275,7 @@ std::string EngineState(uint32_t bytes, const char *last) {
     return json{{"build", GameBuild()}, {"pointer_bytes", sizeof(uintptr_t)}, {"api", MML_API_VERSION},
                 {"host_bytes", bytes},
 #ifdef _WIN64
+                {"asi", asiStartup},
                 {"discovery", nativeHf1 ? hf1::bindings()->report : json(nullptr)},
                 {"installation", nativeHf1 ? hf1::bindings()->identity : json(nullptr)},
 #endif
@@ -445,6 +450,19 @@ int __cdecl mml_engine_start(unsigned abi, unsigned requested) {
         if (sep == std::string::npos) { owner = 0; return 0; }
         gameDir = path.substr(0, sep + 1);
         mmlDir = gameDir + "mml\\";
+#ifdef _WIN64
+        // A portable runtime can live beside a retail installation. Keep
+        // the game's root for assets and saves, but isolate all host state.
+        HMODULE self = nullptr;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                reinterpret_cast<LPCWSTR>(&owner), &self)) { owner = 0; return 0; }
+        const auto image = ModulePath(self);
+        if (image.empty()) { owner = 0; return 0; }
+        const auto portable = gameDir + "MML64\\mml\\";
+        if (CompareStringOrdinal(Wide(image).c_str(), -1,
+                                 Wide(portable + "runtime\\mafia-re-x64\\MmlEngine.dll").c_str(), -1, TRUE) == CSTR_EQUAL)
+            mmlDir = portable;
+#endif
         MakeDir(mmlDir);
         instance = CreateFileW(Wide(mmlDir + "engine.lock").c_str(), GENERIC_READ | GENERIC_WRITE,
                                0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -455,6 +473,11 @@ int __cdecl mml_engine_start(unsigned abi, unsigned requested) {
         features = requested;
         CrashFilterStart();
 #ifdef _WIN64
+        wchar_t asiPid[32]{};
+        const auto length = GetEnvironmentVariableW(L"MML_ASI_PID", asiPid, ARRAYSIZE(asiPid));
+        asiStartup = length && length < ARRAYSIZE(asiPid) && std::to_wstring(GetCurrentProcessId()) == asiPid &&
+                     GetModuleHandleW(L"MafiaModLoader64.asi") != nullptr;
+        if (asiStartup) HLOG("ASI startup: MafiaModLoader64.asi selected the private x64 runtime.");
         nativeHf1 = (features & MML_ENGINE_PRESENT) && hf1::connect();
         discovery::status = nullptr;
         if (nativeHf1) {
@@ -568,7 +591,7 @@ int __cdecl mml_engine_device(unsigned operation, void *d8, void *d9, int ok) {
             if (operation == MML_DEVICE_RESETTING || operation == MML_DEVICE_DETACH) {
                 cursor.detach();
             } else if (operation == MML_DEVICE_ATTACH || (operation == MML_DEVICE_RESTORED && ok))
-                BindCursor(d9);
+                BindWindow(d9);
         }
 #endif
         return true;

@@ -2,7 +2,7 @@
 //! deploying the build.
 
 use serde_json::Value;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HWND, LPARAM, STILL_ACTIVE};
 use windows_sys::Win32::System::Threading::{
@@ -77,9 +77,39 @@ pub fn game_dir() -> Result<PathBuf, String> {
 /// The labs of mml.config.json (`labs`: a build -> its folder), in their order.
 pub fn labs() -> Vec<(String, PathBuf)> {
     let Ok(cfg) = config() else { return vec![] };
-    cfg["labs"].as_object().map(|o| {
+    let list: Vec<(String, PathBuf)> = cfg["labs"].as_object().map(|o| {
         o.iter().filter_map(|(k, v)| v.as_str().map(|p| (k.clone(), PathBuf::from(p)))).collect()
-    }).unwrap_or_default()
+    }).unwrap_or_default();
+    with_portable(list)
+}
+
+fn with_portable(mut list: Vec<(String, PathBuf)>) -> Vec<(String, PathBuf)> {
+    // Expose an isolated installation explicitly. Never silently reroute a
+    // retail command just because the other binary is the one running.
+    let mut portable = Vec::new();
+    for (id, dir) in &list {
+        let path = dir.join("MML64");
+        let alias = format!("{id}:MML64");
+        if !path.join("mml/engine.json").is_file() || portable_game(&path).is_none() { continue; }
+        if list.iter().any(|(key, p)| key == &alias || p == &path) { continue; }
+        portable.push((alias, path));
+    }
+    list.extend(portable);
+    list
+}
+
+/// Keep the storage and executable directories distinct. A game itself
+/// installed under a directory named MML64 still has its own executable.
+pub fn portable_game(storage: &Path) -> Option<&Path> {
+    if !storage.file_name()?.eq_ignore_ascii_case(std::ffi::OsStr::new("MML64")) || storage.join("Game.exe").is_file() {
+        return None;
+    }
+    let dir = storage.parent()?;
+    let real = storage.canonicalize().ok()?;
+    if real.parent()? != dir.canonicalize().ok()? || real.join("mml").canonicalize().ok()? != real.join("mml") {
+        return None;
+    }
+    Some(dir)
 }
 
 /// A tool's `game`: a lab's build ("1.2", "1.0": mml.config.json's `labs`) or a game's folder (one with Game.exe).
@@ -92,20 +122,54 @@ pub fn resolve(game: &str) -> Result<PathBuf, String> {
     Err(format!("game \"{game}\": not a lab ({}) nor a folder with Game.exe", if known.is_empty() { "none in mml.config.json".into() } else { known.join(", ") }))
 }
 
-pub fn bridge_info() -> Option<Value> {
-    let p = game_dir().ok()?.join("mml").join("bridge.json");
-    serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
+fn process_image(pid: u32) -> Option<PathBuf> {
+    use windows_sys::Win32::System::Threading::QueryFullProcessImageNameW;
+    let mut path = vec![0u16; 32768];
+    let mut len = path.len() as u32;
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() { return None; }
+        let ok = QueryFullProcessImageNameW(handle, 0, path.as_mut_ptr(), &mut len);
+        CloseHandle(handle);
+        if ok == 0 { return None; }
+    }
+    Some(PathBuf::from(std::ffi::OsString::from_wide(&path[..len as usize])))
 }
 
-pub fn bridge_pid() -> Option<u32> {
-    bridge_info()?.get("pid")?.as_u64().map(|p| p as u32)
+fn info_in(dir: &Path) -> Option<Value> {
+    let v: Value = serde_json::from_slice(&std::fs::read(dir.join("mml/bridge.json")).ok()?).ok()?;
+    if let Some(game) = portable_game(dir) {
+        let root = game.canonicalize().ok()?;
+        let pid = u32::try_from(v["pid"].as_u64()?).ok()?;
+        let image = process_image(pid)?;
+        if v["build"] != "mafia-re-x64" || v["engine_port"] != true || v["pointer_bytes"] != 8 ||
+            Path::new(v["game_dir"].as_str()?).canonicalize().ok()? != root ||
+            image.canonicalize().ok()?.parent()? != root || !crate::engine::native_x64(&image) {
+            return None;
+        }
+    }
+    Some(v)
+}
+
+pub fn bridge_info() -> Option<Value> {
+    info_in(&game_dir().ok()?)
+}
+
+fn close_request(info: &Value, wait_s: Option<u32>) -> Option<(u32, u32)> {
+    let pid = u32::try_from(info.get("pid")?.as_u64()?).ok()?;
+    // Hf1 pumps window messages while loading large scenes. The host can
+    // safely return WM_CLOSE to the game only after the load unwinds.
+    let hf1 = info["engine_port"] == true && info["build"] == "mafia-re-x64" && info["pointer_bytes"] == 8;
+    Some((pid, wait_s.unwrap_or(if hf1 { 120 } else { 10 })))
+}
+
+pub fn close_target(wait_s: Option<u32>) -> Option<(u32, u32)> {
+    close_request(&bridge_info()?, wait_s)
 }
 
 /// The pid of the game running with the loader in `dir` (its bridge.json's, alive), if any.
 pub fn running_pid(dir: &Path) -> Option<u32> {
-    let text = std::fs::read_to_string(dir.join("mml").join("bridge.json")).ok()?;
-    let v: Value = serde_json::from_str(&text).ok()?;
-    let pid = v.get("pid")?.as_u64()? as u32;
+    let pid = u32::try_from(info_in(dir)?.get("pid")?.as_u64()?).ok()?;
     alive(pid).then_some(pid)
 }
 
@@ -125,7 +189,8 @@ pub fn alive(pid: u32) -> bool {
 /// activating it afterwards: start.json's "background").
 pub fn launch(background: bool, port: Option<&crate::engine::Launch>) -> Result<(u32, Option<crate::engine::WindowStart>), String> {
     let dir = game_dir()?;
-    let exe = dir.join(port.map_or("Game.exe", |p| p.executable.as_str()));
+    let game = port.map_or(dir.as_path(), |p| p.directory.as_path());
+    let exe = game.join(port.map_or("Game.exe", |p| p.executable.as_str()));
     if !exe.exists() { return Err(format!("no {}", exe.display())); }
     let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
     let app = wide(exe.as_os_str());
@@ -136,7 +201,7 @@ pub fn launch(background: bool, port: Option<&crate::engine::Launch>) -> Result<
     let mut guard = if deferred { Some(crate::engine::window_start(&dir)?) } else { None };
     let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP |
         if env.is_some() { CREATE_UNICODE_ENVIRONMENT } else { 0 };
-    let cwd = wide(dir.as_os_str());
+    let cwd = wide(game.as_os_str());
     unsafe {
         let mut si: STARTUPINFOW = std::mem::zeroed();
         si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
@@ -225,6 +290,48 @@ mod close_tests {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    #[test]
+    fn allow_hf1_scene_shutdown_without_overriding_explicit_deadlines() {
+        use serde_json::json;
+        let mut info = json!({"pid": 42, "engine_port": true, "build": "mafia-re-x64", "pointer_bytes": 8});
+        assert_eq!(close_request(&info, None), Some((42, 120)));
+        assert_eq!(close_request(&info, Some(4)), Some((42, 4)));
+        info["pointer_bytes"] = json!(4);
+        assert_eq!(close_request(&info, None), Some((42, 10)));
+        assert_eq!(close_request(&json!({"pid": 42}), None), Some((42, 10)));
+        assert_eq!(close_request(&json!({"pid": 4294967297u64}), None), None);
+    }
+
+    #[test]
+    fn portable_is_explicit_and_stale_pid_is_ignored() {
+        let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("target")
+            .join(format!("test-mixed-{}", std::process::id()));
+        std::fs::create_dir(&home).unwrap();
+        let storage = home.join("MML64");
+        let mml = storage.join("mml");
+        std::fs::create_dir_all(&mml).unwrap();
+        let root = vec![("1.2".to_owned(), home.clone())];
+        assert_eq!(with_portable(root.clone()), root);
+        let marker = mml.join("engine.json");
+        std::fs::write(&marker, "{}").unwrap();
+        let labs = with_portable(root.clone());
+        assert_eq!(labs[0], root[0]);
+        assert_eq!(labs[1], ("1.2:MML64".to_owned(), storage.clone()));
+        assert_eq!(with_portable(labs.clone()), labs);
+        let bridge = mml.join("bridge.json");
+        let other = serde_json::json!({"pid": std::process::id(), "game_dir": home, "pointer_bytes": 8,
+                                       "engine_port": true, "build": "mafia-re-x64"});
+        std::fs::write(&bridge, other.to_string()).unwrap();
+        assert_eq!(running_pid(&storage), None);
+        assert!(process_image(std::process::id()).is_some());
+        let present = storage.join("Game.exe");
+        std::fs::write(&present, b"example").unwrap();
+        assert_eq!(portable_game(&storage), None);
+        assert_eq!(with_portable(root.clone()), root);
+        for p in [present, bridge, marker] { std::fs::remove_file(p).unwrap(); }
+        for d in [mml, storage, home] { std::fs::remove_dir(d).unwrap(); }
+    }
 
     #[test]
     fn waits_for_real_exit() {

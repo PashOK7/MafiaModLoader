@@ -50,6 +50,27 @@ class DxvkTest(unittest.TestCase):
                            env=os.environ | {"MAFIA_RE_D3D8_X64": str(self.pair / "MmlD3D8.dll")})
             self.assertFalse((Path(tmp) / "mml/bridge.json").exists())
 
+    def test_portable_keeps_retail_separate(self):
+        class Portable(Delivery):
+            def prepare(self):
+                self.mml = self.folder / "MML64/mml"
+                self.mods = self.mml / "mods"
+                self.bridge = self.mml / "bridge.json"
+                super().prepare()
+                retail = self.folder / "mml"
+                retail.mkdir()
+                (retail / "config.json").write_bytes(b"{}")
+
+        with tempfile.TemporaryDirectory(prefix="dxvk-portable-", dir=standin.BUILD) as tmp:
+            game = Path(tmp) / "Game"
+            with Portable(game, self.pair).running(True) as port:
+                self.assertEqual(Path(port.info["game_dir"]), game)
+                self.assertEqual(port.info["pid"], port.pid)
+                self.assertTrue((port.mml / "logs/mml.log").is_file())
+            retail = game / "mml"
+            self.assertEqual(list(retail.iterdir()), [retail / "config.json"])
+            self.assertEqual((retail / "config.json").read_bytes(), b"{}")
+
     def test_device(self):
         with tempfile.TemporaryDirectory(prefix="dxvk-frame-", dir=standin.BUILD) as tmp:
             with Delivery(Path(tmp) / "Mafia-RE-x64", self.pair).running(True) as port:

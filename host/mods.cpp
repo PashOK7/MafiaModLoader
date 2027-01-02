@@ -2920,10 +2920,8 @@ bool ExecCommand(const std::string &method, const std::string &paramsJson, std::
     if (method == "sdk.capabilities") { *reply = g_sdk.describe(); return true; }
     if (method == "mods.list") { *reply = ModsList(); return true; }
     if (method == "commands.list") { *reply = CommandsList(); return true; }
-#ifndef MML_ENGINE_PORT
     if (method == "hooks.list") { *reply = HookList(); return true; }
     if (method == "patches.list") { *reply = PatchList(); return true; }
-#endif
     if (method == "mods.rescan") {
         Scan();
         LoadEnabled();

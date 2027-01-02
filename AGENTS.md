@@ -75,6 +75,11 @@ alone does not configure the `mafia` server in Codex.
   files; put the lab back in the mode the user uses when you are done.
 - **The game may be driven by agents, from inside**: launch and close it (`game_launch`, `game_close`, by its exact
   pid), query and change its state through the bridge. Never send the user's real mouse or keyboard input.
+- **Keep test games windowed and in the background (owner preference, 2027-01-01).** For agent launches
+  use `background: true` and `fullscreen: false`. Keep the user's active window in front throughout startup
+  and play. Use the managed launch route when a distribution launcher might take focus or open fullscreen.
+  Do not run interactive desktop timing tests or directly launch a game that activates its window unless
+  the owner explicitly requests that behavior. Preserve the player's saved display settings.
 - **Driving measurements show live telemetry in the game window.** The owner watches the game directly.
   On every live Fair Play test, show the owner's 80.090697 s ghost. Keep it hidden during the run-up
   and start it on the timing line when the tested car crosses that line. Verify the shared start tick

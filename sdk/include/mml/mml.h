@@ -824,6 +824,10 @@ typedef struct MmlGfxFrame {
      * render pixels, previous unjittered position minus current unjittered position. Cleared each frame. The host
      * merges these inputs with the original world's depth/motion for the upscaler. Null outside this phase. */
     void *temporal_target;  /* ID3D11RenderTargetView*, RGBA32_FLOAT; MML_GFX_HAS(frame, temporal_target) */
+    /* Actual adapter matched to the game's device by LUID. PCI IDs, zero when unknown.
+     * Gate with MML_GFX_HAS(frame, adapter_device). Vendor alone does not establish
+     * feature or driver support. Query the provider before using its features. */
+    uint32_t adapter_vendor, adapter_device;
 } MmlGfxFrame;
 #define MML_GFX_HAS(f, member) ((size_t)(f)->size >= offsetof(MmlGfxFrame, member) + sizeof((f)->member))
 #define MML_GFX_UI_OFF 0     /* gfx_ui: the 2D pass as the game draws it */

@@ -71,6 +71,35 @@ Historical owner PIDs and installed hashes are receipts, not instructions to con
 
 ## Done
 
+- **Sidecar working copies (2026-12-25).** The helper now reclaims
+  interrupted `live64` loads on the next launch, including legacy DLSS
+  copies. Retail and both engine ports verified. See the [test record](JOURNAL.md#2026-12-25-sidecar-working-copy-recovery).
+
+- **Optional Mods renderer (2026-12-24).** The [portable entry point](DISCOVERY.md#switching-the-mafia-2027-mods-renderer)
+  chooses the original or MML renderer according to the folder name.
+  The [isolated package](JOURNAL.md#portable-x64-coexistence) keeps retail
+  mods and the x64 host in independent directories. The vendor launcher
+  still selects its own renderer. [Checks](JOURNAL.md#2026-12-24-optional-renderer-by-folder-name).
+
+- **Private x64 package (2026-12-24).** Verified the unpacked Mods
+  variant from a clean ZIP install, including a first launch and two
+  saves. [Package and checks](JOURNAL.md#2026-12-24-unpacked-x64-drag-and-drop-package).
+
+- **Loading screen and DLSS messages (2026-12-24).** Restored native
+  progress in the unpacked x64 lab. The combined Upscaler defaults to
+  quiet DLSS notifications. See the [checks](JOURNAL.md#2026-12-24-loading-screens-and-dlss-messages).
+
+- **Large x64 textures (2026-12-24).** The host has a checked parallel
+  16-bit pixel converter and a bounded cache for decoded surfaces. Loose
+  material overrides also prune speculative archive models. See
+  [controls](DISCOVERY.md#high-resolution-texture-loading) and
+  [live measurements](JOURNAL.md#2026-12-24-large-texture-loading).
+
+- **Loose x64 assets (2026-12-24).** The desktop launcher and MCP accept
+  [per-installation file and preload options](DISCOVERY.md#loose-assets-and-archive-preloading).
+  An isolated derivative ran three imported saves with a 4 GiB in-process
+  allocation. See the [measurements](JOURNAL.md#2026-12-24-loose-assets-and-x64-memory).
+
 - **Driver transmission (2026-12-23).** [Direct gear selection and clutch
   input](GEARBOX.md) with provider callbacks, per-control priority and
   restoration. C, C++ and Rust clients can read the selected and engaged
@@ -2944,7 +2973,9 @@ matter, not example mods for them (no "fishing" example for items 15 and 16).
   Keep the 103-entry sweep, obstructed walk and in-process session
   checks in [Hf1 transitions](MAFIA_RE_X64.md#hf1-transitions-to-the-first-presented-scene).
   Check [desktop startup](MAFIA_RE_X64.md#hf1-desktop-startup) with
-  `hf1_startup.py --runs 5` after changing the x64 factory or launcher.
+  `hf1_startup.py --runs 5` after changing the x64 factory or launcher
+  only for a user-requested interactive run. It activates the window.
+  For unattended work use a managed windowed background launch.
   Separate time to engine attachment from time to the working menu.
   Measure a fresh Windows boot separately when available.
   Include `hf1_scenes.py --transitions` when changing presentation.
@@ -3035,6 +3066,41 @@ merged, sorted by importance):
 
 ## Known gaps
 
+- **Radeon Free Ride and Frame Generation (2027-01-01).** The four
+  [tester logs](JOURNAL.md#2027-01-01-radeon-free-ride-log-review) show
+  provider 4.1.2 on an RX 6600. Two end during the first second in the
+  full city. The local RTX 3070 runs provider 3.1.6. Heavy automatic FSR
+  Quality and Off transitions passed with the three supplied mods. Retest
+  the 26-mod combination on the affected PC, keeping the route and quality
+  fixed. Compare Auto, `fsr_version=3` if offered, and Off. Preserve a
+  matching dump and driver details if the failure returns. Qualify native
+  DLSS-G on a supporting GPU separately, including late replies, quality,
+  multiplier changes, reload and exit. The presentation stand-in covers
+  output scheduling only. Exercise the original scripts, weather and
+  drawing mods together. The local probes share all nine reported sites.
+  Verify any mod that consumes an entry without forwarding it.
+
+- **Other x64 entry points (2027-01-01).** The three normal Mafia 2027
+  launchers and Hf1 with its menu argument passed the optional
+  [x64 ASI route](X64_STARTUP_PLAN.md). It selects MML's private DXVK.
+  Keep validating new game layouts, launchers, competing ASI hosts and
+  custom renderers individually. Preserve existing wrapper files and
+  launcher integrity requirements. The stock Mods game exited abnormally
+  on window close even without MML. The adapter can protect only the
+  active game. [Original request](JOURNAL.md#2026-12-24-unchanged-x64-launch-requirement).
+
+- **Large unpacked distributions (2026-12-24).** The archive warm-up cannot
+  prepare loose files as archive entries. On one package it also competed
+  with the game for minutes. The new converter removes much of the CPU
+  cost for high-resolution textures. Even with repeated pixel cache hits,
+  file reads, decoding, mip generation and GPU work remain. Measure those
+  separately. The archive worker can still exhaust its headroom on this
+  package. Keep the two unavailable preload capabilities explicit when off.
+  Investigate remaining sound and animation misses before claiming asset
+  parity. The Win32 ASI set, retail Fusion Fix, ReShade and MKV intro still
+  need individual x64 equivalents or validation. A synthetic texture test
+  does not establish a safe memory budget for gameplay.
+
 - **Intermittent lab results (2026-12-23).** One background start
   reported foreground activation. The Win32 port missed the first-shot
   deadline in one order test and the hit deadline in another. A traced
@@ -3060,10 +3126,11 @@ merged, sorted by importance):
 
 - **Retail validation, 2026-12-22.** Keep separate test configurations
   for the published Ragdoll hotkeys, development builds, legacy water
-  controls and the current world-ray path. The historical foam slider,
-  planar reflection, painted sky and flat-water brightness assertions
-  do not all match the installed water mod. Both labs passed 32 world-ray
-  checks. The 5 km depth fit exceeded the requested texel size in one
+  controls and the current world-ray path. The January 1 rendering
+  control test checks the declared panel layout and passed both layouts
+  in both games. Planar reflection, painted sky and flat-water brightness
+  assertions still need their appropriate fixtures. Both labs passed 32
+  world-ray checks. The 5 km depth fit exceeded the requested texel size in one
   view on each build at the 16384 texture limit. At 1 km the depth cases
   passed. The three-second MCP screenshot timeout can expire during
   shadow surveys and changes of renderer settings. See the December 22
@@ -3108,11 +3175,11 @@ merged, sorted by importance):
   the live binding in slot 190 or 205 without an explosion first.
   The failure path was identified by inspection, with no observed crash.
 
-- **Offline test copies, 2026-12-21.** The multiple-instance and Unicode
-  folder fixtures copy accumulated `mml/live64` payloads. This machine
-  had 10.1 GiB in that directory. Avoid running load benchmarks while
-  the copies are active. Exclude stale runtime copies from future test
-  staging while retaining the sidecar source payload and fresh starts.
+- **Offline test copies, 2026-12-25.** Sidecar startup now reclaims
+  recognized abandoned copies. The multiple-instance and Unicode fixtures
+  can still copy runtime files before startup. Exclude live directories
+  from future fixture staging while retaining the sidecar source payload.
+  The old 10.1 GiB accumulation was measured on 2026-12-21.
 
 - **Daylight sky before DLSS (2026-12-17).** Renegade's returned trace
   shows white sky at the prepared input and zero NR delta on masked sky.

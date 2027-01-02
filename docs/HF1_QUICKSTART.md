@@ -127,7 +127,17 @@ python -B tools\hf1.py build --tests -j 4
 python -B tools\engine_lab.py --build mafia-re-x64 --stage
 ```
 
-4. Put the **launcher** beside `A1.dta`. Choose a free filename. This first-install
+4. Choose a startup route. The optional [native x64 ASI](X64_STARTUP_PLAN.md)
+   uses the existing inner game. Build `MmlAsi64`, run
+   `python tools/deps.py ual64` and `python tools/pack_asi.py --tag local`.
+   Extract **ASI-Standalone-Addon** beside the staged inner `Game.exe`
+   only when `winmm.dll` and `winmm.ini` are both absent there. Keep
+   the original files. Use `Game.exe --steam-menu` from that directory
+   and check `engine.state.asi`. With this route skip step 5. For Mafia
+   2027, use the separate mixed-folder guide linked above.
+
+   For the desktop launcher route, put the **launcher** beside `A1.dta`.
+   Choose a free filename. This first-install
    example refuses to replace an existing file. Leave both the original retail
    `Game.exe`, if present, and `Mafia-RE-x64\Game.exe` untouched.
 
@@ -146,7 +156,7 @@ if ($check.ExitCode -ne 0) { throw 'Check the Hf1 files, asset root and staged r
    launch. Omit the file for first use or to return to the game's behavior.
    The launcher starts the original inner executable with its private renderer
    and exits. Python and the MCP server are optional while playing. Starting
-   the inner executable directly omits the loader setup.
+   the inner executable directly without an ASI host omits the loader setup.
 
 On updates, rebuild and repeat `--stage` with the game closed. It checks hashes,
 preserves user overrides in `mml/data` and refuses to overwrite locally changed

@@ -79,6 +79,119 @@ if ($check.ExitCode -ne 0) { throw 'Recheck the game files, asset directory and 
    does not run patch installers or other launchers. Separate options
    supplied by a distribution's launcher may therefore differ.
 
+### Loose assets and archive preloading
+
+The desktop launcher and MCP read optional asset switches from
+`mml/launcher.json` beside `engine.json`. For example, a distribution with
+unpacked missions, tables and high-resolution maps can use the following
+settings with an existing profile 0.
+
+```json
+{"profile":0,"loose_files":true,"preload_archives":false}
+```
+
+- `loose_files` defaults to false. True passes `MAFIA_RE_MODS=1` to the
+  child for readers that implement the distribution's loose-file mode.
+  False removes the variable. Even the string `"0"` can enable those readers.
+  This option does not convert ASI plugins or add a new file reader.
+- `preload_archives` defaults to true. False selects the host's
+  `no-preload` mode for this installation only. It avoids cataloguing
+  archive entries at startup when most would resolve to external files.
+  `loading_model` and `loading_prioritize` are unavailable in this mode.
+  Mods should check capabilities. Leave preloading enabled for a normal
+  archive-based installation.
+- Both switches require JSON booleans. MCP keeps the profile selected in
+  the launch request. Changing the settings takes effect at the next start.
+
+Check the game's file log, actual mission, save location and loaded mods.
+A matching engine does not establish that the package contains every
+required data archive. See the [loose asset test](JOURNAL.md#2026-12-24-loose-assets-and-x64-memory).
+
+#### Switching the Mafia 2027 Mods renderer
+
+The [x64 ASI option](X64_STARTUP_PLAN.md) supports the unmodified
+`Mafia64.exe`, `Mafia64-Mods.exe` and `mafia64-deluxe7.exe` launchers.
+It validates the actual game before renderer selection. The vendor
+launcher must already accept the retail files. Close the game and
+rename only `MML64/mml` to `MML64/mml.off` to disable this entry.
+Keep retail's root `mml`, ASI and `dinput8.dll` in place.
+
+For the December CMD option, extract the portable package's
+`MML64` directory beside `Mafia64ModsGame.exe`. Launch
+`MML64/Играть.cmd` ([source](../tools/pack/mafia2027-mods.cmd)).
+Keep the complete directory together. The older layout with the CMD and
+its own `mml` directly beside the EXE remains supported on a dedicated
+installation.
+
+The portable runtime loads from
+`MML64/mml/runtime/mafia-re-x64/MmlEngine.dll`. The x64 host selects
+`MML64/mml` for its mods, data, helpers, cache, logs and bridge when
+loaded from that path. The game directory, loose resources and save root
+stay in place. A retail `mml` can therefore coexist. It is never merged
+or scanned by the portable package. A registered folder with a nested
+engine marker has a separate MCP target, e.g. `1.2:MML64`. The unqualified
+ID still addresses the root. Use the exact target in each call. Check
+`game_status` and `engine.state.asi` to identify the active route.
+A managed MCP launch explicitly selects the private runtime. The ASI
+steps aside if that runtime is already selected.
+
+The command runs in the selected mode.
+It uses Windows PowerShell 5.1 and the engine's private renderer path
+for this process only. In both layouts, `mml` below refers to the folder
+beside the command file.
+Start through this same command file for both modes. Close the game
+before renaming anything.
+
+- With `mml` present the selector checks the named game images and three
+  runtime files against `engine.json`, reads `launcher.json` and requests
+  `MmlD3D8.dll`. Both file switches must be explicit booleans. A broken
+  installation stops with an error.
+- Rename the folder to `mml.off` to use the original `m648.dll` and
+  `m649.dll` pair from this distribution. Leave `Mafia64-DXVK.conf`
+  available for the stock renderer. Loose data remains enabled.
+  Restore the name `mml` to use the loader again.
+- Run the command with `--check` to print the chosen renderer without
+  starting a game. The switch is local to this entry point. Neither
+  Windows settings nor the distributor's launcher are modified.
+
+All three reviewed Mafia 2027 launchers explicitly select `m648.dll`.
+All three scene libraries and Toiko Hf1 use the private path when set
+and search System32 alone for the default D3D8 library otherwise.
+The supported ASI callback runs before that choice is consumed by the
+scene library. A private renderer file on its own has no effect.
+
+#### High-resolution texture loading
+
+The x64 host accelerates the checked LS3DF 16-bit dither path during
+loading. It works with either preload setting. No repacking, new mod or
+asset manifest is required. With preloading enabled the archive worker
+also omits speculative models with loose material overrides. The normal
+reader still decides which files to open.
+
+The host locates the converter through the texture creation calls and
+checks the normalized routine before hooking it. An unknown implementation,
+unsupported size or format, or disabled `MML_LOAD_MODELS` policy keeps
+the native converter. Large CPU buffers can use three helpers alongside
+the load thread. Direct3D operations stay on the load thread.
+
+A process-local cache holds the decoded input and converted output for
+eligible levels. A lookup compares the entire input, dimensions, format
+and floating-point controls. A different file with the same name cannot
+supply stale pixels. Cache admission is limited to the smaller of 6 GiB
+and 20% of physical RAM, subject to available physical and commit space.
+The 4 GiB headroom check applies at admission, not to subsequent game
+or graphics allocations. The cache does not replace decoding, mipmap
+generation or GPU upload and does not increase VRAM.
+
+For diagnostics, check `Hf1 load: dither` in `mml/logs/mml.log`.
+Counts are surface levels, including mipmaps. Set just one of these
+environment variables before starting the game and remove it afterward.
+
+- `MML_HF1_CHECK_PIXELS=1` runs both paths and compares every active
+  row against the native result. The game uses native output in this mode.
+- `MML_HF1_NATIVE_PIXELS=1` forces the original conversion for timing.
+  Use the same profile, save and preload settings for both measurements.
+
 On a derivative, `mml/engine.json` records only the selected module names,
 hashes, music implementation and save directory under `discovery`. It never
 stores resolved addresses. Both the desktop launcher and a matching MCP
